@@ -36,7 +36,7 @@ export function sanitizeSettings(raw: unknown): ProfileSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, unknown> = {};
   const src = raw as Record<string, unknown>;
-  // A pre-0.37 profile pinned one action in `tileQuickAction` (no longer an
+  // A profile from 0.36.1 or earlier pinned one action in `tileQuickAction` (no longer an
   // allowlisted key, so the loop below drops it).
   if (src.tileQuickActions === undefined) {
     const legacy = legacyQuickActions(src.tileQuickAction);

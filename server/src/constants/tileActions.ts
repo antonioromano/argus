@@ -22,7 +22,7 @@ export function isTileQuickActionList(v: unknown): v is TileQuickAction[] {
 }
 
 /**
- * The list a pre-0.37 config or profile meant with its single `tileQuickAction`:
+ * The list a config or profile from 0.36.1 or earlier meant with its single `tileQuickAction`:
  * that action alone, or nothing for 'none'. Undefined when the old value is
  * absent or unknown (the caller keeps its default).
  */

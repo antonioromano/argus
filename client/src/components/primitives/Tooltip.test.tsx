@@ -94,6 +94,15 @@ describe('Tooltip content', () => {
     expect(bubble()?.style.opacity ?? '0').toBe('0');
   });
 
+  it('keeps its trigger mounted when the hint comes and goes', () => {
+    act(() => root.render(<Tooltip content=""><button>t</button></Tooltip>));
+    const before = container.querySelector('button');
+    act(() => root.render(<Tooltip content="Now a hint"><button>t</button></Tooltip>));
+    expect(container.querySelector('button')).toBe(before);
+    act(() => root.render(<Tooltip content={undefined}><button>t</button></Tooltip>));
+    expect(container.querySelector('button')).toBe(before);
+  });
+
   it('keeps a control mounted when it turns disabled (no wrapper swap)', () => {
     act(() => root.render(<Tooltip content="Send"><button>s</button></Tooltip>));
     const before = container.querySelector('button');

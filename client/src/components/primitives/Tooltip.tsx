@@ -236,7 +236,9 @@ export function Tooltip({ content, detail, shortcut, children, position = 'top',
 
   // Nothing to say (e.g. a conditional hint that is off): the trigger renders
   // as-is, with no bubble and no handlers.
-  if (content === undefined || content === null || content === '' || content === false) return children;
+  // Same Fragment shape as below (trigger first), so a hint that comes and
+  // goes never remounts its trigger or drops its focus.
+  if (content === undefined || content === null || content === '' || content === false) return <>{children}</>;
 
   // The hint is the trigger's accessible description (what a native title
   // gave), unless it only repeats the trigger's aria-label. aria-description

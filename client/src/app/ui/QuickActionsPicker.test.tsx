@@ -82,3 +82,17 @@ describe('pinnedQuickActions / moveAction', () => {
     expect(moveAction(['diff', 'files'], 0, -1)).toEqual(['diff', 'files']);
   });
 });
+
+describe('QuickActionsPicker focus', () => {
+  it('keeps keyboard focus on a switch after its row moves group', async () => {
+    let value: TileQuickAction[] = ['diff'];
+    const onChange = vi.fn((next: TileQuickAction[]) => { value = next; render(value, onChange); });
+    render(value, onChange);
+    sw('files').focus();
+    act(() => sw('files').click());
+    await act(async () => { await new Promise((r) => requestAnimationFrame(() => r(null))); });
+    expect(value).toEqual(['diff', 'files']);
+    expect(document.activeElement).toBe(sw('files'));
+  });
+});
+

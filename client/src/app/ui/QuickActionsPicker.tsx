@@ -38,6 +38,10 @@ export function QuickActionsPicker({ value, onChange }: QuickActionsPickerProps)
   const toggle = (id: TileQuickAction) => {
     if (value.includes(id)) onChange(value.filter((a) => a !== id));
     else if (value.length < TILE_QUICK_ACTIONS_MAX) onChange([...value, id]);
+    else return;
+    // The row moves between the pinned and unpinned groups, which remounts it:
+    // keep keyboard focus on its switch.
+    requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-action="${id}"] .argus-qa-switch`)?.focus());
   };
   const onDragOver = (e: DragEvent, overId: TileQuickAction) => {
     if (!dragId) return;
