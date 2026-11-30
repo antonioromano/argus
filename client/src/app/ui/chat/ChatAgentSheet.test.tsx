@@ -82,7 +82,7 @@ describe('ChatAgentSheet', () => {
     mocks.get.mockRejectedValue(new TypeError('Failed to fetch'));
     await render();
     // An ErrorState with the described headline, never the raw message as the text.
-    expect(sheet().textContent).toContain('ERROR');
+    expect(sheet().textContent).toContain('Error');
     expect(sheet().querySelector('.argus-error-cause')).not.toBeNull();
     const details = sheet().querySelector('.argus-error-details');
     expect(details?.textContent).toContain('Failed to fetch');

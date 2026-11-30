@@ -325,7 +325,7 @@ export function Sessions({ sessions, grouped, publicUrl, onSelect, onAction, onS
           flexShrink: 0,
         }}
       >
-        <span className="eyebrow" style={{ fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>ARGUS</span>
+        <span className="eyebrow" style={{ fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>Argus</span>
         <Row gap={3}>
           {publicUrl && (
             <Row as="span" gap={1} title="Remote tunnel connected">

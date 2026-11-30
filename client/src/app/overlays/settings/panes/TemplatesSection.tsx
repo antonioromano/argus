@@ -7,7 +7,7 @@ import {
   type LaunchTemplateResponse,
   type SessionTemplate,
 } from '@argus/shared';
-import { Button, Section, TextInput, pushToast, Row, Stack, Text } from '../../../../components/primitives/index.js';
+import { Button, Section, TextInput, pushToast, Row, Stack, Text, Select } from '../../../../components/primitives/index.js';
 import { BUILTIN_AGENTS } from '../../../../constants/builtinAgents.js';
 import { api, TemplateApiError } from '../../../../services/api.js';
 import { toastError } from '../../../../errors/toastError.js';
@@ -26,7 +26,6 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
  * again on launch, so the editor only mirrors the limits.
  */
 
-const selectStyle = { height: 32, background: 'var(--bg-3)', color: 'var(--fg-0)', border: '1px solid var(--line-3)', borderRadius: 'var(--r-2)' } as const;
 
 /** Folder field with the server's folder autocomplete (debounced) and the native picker. */
 function FolderInput({ value, onChange, error }: { value: string; onChange: (v: string) => void; error?: boolean }) {
@@ -110,10 +109,15 @@ function TemplateEditor({ draft, agents, onCancel, onSaved }: {
         >
           <Row gap={1.5}>
             <span className="setting-row-hint mono" style={{ width: 16 }}>{i + 1}</span>
-            <select aria-label="Agent" value={s.agent} onChange={(e) => setSpec(i, { agent: e.target.value })} style={selectStyle}>
-              {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              {!agents.some((a) => a.id === s.agent) && <option value={s.agent}>{s.agent} (missing)</option>}
-            </select>
+            <Select
+              aria-label="Agent"
+              value={s.agent}
+              onChange={(agent) => setSpec(i, { agent })}
+              options={[
+                ...agents.map((a) => ({ value: a.id, label: a.name })),
+                ...(agents.some((a) => a.id === s.agent) ? [] : [{ value: s.agent, label: `${s.agent} (missing)` }]),
+              ]}
+            />
             <FolderInput value={s.folder} onChange={(folder) => setSpec(i, { folder })} error={!!specErrors[i]} />
             <span data-testid="template-spec-remove"><Button size="sm" variant="ghost" danger disabled={d.specs.length <= 1} onClick={() => removeSpec(i)}>Remove</Button></span>
           </Row>

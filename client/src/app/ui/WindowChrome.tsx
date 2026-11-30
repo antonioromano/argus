@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { SessionRenameInput } from './SessionRenameInput.js';
-import { Spacer } from '../../components/primitives/index.js';
+import { Spacer, Tooltip } from '../../components/primitives/index.js';
 
 interface WindowChromeProps {
   title?: string;
@@ -62,25 +62,26 @@ export function WindowChrome({ title = 'ARGUS', subtitle, windowLabel, onRenameW
                 style={{ width: 140, flex: '0 0 auto' }}
               />
             ) : (
-              <button
-                type="button"
-                title={onRenameWindow ? 'Rename this window' : undefined}
-                aria-label={`Window: ${windowLabel}${onRenameWindow ? ' — click to rename' : ''}`}
-                onClick={onRenameWindow ? () => setRenaming(true) : undefined}
-                style={{
-                  background: 'var(--bg-2)',
-                  border: '1px solid var(--border-0, transparent)',
-                  borderRadius: 'var(--r-2)',
-                  color: 'var(--fg-1)',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: 'var(--t-tiny)',
-                  padding: 'var(--s-0-5) var(--s-2)',
-                  cursor: onRenameWindow ? 'pointer' : 'default',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {windowLabel}
-              </button>
+              <Tooltip content={onRenameWindow ? 'Rename this window' : undefined}>
+                <button
+                  type="button"
+                  aria-label={`Window: ${windowLabel}${onRenameWindow ? ' — click to rename' : ''}`}
+                  onClick={onRenameWindow ? () => setRenaming(true) : undefined}
+                  style={{
+                    background: 'var(--bg-2)',
+                    border: '1px solid var(--border-0, transparent)',
+                    borderRadius: 'var(--r-2)',
+                    color: 'var(--fg-1)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 'var(--t-tiny)',
+                    padding: 'var(--s-0-5) var(--s-2)',
+                    cursor: onRenameWindow ? 'pointer' : 'default',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {windowLabel}
+                </button>
+              </Tooltip>
             )}
           </div>
         )}

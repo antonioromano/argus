@@ -92,9 +92,9 @@ export function ContextMenu({ x, y, items, onClose, placement = 'below', anchor 
         zIndex: 'var(--z-pop)' as unknown as number,
         minWidth: MENU_W,
         background: 'var(--material-menu)',
-        border: '1px solid var(--line-3)',
-        borderRadius: 'var(--r-3)',
-        boxShadow: 'var(--shadow-pop)',
+        border: '1px solid var(--line-2)',
+        borderRadius: 'var(--r-float)',
+        boxShadow: 'var(--shadow-float)',
         padding: 'var(--s-1)',
         animation: 'argus-fade-in var(--dur-fast) var(--ease)',
       }}
@@ -107,8 +107,9 @@ export function ContextMenu({ x, y, items, onClose, placement = 'below', anchor 
           return (
             <div
               key={`hdr-${i}`}
-              className="eyebrow"
-              style={{ padding: 'var(--s-1-5) var(--s-2) var(--s-1)', color: 'var(--fg-4)' }}
+              className="ds-float-heading"
+              data-tone="muted"
+              style={{ padding: 'var(--s-1-5) var(--s-2) var(--s-1)' }}
             >
               {entry.header}
             </div>
@@ -132,7 +133,7 @@ export function ContextMenu({ x, y, items, onClose, placement = 'below', anchor 
             {entry.hint ? (
               <span style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                 <span style={{ whiteSpace: 'nowrap' }}>{entry.label}</span>
-                <span className="argus-ctx-hint" style={{ fontSize: 'var(--t-eyebrow)', color: 'var(--fg-3)', whiteSpace: 'nowrap' }}>
+                <span className="argus-ctx-hint" style={{ fontSize: 'var(--t-xs)', color: 'var(--fg-3)', whiteSpace: 'nowrap' }}>
                   {entry.hint}
                 </span>
               </span>

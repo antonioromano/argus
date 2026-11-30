@@ -71,7 +71,7 @@ describe('CommandPalette commands', () => {
   it('lists commands after sessions and runs the selected one on Enter', () => {
     const run = vi.fn();
     render([cmd('shortcut:waiting-inbox', 'Waiting inbox', { run })], { sessions: [session] });
-    expect(eyebrows()).toContain('SUGGESTED');
+    expect(eyebrows()).toContain('Suggested');
     key('ArrowDown'); // session row → command row
     key('Enter');
     expect(run).toHaveBeenCalledTimes(1);
@@ -80,7 +80,7 @@ describe('CommandPalette commands', () => {
   it('an empty query shows RECENT (by frecency) before SUGGESTED, and a run is recorded', () => {
     const f = memoryFrecency({ 'menu:zoom-in': [Date.now()] });
     render([cmd('shortcut:new-session', 'New session'), cmd('menu:zoom-in', 'Zoom In')], { frecency: f });
-    expect(eyebrows().slice(0, 2)).toEqual(['RECENT', 'SUGGESTED']);
+    expect(eyebrows().slice(0, 2)).toEqual(['Recent', 'Suggested']);
     expect(rows()).toEqual(['Zoom In', 'New session']);
     key('ArrowDown');
     key('Enter');
@@ -93,7 +93,7 @@ describe('CommandPalette commands', () => {
       cmd('b', 'Theme', { category: 'View' }),
     ]);
     type('theme');
-    expect(eyebrows().filter((e) => e === 'VIEW' || e === 'SETTINGS')).toEqual(['VIEW', 'SETTINGS']);
+    expect(eyebrows().filter((e) => e === 'View' || e === 'Settings')).toEqual(['View', 'Settings']);
     expect(rows()).toEqual(['Theme', 'Theme settings…']);
   });
 
@@ -101,18 +101,18 @@ describe('CommandPalette commands', () => {
     render([cmd('a', 'api things')], { sessions: [session] });
     type('>api');
     expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toMatch(/^Commands/);
-    expect(eyebrows()).not.toContain('SESSIONS');
+    expect(eyebrows()).not.toContain('Sessions');
     expect(rows()).toEqual(['api things']);
   });
 
   it('@ shows only sessions, # only files, and deleting the prefix restores All', () => {
     render([cmd('a', 'api things')], { sessions: [session] });
     type('@api');
-    expect(eyebrows()).toContain('SESSIONS');
+    expect(eyebrows()).toContain('Sessions');
     expect(rows()).toEqual([]);
     type('#api');
     expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toMatch(/^Files/);
-    expect(eyebrows()).not.toContain('SESSIONS');
+    expect(eyebrows()).not.toContain('Sessions');
     type('api');
     expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toMatch(/^All/);
   });
@@ -124,7 +124,7 @@ describe('CommandPalette commands', () => {
       cmd('shortcut:session-search', 'Quit & Stop All', { destructive: true }),
     ]);
     const [a, b, c] = [...container.querySelectorAll('.argus-cmd-row')];
-    expect(a.querySelector('.ds-kbd')?.textContent).toMatch(/N$/);
+    expect(a.querySelector('.ds-kbd-combo')?.textContent).toMatch(/N$/);
     expect(b.querySelector('.argus-cmd-check')?.textContent).toBe('✓');
     expect(c.hasAttribute('data-destructive')).toBe(true);
   });

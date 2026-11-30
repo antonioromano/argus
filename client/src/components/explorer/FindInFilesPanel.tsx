@@ -192,7 +192,7 @@ export function FindInFilesPanel({ folderPath, query, onQueryChange, focusNonce,
       <Stack gap={1} style={{ padding: 'var(--s-1-5) var(--s-2)', borderBottom: '1px solid var(--line-2)', flexShrink: 0 }}>
         <Row gap={0.5}>
           <Text mono size="caption" tone="faint" style={{ flex: 1, letterSpacing: 'var(--tracking-eye)' }}>
-            FIND IN FILES
+            Find in files
           </Text>
           <IconButton icon={MoreHorizontal} label="Toggle include/exclude filters" size="sm" active={options.showFilters} pressed={options.showFilters} onClick={() => patch({ showFilters: !options.showFilters })} />
           <button

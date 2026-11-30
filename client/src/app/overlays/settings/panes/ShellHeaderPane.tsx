@@ -1,15 +1,16 @@
 import { useMemo, useState, type DragEvent, type KeyboardEvent } from 'react';
 import type { UsageMeterPart, UsageMeterPartId, UsageWarnThresholds } from '@argus/shared';
-import { Section, SettingRow, Segmented, Toggle, Row, Text } from '../../../../components/primitives/index.js';
-import { QuickActionPreview } from '../../QuickActionSheet.js';
-import { QuickActionPicker } from '../../../ui/QuickActionPicker.js';
+import { Section, SettingRow, Segmented, Toggle, Row, Text, Tooltip } from '../../../../components/primitives/index.js';
+import { QuickActionPreview } from '../../QuickActionPreview.js';
+import { QuickActionsPicker } from '../../../ui/QuickActionsPicker.js';
 import { UsageChip } from '../../../ui/UsageChip.js';
-import { DEFAULT_TILE_QUICK_ACTION } from '../../../../constants/tileActions.js';
+import { DEFAULT_TILE_QUICK_ACTIONS, pinnedQuickActions } from '../../../../constants/tileActions.js';
 import { PART_LABELS, STEP, movePart, previewData, stepThreshold, type PreviewAgent } from './usageMeterSettings.js';
 import { usageMeterView, normalizeParts, DEFAULT_USAGE_PARTS, DEFAULT_WARN_CONTEXT, DEFAULT_WARN_PLAN } from '../../../../utils/usageFormat.js';
 import type { PaneProps } from '../types.js';
 import { SettingField } from '../SettingField.js';
 import { INDICATOR_OPTIONS, INSPECTOR_SIDE_OPTIONS } from '../options.js';
+import { isMac } from '../../../../utils/platform.js';
 
 /**
  * The chip's parts as pills: drag to reorder, click to show or hide.
@@ -42,29 +43,30 @@ export function UsagePartPills({ parts, onChange }: { parts: UsageMeterPart[]; o
   return (
     <div className="argus-usage-pills" role="group" aria-label="Usage meter parts">
       {shown.map((p, i) => (
-        <button
-          key={p.id}
-          type="button"
-          className="argus-usage-pill"
-          aria-pressed={p.on}
-          data-part={p.id}
-          data-dragging={dragId === p.id}
-          draggable
-          title={`${p.on ? 'Hide' : 'Show'} ${PART_LABELS[p.id]} · drag to reorder (Alt+←/→)`}
-          onClick={() => onChange(parts.map((q) => (q.id === p.id ? { ...q, on: !q.on } : q)))}
-          onKeyDown={(e) => onKey(e, i)}
-          onDragStart={(e) => {
-            e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', p.id);
-            setDragId(p.id);
-          }}
-          onDragOver={(e) => onDragOver(e, p.id)}
-          onDrop={(e) => { e.preventDefault(); finish(); }}
-          onDragEnd={finish}
-        >
-          <span className="argus-usage-pill-name">{PART_LABELS[p.id]}</span>
-          <span className="argus-usage-pill-grip" aria-hidden>⋮⋮</span>
-        </button>
+        <Tooltip key={p.id} content={`${p.on ? 'Hide' : 'Show'} ${PART_LABELS[p.id]}`} detail="Drag to reorder" shortcut={isMac ? ['⌥←', '⌥→'] : ['Alt+←', 'Alt+→']}>
+          <button
+            key={p.id}
+            type="button"
+            className="argus-usage-pill"
+            aria-pressed={p.on}
+            data-part={p.id}
+            data-dragging={dragId === p.id}
+            draggable
+            onClick={() => onChange(parts.map((q) => (q.id === p.id ? { ...q, on: !q.on } : q)))}
+            onKeyDown={(e) => onKey(e, i)}
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', p.id);
+              setDragId(p.id);
+            }}
+            onDragOver={(e) => onDragOver(e, p.id)}
+            onDrop={(e) => { e.preventDefault(); finish(); }}
+            onDragEnd={finish}
+          >
+            <span className="argus-usage-pill-name">{PART_LABELS[p.id]}</span>
+            <span className="argus-usage-pill-grip" aria-hidden>⋮⋮</span>
+          </button>
+        </Tooltip>
       ))}
     </div>
   );
@@ -99,7 +101,8 @@ const PREVIEW_AGENTS: readonly { value: PreviewAgent; label: string }[] = [
 ];
 
 export function ShellHeaderPane({ config, onSave }: PaneProps) {
-  const action = config.tileQuickAction ?? DEFAULT_TILE_QUICK_ACTION;
+  const actions = pinnedQuickActions(config.tileQuickActions);
+  const badgeOn = config.showTerminalBadge !== false;
   const indicator = config.tileRunningIndicator ?? 'hairline';
   const meterOn = config.showUsageMeter !== false;
   const parts = normalizeParts(config.usageMeterParts);
@@ -117,12 +120,11 @@ export function ShellHeaderPane({ config, onSave }: PaneProps) {
   return (
     <>
       <Section title="Header content">
-        <SettingField id="tileQuickAction">
-          <QuickActionPicker
-            value={action}
-            onChange={(tileQuickAction) => onSave({ tileQuickAction })}
-            defaultAction={DEFAULT_TILE_QUICK_ACTION}
-          />
+        <SettingField id="showTerminalBadge">
+          <Toggle checked={badgeOn} onChange={(v) => onSave({ showTerminalBadge: v })} />
+        </SettingField>
+        <SettingField id="tileQuickActions">
+          <QuickActionsPicker value={actions} onChange={(tileQuickActions) => onSave({ tileQuickActions })} />
         </SettingField>
         <SettingField id="tileRunningIndicator">
           <Segmented
@@ -170,10 +172,11 @@ export function ShellHeaderPane({ config, onSave }: PaneProps) {
           so one preview covers all three, and it reads as a result rather than
           another setting. */}
       <Section title="Preview">
-        <SettingRow hint="Minimize, expand and close are always shown. Hover the usage chip for its breakdown.">
+        <SettingRow hint="Minimize, expand and close are always shown. Narrow tiles move the last quick actions into ⋯. Hover the usage chip for its breakdown.">
           <div style={{ width: 380 }}>
             <QuickActionPreview
-              action={action}
+              actions={actions}
+              terminalKind={badgeOn ? 'universal' : undefined}
               runningIndicator={indicator}
               agent={previewAgent}
               name={{ claude: 'argus', codex: 'api-tests', gemini: 'docs' }[previewAgent]}
@@ -207,7 +210,8 @@ export function ShellHeaderPane({ config, onSave }: PaneProps) {
         <SettingRow trailing>
           <button
             onClick={() => onSave({
-              tileQuickAction: DEFAULT_TILE_QUICK_ACTION,
+              tileQuickActions: [...DEFAULT_TILE_QUICK_ACTIONS],
+              showTerminalBadge: true,
               tileRunningIndicator: 'hairline',
               usageMeterParts: DEFAULT_USAGE_PARTS.map((p) => ({ ...p })),
               usageWarnContext: { ...DEFAULT_WARN_CONTEXT },

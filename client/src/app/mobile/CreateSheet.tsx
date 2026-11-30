@@ -4,7 +4,7 @@ import { X, CornerDownLeft, FolderSearch } from 'lucide-react';
 import { api } from '../../services/api.js';
 import { useConfig } from '../../hooks/useConfig.js';
 import { FolderBrowser } from './FolderBrowser.js';
-import { Switch, Icon, Row, Stack, Text } from '../../components/primitives/index.js';
+import { Switch, Icon, Row, Stack, Text, Tooltip } from '../../components/primitives/index.js';
 
 interface CreateSheetProps {
   sessions: SessionInfo[];
@@ -149,7 +149,7 @@ export function CreateSheet({ sessions, onCreate, onClose }: CreateSheetProps) {
       >
         <div style={{ width: 36, height: 4, borderRadius: 'var(--r-1)', background: 'var(--line-3)', margin: 'var(--s-2) auto var(--s-1)' }} />
         <Row justify="between" style={{ padding: 'var(--s-2) var(--s-4) var(--s-3)', borderBottom: '1px solid var(--line-1)' }}>
-          <span className="eyebrow" style={{ fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>NEW SESSION</span>
+          <span className="eyebrow" style={{ fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>New session</span>
           <button onClick={onClose} aria-label="Close" style={{ background: 'none', border: 'none', color: 'var(--fg-2)', cursor: 'pointer', padding: 'var(--s-1)' }}>
             <Icon icon={X} size="xl" />
           </button>
@@ -192,14 +192,15 @@ export function CreateSheet({ sessions, onCreate, onClose }: CreateSheetProps) {
           {recents.length > 0 && (
             <Row wrap align="stretch" gap={1.5} style={{ marginTop: 'var(--s-2)' }}>
               {recents.map((r) => (
-                <button
-                  key={r}
-                  onClick={() => setFolderPath(r)}
-                  title={r}
-                  style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--t-tiny)', padding: 'var(--s-1-5) var(--s-2)', borderRadius: 'var(--r-pill)', border: '1px solid var(--line-2)', background: 'var(--bg-2)', color: 'var(--fg-2)', cursor: 'pointer', maxWidth: 160, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                >
-                  {r.split('/').filter(Boolean).pop()}
-                </button>
+                <Tooltip key={r} content={r}>
+                  <button
+                    key={r}
+                    onClick={() => setFolderPath(r)}
+                    style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--t-tiny)', padding: 'var(--s-1-5) var(--s-2)', borderRadius: 'var(--r-pill)', border: '1px solid var(--line-2)', background: 'var(--bg-2)', color: 'var(--fg-2)', cursor: 'pointer', maxWidth: 160, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                  >
+                    {r.split('/').filter(Boolean).pop()}
+                  </button>
+                </Tooltip>
               ))}
             </Row>
           )}

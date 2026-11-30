@@ -122,3 +122,26 @@ function displayKey(key: string): string {
   if (key === ',') return ',';
   return key.length === 1 ? key.toUpperCase() : key.charAt(0).toUpperCase() + key.slice(1);
 }
+
+const MAC_MODIFIERS = '⌘⌥⇧⌃';
+
+/** One formatted combo as its keys: '⌘⇧D' → ['⌘','⇧','D'], 'Ctrl+Shift+D' → ['Ctrl','Shift','D']. */
+export function shortcutKeys(combo: string): string[] {
+  if (combo.endsWith('++')) return [...shortcutKeys(combo.slice(0, -2)), '+'];
+  if (combo.length > 1 && combo.includes('+') && !combo.endsWith('+')) return combo.split('+');
+  const keys: string[] = [];
+  let i = 0;
+  while (i < combo.length - 1 && MAC_MODIFIERS.includes(combo[i])) keys.push(combo[i++]);
+  if (i < combo.length) keys.push(combo.slice(i));
+  return keys;
+}
+
+const ARIA_KEY: Record<string, string> = {
+  '⌘': 'Meta', '⌥': 'Alt', '⇧': 'Shift', '⌃': 'Control', Ctrl: 'Control', Cmd: 'Meta',
+  '↵': 'Enter', '↑': 'ArrowUp', '↓': 'ArrowDown', '←': 'ArrowLeft', '→': 'ArrowRight', Esc: 'Escape', '⌫': 'Backspace',
+};
+
+/** A formatted combo ('⌘⇧D') as an aria-keyshortcuts value ('Meta+Shift+D'). */
+export function ariaShortcut(combo: string): string {
+  return shortcutKeys(combo).map((k) => ARIA_KEY[k] ?? k).join('+');
+}

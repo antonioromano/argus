@@ -1,5 +1,6 @@
 import type { Profile, ProfilePrompt, ProfileSettings, ProfilesState } from '@argus/shared';
 import { isUsageMeterParts, isWarnThresholds } from '../utils/usageMeter.js';
+import { isTileQuickActionList, legacyQuickActions } from '../constants/tileActions.js';
 import { PROFILE_AVATAR_MAX, PROFILE_CONFIG_KEYS, PROFILE_MAX, PROFILE_NAME_MAX } from '../constants/profiles.js';
 
 const PROMPTS: readonly ProfilePrompt[] = ['pending', 'welcome', 'later', 'upgrade', 'done'];
@@ -22,6 +23,7 @@ const STRUCTURED: Record<string, (v: unknown) => unknown> = {
   usageMeterParts: sanitizeParts,
   usageWarnContext: sanitizeThresholds,
   usageWarnPlan: sanitizeThresholds,
+  tileQuickActions: (v) => (isTileQuickActionList(v) ? [...v] : null),
 };
 
 /**
@@ -33,7 +35,14 @@ const STRUCTURED: Record<string, (v: unknown) => unknown> = {
 export function sanitizeSettings(raw: unknown): ProfileSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+  const src = raw as Record<string, unknown>;
+  // A pre-0.37 profile pinned one action in `tileQuickAction` (no longer an
+  // allowlisted key, so the loop below drops it).
+  if (src.tileQuickActions === undefined) {
+    const legacy = legacyQuickActions(src.tileQuickAction);
+    if (legacy) out.tileQuickActions = legacy;
+  }
+  for (const [k, v] of Object.entries(src)) {
     if (!SETTING_KEYS.has(k)) continue;
     if (STRUCTURED[k]) {
       const clean = STRUCTURED[k](v);

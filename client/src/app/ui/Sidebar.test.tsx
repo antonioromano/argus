@@ -152,7 +152,7 @@ describe('Sidebar — click on the background toggles it', () => {
   it('a press that starts on the resize handle and ends on blank space does not toggle', () => {
     renderWith();
     const aside = container.querySelector('aside')!;
-    const handle = aside.querySelector('[data-sidebar-no-toggle][title^="Drag to resize"]')!;
+    const handle = aside.querySelector('[data-sidebar-no-toggle][aria-description]')!;
     act(() => { handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); });
     click(aside);
     expect(aside.getAttribute('data-animating')).toBeNull();

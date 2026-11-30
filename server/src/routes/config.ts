@@ -1,17 +1,13 @@
 import { Router } from 'express';
 import type { ConfigStore } from '../persistence/ConfigStore.js';
 import type { AgentRegistry } from '../services/AgentRegistry.js';
-import type { AgentDefinition, AgentFlag, AppConfig, DiscoveryState, TileQuickAction } from '@argus/shared';
+import type { AgentDefinition, AgentFlag, AppConfig, DiscoveryState } from '@argus/shared';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { isUsageMeterParts, isWarnThresholds } from '../utils/usageMeter.js';
 import { INSPECTOR_WIDTH_MIN, INSPECTOR_WIDTH_MAX, INSPECTOR_SECTION_ID, INSPECTOR_SECTIONS_MAX } from '../constants/inspector.js';
 import { SHELL_AGENT_ID } from '../constants/agents.js';
+import { isTileQuickActionList } from '../constants/tileActions.js';
 
-const TILE_QUICK_ACTIONS: readonly TileQuickAction[] = ['diff', 'files', 'shell', 'clone', 'restart', 'done', 'apply', 'none'];
-
-function isTileQuickAction(v: unknown): v is TileQuickAction {
-  return typeof v === 'string' && (TILE_QUICK_ACTIONS as readonly string[]).includes(v);
-}
 
 // Validate flag values stored in agentFlags config to prevent shell injection.
 // The settings import preview keeps copies of FLAG_PATTERN and COMMAND_PATTERN
@@ -127,7 +123,7 @@ export function createConfigRoutes(configStore: ConfigStore, onConfigChange?: (c
 
   router.put('/', asyncHandler(async (req, res) => {
     const current = await configStore.load();
-    const { defaultAgent, customAgents, agentFlags, notificationsEnabled, notifyOnWaiting, notifyOnDone, notifyOnPrChecks, notificationSound, showClock, clockShowSeconds, showStatusBar, restoreLayoutOnLaunch, othersFolderName, preventSleepWhileRunning, confirmCloseShell, exitSessionsOnQuit, confirmExitOnQuit, keyboardShortcuts, uiFontSize, codeFontSize, mosaicWaitingStyle, mosaicOrientation, density, debugToolsEnabled, ptyBackend, tileQuickAction, tileRunningIndicator, quickActionPromptedAt, introSeen, defaultTerminalEngine, defaultRunMode, confirmQuitDirectSessions, launchFolderRoots, showUsageMeter, usageMeterParts, usageWarnContext, usageWarnPlan, showPrStatus, inspectorSide, inspectorVisible, inspectorWidth, inspectorCollapsed, autoApprovalEnabled, mcpServerEnabled, claudeRenderer, defaultSessionView, betaActivityTimeline, betaWorktreeLifecycle, betaSessionTemplates, betaHandoff, betaSessionChains, showTips, discovery } = req.body;
+    const { defaultAgent, customAgents, agentFlags, notificationsEnabled, notifyOnWaiting, notifyOnDone, notifyOnPrChecks, notificationSound, showClock, clockShowSeconds, showStatusBar, restoreLayoutOnLaunch, othersFolderName, preventSleepWhileRunning, confirmCloseShell, exitSessionsOnQuit, confirmExitOnQuit, keyboardShortcuts, uiFontSize, codeFontSize, mosaicWaitingStyle, mosaicOrientation, density, debugToolsEnabled, ptyBackend, tileQuickActions, showTerminalBadge, tileRunningIndicator, quickActionPromptedAt, introSeen, defaultTerminalEngine, defaultRunMode, confirmQuitDirectSessions, launchFolderRoots, showUsageMeter, usageMeterParts, usageWarnContext, usageWarnPlan, showPrStatus, inspectorSide, inspectorVisible, inspectorWidth, inspectorCollapsed, autoApprovalEnabled, mcpServerEnabled, claudeRenderer, defaultSessionView, betaActivityTimeline, betaWorktreeLifecycle, betaSessionTemplates, betaHandoff, betaSessionChains, showTips, discovery } = req.body;
 
     if (keyboardShortcuts !== undefined && !isStringRecord(keyboardShortcuts)) {
       res.status(400).json({ error: 'keyboardShortcuts must be an object of string action ids to string combos.' });
@@ -200,7 +196,8 @@ export function createConfigRoutes(configStore: ConfigStore, onConfigChange?: (c
         : current.density,
       debugToolsEnabled: debugToolsEnabled !== undefined ? !!debugToolsEnabled : current.debugToolsEnabled,
       ptyBackend: (ptyBackend === 'auto' || ptyBackend === 'tmux') ? ptyBackend : current.ptyBackend,
-      tileQuickAction: isTileQuickAction(tileQuickAction) ? tileQuickAction : current.tileQuickAction,
+      tileQuickActions: isTileQuickActionList(tileQuickActions) ? [...tileQuickActions] : current.tileQuickActions,
+      showTerminalBadge: typeof showTerminalBadge === 'boolean' ? showTerminalBadge : current.showTerminalBadge,
       tileRunningIndicator: (tileRunningIndicator === 'hairline' || tileRunningIndicator === 'off')
         ? tileRunningIndicator
         : current.tileRunningIndicator,

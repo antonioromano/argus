@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link2 } from 'lucide-react';
 import { CHAIN_PROMPT_MAX, type AppConfig, type ChainMode, type ChainTrigger, type SessionChain, type SessionInfo } from '@argus/shared';
-import { Button, Field, Segmented, Sheet, Row, Stack } from '../../components/primitives/index.js';
+import { Button, Field, Segmented, Sheet, Row, Stack, Select } from '../../components/primitives/index.js';
 import { api } from '../../services/api.js';
 import { isBetaEnabled } from '../../utils/betaFlags.js';
 import { shellLabel } from '../../utils/sessionLabel.js';
@@ -24,7 +24,6 @@ const MODES: ReadonlyArray<{ value: ChainMode; label: string; title: string }> =
   { value: 'repeat', label: 'Repeat', title: 'Send on every transition (at most 10 per hour)' },
 ];
 
-const selectStyle = { height: 32, width: '100%', background: 'var(--bg-3)', color: 'var(--fg-0)', border: '1px solid var(--line-3)', borderRadius: 'var(--r-2)' } as const;
 
 interface ChainSheetProps {
   session: SessionInfo;
@@ -83,7 +82,7 @@ export function ChainSheet({ session, sessions, onClose, onCreated }: ChainSheet
   );
 
   return (
-    <Sheet eyebrow="FOLLOW-UP PROMPT" title={shellLabel(session)} width={560} onClose={submitting ? undefined : onClose} footer={footer}>
+    <Sheet eyebrow="Follow-up prompt" title={shellLabel(session)} width={560} onClose={submitting ? undefined : onClose} footer={footer}>
       <Stack gap={4} data-testid="chain-sheet">
         <div style={{ fontSize: 'var(--t-xs)', color: 'var(--fg-2)' }}>
           When this session enters the state below, Argus types the prompt into the target and presses Enter.
@@ -91,16 +90,15 @@ export function ChainSheet({ session, sessions, onClose, onCreated }: ChainSheet
         </div>
 
         <Field label="Target" error={targets.length === 0 ? 'Start another agent session first' : undefined}>
-          <select
+          <Select
             data-testid="chain-target"
             aria-label="Target"
             value={targetId}
-            onChange={(e) => setTargetId(e.target.value)}
+            onChange={setTargetId}
             disabled={targets.length === 0}
-            style={selectStyle}
-          >
-            {targets.map((t) => <option key={t.id} value={t.id}>{shellLabel(t)}</option>)}
-          </select>
+            options={targets.map((t) => ({ value: t.id, label: shellLabel(t) }))}
+            style={{ width: '100%' }}
+          />
         </Field>
 
         <Field label="When this session goes">

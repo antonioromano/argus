@@ -89,7 +89,7 @@ export function IdentityPopover({ session, x, y, onSave, onClose }: IdentityPopo
       className="material-float argus-identity-pop"
       style={{ left: pos.x, top: pos.y, width: W }}
     >
-      <div className="eyebrow argus-identity-pop-label">Color</div>
+      <div className="ds-float-heading argus-identity-pop-label" data-tone="muted">Color</div>
       <div className="argus-identity-swatches" role="group" aria-label="Color">
         <button
           type="button"
@@ -113,7 +113,7 @@ export function IdentityPopover({ session, x, y, onSave, onClose }: IdentityPopo
         ))}
       </div>
 
-      <div className="eyebrow argus-identity-pop-label">Emoji</div>
+      <div className="ds-float-heading argus-identity-pop-label" data-tone="muted">Emoji</div>
       <div className="argus-identity-emoji-grid" role="group" aria-label="Emoji">
         {CURATED_EMOJI.map((e) => (
           <button

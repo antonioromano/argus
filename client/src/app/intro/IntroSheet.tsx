@@ -4,7 +4,7 @@ import {
   CaseSensitive, ChevronDown, MoreHorizontal, FileDiff, Gauge, GitBranch, GitMerge, GitPullRequest,
   GitPullRequestArrow, GitPullRequestDraft, Regex, Search, WholeWord, type LucideIcon,
 } from 'lucide-react';
-import { Sheet, Button, CodeLine, Icon, Kbd, Tok, Row, Stack, Text, scaledPx } from '../../components/primitives/index.js';
+import { Sheet, Button, Checkbox, CodeLine, Icon, Kbd, Tok, Row, Stack, Text, scaledPx } from '../../components/primitives/index.js';
 import { TerminalChoice } from '../ui/TerminalChoice.js';
 import { AgentGlyph } from '../ui/AgentGlyph.js';
 import { KIND_LABEL, kindOf, settingsFor, type TerminalKind } from '../ui/terminalKind.js';
@@ -61,10 +61,7 @@ export function IntroSheet({
     body: (
       <Stack gap={3}>
         <TerminalChoice value={kind} onChange={setKind} />
-        <Row as="label" gap={2} style={{ fontSize: 'var(--t-sm)', color: 'var(--fg-1)', cursor: 'pointer' }}>
-          <input type="checkbox" checked={makeDefault} onChange={(e) => setMakeDefault(e.target.checked)} />
-          Use {KIND_LABEL[kind]} for new sessions
-        </Row>
+        <Checkbox checked={makeDefault} onChange={setMakeDefault} label={`Use ${KIND_LABEL[kind]} for new sessions`} />
       </Stack>
     ),
   };
@@ -91,10 +88,7 @@ export function IntroSheet({
           body: (
             <Stack gap={3}>
               <ChatPicture />
-              <Row as="label" gap={2} style={{ fontSize: 'var(--t-sm)', color: 'var(--fg-1)', cursor: 'pointer' }}>
-                <input type="checkbox" checked={chatDefault} onChange={(e) => setChatDefault(e.target.checked)} />
-                Open Claude sessions in Chat by default
-              </Row>
+              <Checkbox checked={chatDefault} onChange={setChatDefault} label="Open Claude sessions in Chat by default" />
             </Stack>
           ),
         },
@@ -136,7 +130,7 @@ export function IntroSheet({
 
   return (
     <Sheet
-      eyebrow={flow === 'welcome' ? 'ARGUS · WELCOME' : `ARGUS · WHAT’S NEW IN ${version}`}
+      eyebrow={flow === 'welcome' ? 'Argus · Welcome' : `Argus · What’s new in ${version}`}
       title={current.title}
       // What's new reserves four lines of text, so slides of different lengths
       // keep the same sheet height and the footer buttons stay put.
@@ -479,7 +473,7 @@ function FindPicture() {
     <div style={{ ...frame, padding: 0, gap: 0, overflow: 'hidden' }}>
       <Stack style={{ width: scaledPx(236), flexShrink: 0, borderRight: '1px solid var(--line-2)' }}>
         <Stack gap={1.5} style={{ padding: 'var(--s-2)', borderBottom: '1px solid var(--line-2)' }}>
-          <Text mono size="caption" tone="faint" style={{ letterSpacing: 'var(--tracking-eye)' }}>FIND IN FILES</Text>
+          <Text mono size="caption" tone="faint" style={{ letterSpacing: 'var(--tracking-eye)' }}>Find in files</Text>
           <Row gap={1} style={{ height: 'var(--ctl-h-sm)', padding: '0 var(--s-1-5)', background: 'var(--bg-0)', border: '1px solid var(--line-2)', borderRadius: 'var(--r-1)' }}>
             <Icon icon={Search} size="sm" color="var(--fg-3)" />
             <Text mono size="small" style={{ flex: 1, color: 'var(--fg-0)' }}>useSocket</Text>

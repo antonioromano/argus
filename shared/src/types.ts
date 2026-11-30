@@ -66,7 +66,7 @@ export interface AgentFlag {
   enabled: boolean;  // sticky default (last-used state per agent)
 }
 
-/** Action pinned in every mosaic tile header, next to the permanent window controls. */
+/** An action that can be pinned in every session header, next to the permanent window controls. */
 export type TileQuickAction =
   | 'diff'
   | 'files'
@@ -74,8 +74,10 @@ export type TileQuickAction =
   | 'clone'
   | 'restart'
   | 'done'
-  | 'apply'
-  | 'none';
+  | 'apply';
+
+/** How many quick actions a header can pin. Server copy: server/src/constants/tileActions.ts. */
+export const TILE_QUICK_ACTIONS_MAX = 4;
 
 /** How a running shell signals progress in its tile header. */
 export type TileRunningIndicator = 'hairline' | 'off';
@@ -135,9 +137,13 @@ export interface AppConfig {
   // 'tmux' = force the legacy tmux backend. Read once at startup — changing it
   // needs an app restart (running sessions are bound to their backend).
   ptyBackend?: 'auto' | 'tmux';
-  // Mosaic tile header: the one configurable action pinned beside the permanent
-  // minimize/expand controls (default: 'diff'). Everything else lives in the ⋯ menu.
-  tileQuickAction?: TileQuickAction;
+  // Session header: the actions pinned beside the permanent window controls, left
+  // to right, at most TILE_QUICK_ACTIONS_MAX, no repeats (default: ['diff']). Empty
+  // pins nothing. Everything stays in the ⋯ menu too. Replaces the single
+  // `tileQuickAction` (ConfigStore migrates it on load).
+  tileQuickActions?: TileQuickAction[];
+  // Universal / Advanced / Native pill next to the session name (default: true).
+  showTerminalBadge?: boolean;
   // 2px progress hairline under the header while an agent is working (default: 'hairline').
   tileRunningIndicator?: TileRunningIndicator;
   // Version that already showed the quick-action picker. Empty/absent ⇒ show it on
@@ -288,7 +294,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   density: 'default',
   debugToolsEnabled: false,
   ptyBackend: 'auto',
-  tileQuickAction: 'diff',
+  tileQuickActions: ['diff'],
+  showTerminalBadge: true,
   tileRunningIndicator: 'hairline',
   quickActionPromptedAt: '',
   introSeen: '',
@@ -2123,7 +2130,8 @@ export const PROFILE_CONFIG_KEYS = [
   'mosaicOrientation',
   'mosaicWaitingStyle',
   'showStatusBar',
-  'tileQuickAction',
+  'tileQuickActions',
+  'showTerminalBadge',
   'tileRunningIndicator',
   'showUsageMeter',
   'usageMeterParts',

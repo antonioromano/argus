@@ -46,7 +46,7 @@ export function ImportPreviewSheet({ plan, sectionNotes = {}, applying, onApply,
 
   return (
     <Sheet
-      eyebrow="IMPORT SETTINGS"
+      eyebrow="Import settings"
       title="Review what changes"
       subtitle={`${count} of ${selectable.length} selected`}
       width={640}

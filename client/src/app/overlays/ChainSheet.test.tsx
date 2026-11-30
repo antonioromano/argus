@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { DEFAULT_CONFIG, type SessionInfo } from '@argus/shared';
 import { ChainHost, ChainSheet } from './ChainSheet.js';
 import { chainTargets } from './chains.js';
+import { chooseOption, selectOptionValues } from '../../components/primitives/selectTestUtils.js';
 
 const mocks = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('../../services/api.js', () => ({ api: { createChain: mocks.create } }));
@@ -55,7 +56,7 @@ describe('ChainSheet', () => {
   it('offers only valid targets and needs a prompt before it can confirm', async () => {
     await render();
     expect(q('chain-sheet')).toBeTruthy();
-    const options = [...(q('chain-target') as HTMLSelectElement).options].map((o) => o.value);
+    const options = selectOptionValues(q('chain-target')!);
     expect(options).toEqual(['b', 'c']);
     expect(button('Add follow-up prompt')!.disabled).toBe(true);
     await type(q('chain-prompt') as HTMLTextAreaElement, '   ');
@@ -64,11 +65,7 @@ describe('ChainSheet', () => {
 
   it('creates the chain with the chosen target, trigger, mode and prompt (newlines flattened)', async () => {
     const { onCreated, onClose } = await render();
-    await act(async () => {
-      const sel = q('chain-target') as HTMLSelectElement;
-      sel.value = 'c';
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    chooseOption(q('chain-target')!, 'c');
     await act(async () => { radio('Waiting').click(); });
     await act(async () => { radio('Repeat').click(); });
     await type(q('chain-prompt') as HTMLTextAreaElement, 'review the diff\nand report');

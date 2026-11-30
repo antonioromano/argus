@@ -4,6 +4,7 @@ import type { LucideIcon } from 'lucide-react';
 import { X } from 'lucide-react';
 import { Icon } from './Icon.js';
 import { spaceSuffix, type SpaceToken, type TextSize, type TextTone } from './scale.js';
+import { shortcutKeys } from '../../keyboard/combo.js';
 
 /* Layout primitives on the locked scales (plan 005).
  *
@@ -141,8 +142,19 @@ export function Section({ title, action, bare, children }: SectionProps) {
   );
 }
 
+/** A shortcut as key chips: a formatted combo ('⌘⇧F', 'Ctrl+↵') gets one chip per key. */
 export function Kbd({ children }: { children: ReactNode }) {
-  return <span className="ds-kbd">{children}</span>;
+  if (typeof children === 'string') {
+    const keys = shortcutKeys(children);
+    if (keys.length > 1) {
+      return (
+        <span className="ds-kbd-combo">
+          {keys.map((k, i) => <kbd key={i} className="ds-kbd">{k}</kbd>)}
+        </span>
+      );
+    }
+  }
+  return <kbd className="ds-kbd">{children}</kbd>;
 }
 
 interface ChipProps {

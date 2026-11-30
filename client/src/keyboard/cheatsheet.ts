@@ -84,7 +84,8 @@ const ROLE_ROWS: { section: string; id: string; label: string; accelerator: stri
   { section: 'App', id: 'role:hide', label: 'Hide Argus', accelerator: 'CmdOrCtrl+H' },
   { section: 'App', id: 'role:hideOthers', label: 'Hide Others', accelerator: 'Alt+CmdOrCtrl+H' },
   { section: 'App', id: 'role:quit', label: 'Quit Argus (sessions keep running)', accelerator: 'CmdOrCtrl+Q' },
-  { section: 'View', id: 'role:togglefullscreen', label: 'Enter Full Screen', accelerator: 'Ctrl+CmdOrCtrl+F' },
+  // ⌃⌘F on macOS; Windows and Linux use F11 (Electron's role default), never "Ctrl+Ctrl+F".
+  { section: 'View', id: 'role:togglefullscreen', label: 'Enter Full Screen', accelerator: isMac ? 'Ctrl+CmdOrCtrl+F' : 'F11' },
   { section: 'Window', id: 'role:minimize', label: 'Minimize', accelerator: 'CmdOrCtrl+M' },
 ];
 

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
-import { Icon, Row, Text } from '../primitives/index.js';
+import { Icon, Row, Text, Tooltip } from '../primitives/index.js';
 
 export interface EditorTabStripProps {
   groupIndex: number;
@@ -65,22 +65,24 @@ export function EditorTabStrip({
           onPointerDown={(e) => onTabPointerDown(e, groupIndex, path)}
         />
       ))}
-      <button
-        onClick={() => onAddClick(groupIndex)}
-        title="Open file (search)"
-        style={{
-          all: 'unset',
-          cursor: 'pointer',
-          display: 'grid',
-          placeItems: 'center',
-          minWidth: 30,
-          color: 'var(--fg-3)',
-        }}
-        onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--fg-0)')}
-        onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--fg-3)')}
-      >
-        <Icon icon={Plus} size="md" />
-      </button>
+      <Tooltip content="Open file (search)">
+        <button
+          aria-label="Open file (search)"
+          onClick={() => onAddClick(groupIndex)}
+          style={{
+            all: 'unset',
+            cursor: 'pointer',
+            display: 'grid',
+            placeItems: 'center',
+            minWidth: 30,
+            color: 'var(--fg-3)',
+          }}
+          onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--fg-0)')}
+          onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--fg-3)')}
+        >
+          <Icon icon={Plus} size="md" />
+        </button>
+      </Tooltip>
     </Row>
   );
 }

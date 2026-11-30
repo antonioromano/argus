@@ -45,7 +45,7 @@ export function Diff({ session, onBack }: DiffProps) {
           className="eyebrow"
           style={{ background: 'transparent', border: '1px solid var(--line-2)', cursor: 'pointer', color: 'var(--accent)', borderRadius: 'var(--r-2)', padding: '0 var(--s-3)', minHeight: 'var(--row-h-touch)', display: 'flex', alignItems: 'center', gap: 'var(--s-1)', fontSize: 'var(--t-tiny)' }}
         >
-          <Icon icon={ChevronLeft} size="md" /> BACK
+          <Icon icon={ChevronLeft} size="md" /> Back
         </button>
         <span className="eyebrow" style={{ flex: 1, fontSize: 'var(--t-sm)', color: 'var(--fg-0)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {session.name} — changes

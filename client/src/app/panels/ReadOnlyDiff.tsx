@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { modelsFromRaw, shouldAutoCollapse, estimateBodyHeight } from '../overlays/diff/diffModel.js';
 import { FileSection } from './FileSection.js';
 import { useFileScrollSpy } from './useFileScrollSpy.js';
+import { Tooltip } from '../../components/primitives/index.js';
 
 const noop = () => {};
 const never = () => false;
@@ -58,22 +59,23 @@ export function ReadOnlyDiff({ diff, sessionId, folderPath, mode, initialFile, n
         {files.map((f) => {
           const sel = resolvedActiveId === f.id;
           return (
-            <button
-              key={f.id}
-              ref={sel ? selectedRowRef : undefined}
-              type="button"
-              className="argus-rodiff-file"
-              data-selected={sel || undefined}
-              title={f.fromPath ? `${f.fromPath} → ${f.path}` : f.path}
-              onClick={() => scrollToFile(f.id)}
-            >
-              <span className="argus-rodiff-file-path">{f.path}</span>
-              {f.isNew && <span className="eyebrow argus-rodiff-new">NEW</span>}
-              {f.isDeleted && <span className="eyebrow argus-rodiff-del">DEL</span>}
-              {f.fromPath && <span className="eyebrow argus-rodiff-ren">REN</span>}
-              <span className="argus-rodiff-add">+{f.add}</span>
-              <span className="argus-rodiff-delnum">−{f.del}</span>
-            </button>
+            <Tooltip key={f.id} content={f.fromPath ? `${f.fromPath} → ${f.path}` : f.path}>
+              <button
+                key={f.id}
+                ref={sel ? selectedRowRef : undefined}
+                type="button"
+                className="argus-rodiff-file"
+                data-selected={sel || undefined}
+                onClick={() => scrollToFile(f.id)}
+              >
+                <span className="argus-rodiff-file-path">{f.path}</span>
+                {f.isNew && <span className="eyebrow argus-rodiff-new">New</span>}
+                {f.isDeleted && <span className="eyebrow argus-rodiff-del">Deleted</span>}
+                {f.fromPath && <span className="eyebrow argus-rodiff-ren">Renamed</span>}
+                <span className="argus-rodiff-add">+{f.add}</span>
+                <span className="argus-rodiff-delnum">−{f.del}</span>
+              </button>
+            </Tooltip>
           );
         })}
       </aside>

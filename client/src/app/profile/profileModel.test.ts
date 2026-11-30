@@ -19,9 +19,9 @@ describe('profile settings', () => {
   });
 
   it('round-trips: a captured profile patches config back to the same values', () => {
-    const c = cfg({ codeFontSize: 15, tileQuickAction: 'shell', notifyOnDone: true });
+    const c = cfg({ codeFontSize: 15, tileQuickActions: ['shell', 'files'], notifyOnDone: true });
     const patch = configPatch(currentSettings(c, 'light', 'argus'));
-    expect(patch).toMatchObject({ codeFontSize: 15, tileQuickAction: 'shell', notifyOnDone: true });
+    expect(patch).toMatchObject({ codeFontSize: 15, tileQuickActions: ['shell', 'files'], notifyOnDone: true });
     expect(patch).not.toHaveProperty('themeMode');
     expect(patch).not.toHaveProperty('colorTheme');
   });

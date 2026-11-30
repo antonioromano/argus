@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { GitBranch } from 'lucide-react';
 import type { GitSummaryFile } from '@argus/shared';
-import { Icon } from '../../components/primitives/index.js';
+import { Icon, Tooltip } from '../../components/primitives/index.js';
 import { useGitSummary } from '../../hooks/useGitSummary.js';
 import type { InspectorSectionProps } from './types.js';
 import { InspectorEmpty, InspectorError, InspectorRow } from './InspectorRow.js';
@@ -72,8 +72,8 @@ export function GitBody({ session, ctx }: InspectorSectionProps) {
               <span className="argus-inspector-dim"> · in sync</span>
             ) : (
               <>
-                {!!summary.ahead && <span className="argus-shell-git-ahead" title={`${summary.ahead} to push`}> ↑{summary.ahead}</span>}
-                {!!summary.behind && <span className="argus-shell-git-behind" title={`${summary.behind} to pull`}> ↓{summary.behind}</span>}
+                {!!summary.ahead && <Tooltip content={`${summary.ahead} to push`}><span className="argus-shell-git-ahead"> ↑{summary.ahead}</span></Tooltip>}
+                {!!summary.behind && <Tooltip content={`${summary.behind} to pull`}><span className="argus-shell-git-behind"> ↓{summary.behind}</span></Tooltip>}
               </>
             )}
           </>
@@ -94,16 +94,17 @@ export function GitBody({ session, ctx }: InspectorSectionProps) {
             const { dir, base } = splitPath(f.path);
             return (
               <li key={f.path}>
-                <button
-                  type="button"
-                  className="argus-inspector-file"
-                  title={`${STATUS_TITLE[f.status]}${f.staged ? ' · staged' : ''} — ${f.path}`}
-                  onClick={() => ctx.onOpenDiff(session.id, f.path)}
-                >
-                  <span className="argus-inspector-file-status" data-status={f.status}>{f.status}</span>
-                  <span className="argus-inspector-file-base">{base}</span>
-                  {dir && <span className="argus-inspector-file-dir">{dir}</span>}
-                </button>
+                <Tooltip content={`${STATUS_TITLE[f.status]}${f.staged ? ' · staged' : ''} — ${f.path}`}>
+                  <button
+                    type="button"
+                    className="argus-inspector-file"
+                    onClick={() => ctx.onOpenDiff(session.id, f.path)}
+                  >
+                    <span className="argus-inspector-file-status" data-status={f.status}>{f.status}</span>
+                    <span className="argus-inspector-file-base">{base}</span>
+                    {dir && <span className="argus-inspector-file-dir">{dir}</span>}
+                  </button>
+                </Tooltip>
               </li>
             );
           })}

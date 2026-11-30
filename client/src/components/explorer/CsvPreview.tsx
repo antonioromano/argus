@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ChevronDown, ChevronUp, Search } from 'lucide-react';
 import Papa from 'papaparse';
-import { Icon, Row } from '../primitives/index.js';
+import { Checkbox, Icon, Row } from '../primitives/index.js';
 import { useDensity } from '../../context/density-context.js';
 
 interface CsvPreviewProps {
@@ -211,15 +211,7 @@ export function CsvPreview({ source }: CsvPreviewProps) {
   return (
     <div style={wrapperStyle}>
       <Row justify="between" gap={2} style={toolbarStyle}>
-        <label style={checkboxLabelStyle}>
-          <input
-            type="checkbox"
-            checked={fitToScreen}
-            onChange={(e) => setFitToScreen(e.target.checked)}
-            style={{ accentColor: 'var(--accent)', cursor: 'pointer' }}
-          />
-          Fit to screen
-        </label>
+        <Checkbox checked={fitToScreen} onChange={setFitToScreen} size={14} label="Fit to screen" />
         <div style={findGroupStyle}>
           <Icon icon={Search} size="sm" style={{ color: 'var(--fg-3)' }} />
           <input
@@ -365,17 +357,6 @@ const toolbarStyle: React.CSSProperties = {
   boxSizing: 'border-box',
 };
 
-const checkboxLabelStyle: React.CSSProperties = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 'var(--s-1-5)',
-  cursor: 'pointer',
-  color: 'var(--fg-2)',
-  fontFamily: 'var(--font-mono)',
-  fontSize: 'var(--t-tiny)',
-  letterSpacing: 'var(--tracking-eye)',
-  userSelect: 'none',
-};
 
 const findGroupStyle: React.CSSProperties = {
   display: 'inline-flex',

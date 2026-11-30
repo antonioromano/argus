@@ -110,7 +110,8 @@ test('falsy value persists as false, not dropped', async () => {
 
 test('defaults expose the tile header fields', async () => {
   const loaded = await get();
-  assert.equal(loaded.tileQuickAction, 'diff');
+  assert.deepEqual(loaded.tileQuickActions, ['diff']);
+  assert.equal(loaded.showTerminalBadge, true);
   assert.equal(loaded.tileRunningIndicator, 'hairline');
   assert.equal(loaded.quickActionPromptedAt, '');
 });
@@ -129,29 +130,30 @@ test('PUT density persists the three densities and ignores anything else', async
   assert.equal((await put({ density: 'comfortable' })).body.density, 'comfortable');
 });
 
-test('PUT tileQuickAction persists a valid action (allowlist regression)', async () => {
-  const { status, body } = await put({ tileQuickAction: 'files' });
+test('PUT tileQuickActions persists an ordered list (allowlist regression)', async () => {
+  const { status, body } = await put({ tileQuickActions: ['files', 'diff', 'shell'] });
   assert.equal(status, 200);
-  assert.equal(body.tileQuickAction, 'files');
-  const loaded = await get();
-  assert.equal(loaded.tileQuickAction, 'files');
+  assert.deepEqual(body.tileQuickActions, ['files', 'diff', 'shell']);
+  assert.deepEqual((await get()).tileQuickActions, ['files', 'diff', 'shell']);
 });
 
-test('PUT tileQuickAction:none is a real choice, not treated as unset', async () => {
-  const { body } = await put({ tileQuickAction: 'none' });
-  assert.equal(body.tileQuickAction, 'none');
+test('PUT tileQuickActions:[] pins nothing, not treated as unset', async () => {
+  const { body } = await put({ tileQuickActions: [] });
+  assert.deepEqual(body.tileQuickActions, []);
 });
 
-test('an unknown tileQuickAction is rejected, keeping the stored value', async () => {
-  await put({ tileQuickAction: 'diff' });
-  const { body } = await put({ tileQuickAction: 'rm-rf' });
-  assert.equal(body.tileQuickAction, 'diff');
+test('an invalid tileQuickActions list is rejected, keeping the stored value', async () => {
+  await put({ tileQuickActions: ['diff'] });
+  for (const bad of [['rm-rf'], ['diff', 'diff'], ['diff', 'files', 'shell', 'clone', 'restart'], 'diff', 42, ['none']]) {
+    const { body } = await put({ tileQuickActions: bad });
+    assert.deepEqual(body.tileQuickActions, ['diff'], JSON.stringify(bad));
+  }
 });
 
-test('a non-string tileQuickAction is rejected', async () => {
-  await put({ tileQuickAction: 'diff' });
-  const { body } = await put({ tileQuickAction: 42 });
-  assert.equal(body.tileQuickAction, 'diff');
+test('PUT showTerminalBadge toggles and ignores non-booleans', async () => {
+  assert.equal((await put({ showTerminalBadge: false })).body.showTerminalBadge, false);
+  assert.equal((await put({ showTerminalBadge: 'yes' })).body.showTerminalBadge, false);
+  assert.equal((await put({ showTerminalBadge: true })).body.showTerminalBadge, true);
 });
 
 test('PUT tileRunningIndicator toggles between hairline and off', async () => {
@@ -226,7 +228,8 @@ test('no AppConfig field is silently dropped by PUT', async () => {
     density: 'compact',
     debugToolsEnabled: true,
     ptyBackend: 'tmux',
-    tileQuickAction: 'files',
+    tileQuickActions: ['files', 'clone'],
+    showTerminalBadge: false,
     tileRunningIndicator: 'off',
     quickActionPromptedAt: '0.23.0',
     introSeen: 'terminal-kinds',

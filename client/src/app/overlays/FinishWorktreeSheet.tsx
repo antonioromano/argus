@@ -147,7 +147,7 @@ export function FinishWorktreeSheet({ session, onClose, onRemoved }: FinishWorkt
   );
 
   return (
-    <Sheet eyebrow="FINISH" title={session.worktreeBranch ?? session.name} width={760} onClose={running || removing ? undefined : onClose} footer={footer}>
+    <Sheet eyebrow="Finish" title={session.worktreeBranch ?? session.name} width={760} onClose={running || removing ? undefined : onClose} footer={footer}>
       {loadError && <ErrorBox title="Could not read the worktree" text={loadError} />}
       {!info && !loadError && <LoadingState label="Reading the worktree…" />}
       {info && (
@@ -167,7 +167,7 @@ export function FinishWorktreeSheet({ session, onClose, onRemoved }: FinishWorkt
 
           <section>
             <div className="eyebrow" style={{ color: 'var(--fg-3)', marginBottom: 'var(--s-2)' }}>
-              UNCOMMITTED · {files.length}
+              Uncommitted · {files.length}
             </div>
             {files.length === 0 ? (
               <Text as="div" size="small" tone="faint">Working tree clean.</Text>
@@ -211,7 +211,7 @@ export function FinishWorktreeSheet({ session, onClose, onRemoved }: FinishWorkt
           </section>
 
           <section style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-2)' }}>
-            <div className="eyebrow" style={{ color: 'var(--fg-3)' }}>STEPS</div>
+            <div className="eyebrow" style={{ color: 'var(--fg-3)' }}>Steps</div>
             {STEP_ORDER.map((step) => (
               <StepRow
                 key={step}

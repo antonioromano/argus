@@ -73,8 +73,6 @@ export function WindowChrome({
             fontSize: 'var(--t-tiny)',
             color: 'var(--fg-2)',
             fontFamily: 'var(--font-mono)',
-            letterSpacing: '0.04em',
-            textTransform: 'uppercase',
             pointerEvents: 'none',
           }}
         >
@@ -122,8 +120,6 @@ export function WindowChrome({
                 color: activeTab === t ? 'var(--fg-0)' : 'var(--fg-2)',
                 fontFamily: 'var(--font-mono)',
                 fontSize: 'var(--t-xs)',
-                textTransform: 'uppercase',
-                letterSpacing: 'var(--tracking-eye)',
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',

@@ -161,7 +161,7 @@ export function CloneSheet({
     <>
     <Sheet
       title="Clone session"
-      eyebrow="ARGUS · CLONE"
+      eyebrow="Argus · Clone"
       subtitle={`New session in ${folderPath}`}
       width={880}
       onClose={handleClose}
@@ -279,7 +279,7 @@ export function CloneSheet({
               </Row>
               {useWorktree && isGitRepo === true && (
                 <Stack gap={1.5} style={{ padding: 'var(--s-3)', background: 'var(--bg-2)' }}>
-                  <Text as="div" size="small" weight={600} tone="muted" style={{ textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                  <Text as="div" size="small" weight={600} tone="muted" >
                     Branch name
                   </Text>
                   <Row gap={2}>

@@ -36,6 +36,8 @@ import { identityEdgeProps } from '../../utils/sessionIdentity.js';
 import { CompanionTerminalPanel } from '../panels/CompanionTerminalPanel.js';
 import { ActivityPanel } from '../panels/ActivityPanel.js';
 import { useNativeTerminalAvailable, resolveTerminalEngine } from '../../hooks/useNativeEngine.js';
+import { TerminalBadge } from '../ui/TerminalBadge.js';
+import { kindOf } from '../ui/terminalKind.js';
 // Monaco-backed workbench panels are lazy-loaded so the heavy editor bundle is
 // only fetched when a user actually opens the code explorer / diff view
 // (e.g. /mobile never mounts these).
@@ -86,6 +88,8 @@ interface FocusProps {
   runningIndicator?: TileRunningIndicator;
   /** Usage chip in the header (Claude, Codex); null/absent when the meter is off. */
   usageMeter?: UsageMeterState | null;
+  /** Universal / Advanced / Native pill by the name — same setting as the mosaic tiles (default: shown). */
+  showTerminalBadge?: boolean;
   /** Mosaic layout setting: 'vertical' (stacked) docks the companion shell below the conversation instead of beside it. */
   orientation?: MosaicOrientation;
   /** The Session Inspector is docked as a right-hand column: the companion shell moves below the conversation to leave it the side. */
@@ -142,6 +146,7 @@ interface FocusProps {
 export function Focus({
   runningIndicator = 'hairline',
   usageMeter,
+  showTerminalBadge = true,
   orientation = 'horizontal',
   inspectorColumn = false,
   inspectorShown = false,
@@ -194,6 +199,13 @@ export function Focus({
   }, []);
   const dragStateRef = useRef<{ start: number; startSize: number } | null>(null);
   const splitRef = useRef<HTMLDivElement>(null);
+  // Native terminal overlay (Phase 1, dark by default): opt in via build flag,
+  // then confirm the addon actually loaded in this process before trusting it.
+  // Availability is shared with Mosaic via useNativeTerminalAvailable so the
+  // two surfaces cannot disagree on whether native is possible at all; the
+  // per-session decision on top of that goes through resolveTerminalEngine.
+  const nativeAvailable = useNativeTerminalAvailable();
+  const useNativeTerminal = resolveTerminalEngine(active.terminalEngine, defaultTerminalEngine, nativeAvailable);
   // Header info sheds by priority as the pane narrows; the actions never do.
   const infoRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLSpanElement>(null);
@@ -201,6 +213,7 @@ export function Focus({
   // The header never shows the branch; with the inspector up, no git, PR or usage either.
   const headerInfo = shedInfo(active, {
     usageMeter: inspectorShown ? null : usageMeter, branch: false, gitAndPr: !inspectorShown,
+    terminalKind: showTerminalBadge ? kindOf(active.runMode, useNativeTerminal ? 'native' : 'web') : undefined,
   });
   const shed = useHeaderShed(infoRef, nameRef, [
     shellLabel(active), active.hasGitChanges, inspectorShown, renaming, shedKey(headerInfo),
@@ -210,17 +223,10 @@ export function Focus({
   // it otherwise — unless the inspector column already holds the right side.
   const stacked = orientation === 'vertical' || inspectorColumn;
 
-  // Native terminal overlay (Phase 1, dark by default): opt in via build flag,
-  // then confirm the addon actually loaded in this process before trusting it.
-  // Availability is shared with Mosaic via useNativeTerminalAvailable so the
-  // two surfaces cannot disagree on whether native is possible at all; the
-  // per-session decision on top of that goes through resolveTerminalEngine.
-  const nativeAvailable = useNativeTerminalAvailable();
   const modalOpen = useFullScreenSuppressed();
   // A partial surface (popover, launch card) hides this tile's native overlay
   // too; without the placeholder the tile would go blank.
   const overlayHidden = useOverlayHidden(active.id);
-  const useNativeTerminal = resolveTerminalEngine(active.terminalEngine, defaultTerminalEngine, nativeAvailable);
 
   const sendInput = (data: string) => {
     socket.emit('session:input', { sessionId: active.id, data });
@@ -388,11 +394,7 @@ export function Focus({
                 </span>
               </Tooltip>
               )}
-              {showPills && active.runMode === 'direct' && (
-                <Tooltip content="Native terminal — stops when Argus quits">
-                  <span className="argus-tile-branch">Native</span>
-                </Tooltip>
-              )}
+              {shed < SHED.badge && showTerminalBadge && <TerminalBadge runMode={active.runMode} nativeEngine={useNativeTerminal} />}
               {/* Git, PR and usage live in the Session Inspector; they come back
                   here only while it is hidden, so the information never vanishes. */}
               {!inspectorShown && (active.shellGit !== undefined ? (
@@ -604,35 +606,36 @@ export function Focus({
                     )}
                   </Suspense>
                 </div>
-                <button
-                  onClick={restoreToShell}
-                  title="Return to session"
-                  style={{
-                    all: 'unset',
-                    cursor: 'pointer',
-                    position: 'absolute',
-                    bottom: 0,
-                    left: 0,
-                    right: 0,
-                    height: PEEK_HEIGHT,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 'var(--s-2)',
-                    padding: '0 var(--s-4)',
-                    background: 'var(--bg-1)',
-                    borderTop: '1px solid var(--line-2)',
-                    color: 'var(--fg-3)',
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: 'var(--t-tiny)',
-                  }}
-                >
-                  <Icon icon={SquareTerminal} size="sm" />
-                  <span>Shell · collapsed</span>
-                  <Spacer />
-                  <span className="eyebrow" style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 'var(--s-1)' }}>
-                    <Icon icon={ChevronUp} size="sm" /> RETURN
-                  </span>
-                </button>
+                <Tooltip content="Return to session">
+                  <button
+                    onClick={restoreToShell}
+                    style={{
+                      all: 'unset',
+                      cursor: 'pointer',
+                      position: 'absolute',
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      height: PEEK_HEIGHT,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 'var(--s-2)',
+                      padding: '0 var(--s-4)',
+                      background: 'var(--bg-1)',
+                      borderTop: '1px solid var(--line-2)',
+                      color: 'var(--fg-3)',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 'var(--t-tiny)',
+                    }}
+                  >
+                    <Icon icon={SquareTerminal} size="sm" />
+                    <span>Shell · collapsed</span>
+                    <Spacer />
+                    <span className="eyebrow" style={{ color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 'var(--s-1)' }}>
+                      <Icon icon={ChevronUp} size="sm" /> Return
+                    </span>
+                  </button>
+                </Tooltip>
               </>
             )}
           </div>

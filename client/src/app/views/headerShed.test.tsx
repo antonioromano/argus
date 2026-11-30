@@ -23,15 +23,25 @@ vi.mock('../ui/chat/ChatView.js', () => ({ ChatView: () => null }));
 // ── Fake layout ──────────────────────────────────────────────────────────────
 // jsdom has no layout, so the info region gets one: it is `width` px wide, each
 // piece in it takes 7px per character + 12px + an 8px gap, and the name takes
-// whatever is left (it truncates when that is less than its text).
+// whatever is left (it truncates when that is less than its text). A Mosaic
+// tile's pinned quick actions sit beside the region, so each one shown takes
+// QUICK_PX of the tile width away from it (the window controls and ⋯ are
+// already outside `width`).
 let width = 1000;
+const QUICK_PX = 24;
+const WINDOW_BUTTONS = 4;
 const PX_PER_CHAR = 7;
 const isRegion = (el: Element) => el.getAttribute('data-testid') === 'tile-info' || el.getAttribute('data-testid') === 'focus-info';
 const isName = (el: Element) => el.getAttribute('aria-label')?.startsWith('Copy path') ?? false;
 const pieceWidth = (el: Element) => (el.textContent ?? '').length * PX_PER_CHAR + 12 + 8;
 const fixedWidth = (region: Element) =>
   [...region.children].filter((c) => !isName(c)).reduce((sum, c) => sum + pieceWidth(c), 0);
-const nameWidth = (name: Element) => Math.max(0, width - fixedWidth(name.parentElement!));
+const pinnedCount = (region: Element) => {
+  const actions = region.parentElement?.querySelector('.argus-tile-actions');
+  return actions ? Math.max(0, actions.querySelectorAll('button').length - WINDOW_BUTTONS) : 0;
+};
+const regionWidth = (region: Element) => Math.max(0, width - pinnedCount(region) * QUICK_PX);
+const nameWidth = (name: Element) => Math.max(0, regionWidth(name.parentElement!) - fixedWidth(name.parentElement!));
 
 const observers = new Set<() => void>();
 class FakeResizeObserver {
@@ -62,8 +72,10 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
     configurable: true,
     get(this: HTMLElement) {
-      if (isRegion(this)) return width;
+      if (isRegion(this)) return regionWidth(this);
       if (isName(this)) return nameWidth(this);
+      // The header row around the region: the whole tile width.
+      if ([...this.children].some(isRegion)) return width;
       return 0;
     },
   });
@@ -116,7 +128,10 @@ function session(over: Partial<SessionInfo> = {}): SessionInfo {
   };
 }
 
-function renderMosaic(s: SessionInfo) {
+/** Two pinned actions, a stable reference like ArgusApp's memo. */
+const QUICK = ['clone', 'files'] as const;
+
+function renderMosaic(s: SessionInfo, extra: { showTerminalBadge?: boolean } = {}) {
   act(() => {
     root.render(
       <Mosaic
@@ -138,7 +153,8 @@ function renderMosaic(s: SessionInfo) {
         onKill={noop}
         onRestart={noop}
         onClone={noop}
-        quickAction="clone"
+        quickActions={QUICK}
+        showTerminalBadge={extra.showTerminalBadge}
         usageMeter={usageMeter}
       />,
     );
@@ -181,10 +197,11 @@ function shown(region: Element) {
     plan: !!region.querySelector('[data-part="plan"]'),
     ctx: !!region.querySelector('[data-part="ctx"]'),
     pills: !!region.querySelector('[data-testid="pr-chip"]'),
-    status: (region.textContent ?? '').includes('WAITING'),
+    status: (region.textContent ?? '').includes('Waiting'),
+    badge: !!region.querySelector('[data-testid="terminal-badge"]'),
   };
 }
-const ORDER = ['reset', 'plan', 'ctx', 'pills', 'status'] as const;
+const ORDER = ['reset', 'plan', 'ctx', 'pills', 'status', 'badge'] as const;
 
 /** Narrows step by step and checks each piece goes only after the ones before it. */
 function expectShedOrder(regionId: string) {
@@ -204,12 +221,15 @@ function expectShedOrder(regionId: string) {
 }
 
 describe('Mosaic tile header (F12)', () => {
-  const ACTIONS = ['Clone', 'Minimize to chip row', 'Expand to focus view', 'Close session', 'Session actions'];
+  // Window controls and ⋯ never shed; pinned quick actions go last, last-first.
+  const ACTIONS = ['Minimize', 'Expand', 'Close session', 'Session actions'];
+  const labels = () => [...container.querySelectorAll('.argus-tile-actions button')].map((b) => b.getAttribute('aria-label') ?? '');
+  const pinned = () => labels().filter((l) => l.startsWith('Clone') || l.startsWith('Files'));
 
   it('sheds reset age, plan, ctx, pills, then the status label as the tile narrows', () => {
     renderMosaic(session());
     const region = expectShedOrder('tile-info');
-    expect(region().getAttribute('data-shed')).toBe('5');
+    expect(region().getAttribute('data-shed')).toBe(String(SHED.badge + QUICK.length));
     // The status dot outlives its label.
     expect(region().querySelector('.argus-dot')).not.toBeNull();
   });
@@ -220,15 +240,36 @@ describe('Mosaic tile header (F12)', () => {
       resizeTo(w);
       const actions = container.querySelector('.argus-tile-actions')!;
       expect(actions.closest('[data-testid="tile-info"]')).toBeNull();
-      const labels = [...actions.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? '');
-      for (const a of ACTIONS) expect(labels.some((l) => l.startsWith(a))).toBe(true);
+      for (const a of ACTIONS) expect(labels().some((l) => l.startsWith(a))).toBe(true);
     }
+  });
+
+  it('sheds pinned quick actions last-first, only after the status label', () => {
+    renderMosaic(session());
+    const region = () => container.querySelector('[data-testid="tile-info"]')!;
+    resizeTo(1000);
+    expect(pinned().map((l) => l.split(' ')[0])).toEqual(['Clone', 'Files']);
+    let w = 1000;
+    while (pinned().length === 2 && w > 40) resizeTo(w -= 10);
+    expect(shown(region()).status).toBe(false);
+    expect(pinned().map((l) => l.split(' ')[0])).toEqual(['Clone']);
+    resizeTo(40);
+    expect(pinned()).toEqual([]);
+  });
+
+  it('shows the terminal badge by kind, and none when the setting is off', () => {
+    renderMosaic(session({ runMode: 'direct' }));
+    expect(container.querySelector('[data-testid="terminal-badge"]')?.textContent).toBe('Native');
+    renderMosaic(session({ runMode: 'persistent' }));
+    expect(container.querySelector('[data-testid="terminal-badge"]')?.textContent).toBe('Universal');
+    renderMosaic(session({ runMode: 'persistent' }), { showTerminalBadge: false });
+    expect(container.querySelector('[data-testid="terminal-badge"]')).toBeNull();
   });
 
   it('grows back when the tile widens', () => {
     renderMosaic(session());
     resizeTo(60);
-    expect(container.querySelector('[data-testid="tile-info"]')!.getAttribute('data-shed')).toBe('5');
+    expect(container.querySelector('[data-testid="tile-info"]')!.getAttribute('data-shed')).toBe(String(SHED.badge + QUICK.length));
     resizeTo(1000);
     expect(container.querySelector('[data-testid="tile-info"]')!.getAttribute('data-shed')).toBe('0');
     expect(Object.values(shown(container.querySelector('[data-testid="tile-info"]')!)).every(Boolean)).toBe(true);
@@ -259,7 +300,7 @@ describe('Mosaic tile header (F12)', () => {
     }
     const tip = document.querySelector('[data-testid="shed-tooltip"]');
     expect(tip).not.toBeNull();
-    expect(tip!.textContent).toContain('WAITING');
+    expect(tip!.textContent).toContain('Waiting');
     expect(tip!.textContent).toContain('#74');
     expect(tip!.textContent).toContain('argus/f10-argus-header-overflow');
     expect(tip!.textContent).toContain('52%');

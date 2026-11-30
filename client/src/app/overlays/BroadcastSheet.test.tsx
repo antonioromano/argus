@@ -45,7 +45,7 @@ describe('BroadcastSheet', () => {
       <BroadcastSheet sessions={[s('a'), s('b'), s('x', 'exited')]} initialSelected={['a']} onSend={vi.fn()} onSent={vi.fn()} onClose={vi.fn()} />,
     ));
     expect(document.querySelectorAll('.argus-broadcast-row').length).toBe(2);
-    expect(document.body.textContent).toContain('1 OF 2');
+    expect(document.body.textContent).toContain('1 of 2');
     // Enter is on by default, so an empty line is still a valid send (just Enter).
     expect(button('Review (1)')!.disabled).toBe(false);
   });

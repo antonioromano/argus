@@ -1,6 +1,7 @@
 import { readFile } from 'fs/promises';
 import type { AppConfig } from '@argus/shared';
 import { atomicWrite } from '../utils/atomicWrite.js';
+import { isTileQuickActionList, legacyQuickActions } from '../constants/tileActions.js';
 
 /**
  * The shipped defaults a partial config file is merged over.
@@ -40,7 +41,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   density: 'default',
   debugToolsEnabled: false,
   ptyBackend: 'auto',
-  tileQuickAction: 'diff',
+  tileQuickActions: ['diff'],
+  showTerminalBadge: true,
   tileRunningIndicator: 'hairline',
   quickActionPromptedAt: '',
   introSeen: '',
@@ -70,6 +72,20 @@ export const DEFAULT_CONFIG: AppConfig = {
   discovery: { tipsSeen: [], tipLastShownAt: 0, notifAskedAt: 0, used: [], checklistStartedAt: 0, checklistDone: [], checklistDismissed: false, betaPromosHidden: [] },
 };
 
+/**
+ * Carry old keys forward in a config file as read. Pre-0.37 configs pinned one
+ * header action in `tileQuickAction`; it becomes the one-item (or empty, for
+ * 'none') `tileQuickActions` list, unless the file already has a valid list.
+ */
+export function migrateConfigFile(file: Record<string, unknown>): Partial<AppConfig> {
+  const { tileQuickAction, ...rest } = file;
+  if (tileQuickAction !== undefined && !isTileQuickActionList(rest.tileQuickActions)) {
+    const legacy = legacyQuickActions(tileQuickAction);
+    if (legacy) rest.tileQuickActions = legacy;
+  }
+  return rest as Partial<AppConfig>;
+}
+
 export class ConfigStore {
   private filePath: string;
 
@@ -84,7 +100,7 @@ export class ConfigStore {
   async load(): Promise<AppConfig> {
     try {
       const data = await readFile(this.filePath, 'utf-8');
-      return { ...DEFAULT_CONFIG, ...JSON.parse(data) };
+      return { ...DEFAULT_CONFIG, ...migrateConfigFile(JSON.parse(data) as Record<string, unknown>) };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
         console.warn('[ConfigStore] Failed to load config:', err);

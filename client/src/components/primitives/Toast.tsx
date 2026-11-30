@@ -231,7 +231,6 @@ function ToastView({
   return (
     <div
       ref={ref}
-      className="eyebrow"
       style={{
         display: 'inline-flex',
         alignItems: 'center',
@@ -241,9 +240,10 @@ function ToastView({
         background: palette.bg,
         color: palette.fg,
         border: `1px solid ${palette.border}`,
-        borderRadius: 'var(--r-2)',
-        fontSize: 'var(--t-tiny)',
-        boxShadow: 'var(--shadow-sheet)',
+        borderRadius: 'var(--r-float)',
+        fontFamily: 'var(--font-sans)',
+        fontSize: 'var(--t-xs)',
+        boxShadow: 'var(--shadow-float)',
         opacity: shown ? 1 : 0,
         transform: shown ? 'translateY(0)' : 'translateY(4px)',
         transition: 'opacity var(--dur-base) var(--ease), transform var(--dur-base) var(--ease)',
@@ -268,7 +268,7 @@ function ToastView({
             height: 'var(--ctl-h-xs)',
             padding: '0 var(--s-2)',
             border: 'none',
-            borderRadius: 'var(--r-1)',
+            borderRadius: 'var(--r-2)',
             background: 'transparent',
             color: 'var(--accent)',
             font: 'inherit',
@@ -296,7 +296,7 @@ function ToastView({
             marginRight: 'calc(-1 * var(--s-1-5))',
             padding: 0,
             border: 'none',
-            borderRadius: 'var(--r-1)',
+            borderRadius: 'var(--r-2)',
             background: 'transparent',
             color: 'var(--fg-2)',
             cursor: 'pointer',

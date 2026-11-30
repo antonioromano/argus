@@ -140,9 +140,16 @@ describe('Spacer', () => {
 
 describe('Kbd and Chip on tokens', () => {
   it('Kbd renders through a class, no inline style', () => {
-    const el = render(<Kbd>⌘K</Kbd>);
+    const el = render(<Kbd>Esc</Kbd>);
     expect(el.className).toBe('ds-kbd');
+    expect(el.tagName).toBe('KBD');
     expect(el.getAttribute('style')).toBeNull();
+  });
+
+  it('Kbd splits a combo into one chip per key', () => {
+    const el = render(<Kbd>⌘⇧K</Kbd>);
+    expect(el.className).toBe('ds-kbd-combo');
+    expect([...el.querySelectorAll('.ds-kbd')].map((k) => k.textContent)).toEqual(['⌘', '⇧', 'K']);
   });
 
   it('Chip marks active and clickable state with classes', () => {

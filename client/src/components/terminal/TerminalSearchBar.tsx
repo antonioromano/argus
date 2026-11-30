@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, X } from 'lucide-react';
-import { Icon } from '../primitives/index.js';
+import { Icon, Tooltip } from '../primitives/index.js';
+import { isMac } from '../../utils/platform.js';
 
 /**
  * Engine-agnostic backing for the search box: xterm.js (its SearchAddon,
@@ -180,11 +181,11 @@ export const TerminalSearchBar = forwardRef<HTMLDivElement, TerminalSearchBarPro
       <span style={{ minWidth: 44, textAlign: 'center', fontSize: 'var(--t-caption)', fontFamily: 'var(--font-mono)', color: error ? 'var(--danger)' : 'var(--fg-2)' }}>
         {countLabel}
       </span>
-      <button type="button" title="Match case" aria-pressed={caseSensitive} onClick={toggleCase} style={toggleBtn(caseSensitive)}>Aa</button>
-      <button type="button" title="Use regular expression" aria-pressed={regex} onClick={toggleRegex} style={toggleBtn(regex)}>.*</button>
-      <button type="button" title="Previous match (Shift+Enter)" onClick={() => find('prev')} style={iconBtn}><Icon icon={ChevronUp} size="md" /></button>
-      <button type="button" title="Next match (Enter)" onClick={() => find('next')} style={iconBtn}><Icon icon={ChevronDown} size="md" /></button>
-      <button type="button" title="Close (Esc)" onClick={close} style={iconBtn}><Icon icon={X} size="md" /></button>
+      <Tooltip content="Match case"><button type="button" aria-label="Match case" aria-pressed={caseSensitive} onClick={toggleCase} style={toggleBtn(caseSensitive)}>Aa</button></Tooltip>
+      <Tooltip content="Use regular expression"><button type="button" aria-label="Use regular expression" aria-pressed={regex} onClick={toggleRegex} style={toggleBtn(regex)}>.*</button></Tooltip>
+      <Tooltip content="Previous match" shortcut={isMac ? '⇧↵' : 'Shift+Enter'}><button type="button" aria-label="Previous match" onClick={() => find('prev')} style={iconBtn}><Icon icon={ChevronUp} size="md" /></button></Tooltip>
+      <Tooltip content="Next match" shortcut={isMac ? '↵' : 'Enter'}><button type="button" aria-label="Next match" onClick={() => find('next')} style={iconBtn}><Icon icon={ChevronDown} size="md" /></button></Tooltip>
+      <Tooltip content="Close search" shortcut="Esc"><button type="button" aria-label="Close search" onClick={close} style={iconBtn}><Icon icon={X} size="md" /></button></Tooltip>
     </div>
   );
 });

@@ -32,7 +32,7 @@ describe('agents display state', () => {
     act(() => root.render(<SessionCard session={session({ agentsRunning: 2 })} />));
     const card = container.querySelector('.terminal-card')!;
     expect(card.getAttribute('data-status')).toBe('agents');
-    expect(card.getAttribute('aria-label')).toContain('AGENTS');
+    expect(card.getAttribute('aria-label')).toContain('Agents');
     expect(card.textContent).toContain('Agents working…');
     expect(card.textContent).not.toContain('Idle');
   });
@@ -45,6 +45,6 @@ describe('agents display state', () => {
 
   it('the toolbar bar announces the label its colour shows', () => {
     act(() => root.render(<TopToolbar sessions={[session({ agentsRunning: 1 })]} />));
-    expect(container.querySelector('button[aria-label]')!.getAttribute('aria-label')).toBe('api · AGENTS');
+    expect(container.querySelector('button[aria-label]')!.getAttribute('aria-label')).toBe('api · Agents');
   });
 });

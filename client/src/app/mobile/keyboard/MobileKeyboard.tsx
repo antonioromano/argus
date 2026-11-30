@@ -153,7 +153,7 @@ export function MobileKeyboard({ session, terminalRef, onClose }: MobileKeyboard
               color: view === v ? 'var(--accent)' : 'var(--fg-2)',
             }}
           >
-            {v === 'keys' ? '⌨ KEYS' : 'abc TEXT'}
+            {v === 'keys' ? '⌨ Keys' : 'abc Text'}
           </button>
         ))}
       </div>

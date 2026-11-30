@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SessionInfo } from '@argus/shared';
 import { Inbox } from 'lucide-react';
-import { Checkbox, Kbd, Icon, Stack, Row, Text, Spacer } from '../../components/primitives/index.js';
+import { Checkbox, Kbd, Icon, Stack, Row, Text, Spacer, Tooltip } from '../../components/primitives/index.js';
 import { AgentGlyph } from '../ui/AgentGlyph.js';
 import { formatWaiting, inboxOptions, optionForKey, waitingItems } from './inboxItems.js';
 import { displayLabel } from '../../utils/sessionLabel.js';
@@ -183,16 +183,17 @@ export function WaitingInbox({ sessions, shortcutLabel, onClose, onJump, onSendK
                 {inboxOptions(s).length > 0 && (
                   <Row align="stretch" gap={1.5} wrap>
                     {inboxOptions(s).map((o) => (
-                      <button
-                        key={o.key}
-                        type="button"
-                        className="argus-inbox-option"
-                        title={o.label}
-                        onClick={(e) => { e.stopPropagation(); onSendKey(s.id, o.key); }}
-                      >
-                        <Kbd>{o.key}</Kbd>
-                        <span className="argus-inbox-option-label">{o.label}</span>
-                      </button>
+                      <Tooltip key={o.key} content={o.label}>
+                        <button
+                          key={o.key}
+                          type="button"
+                          className="argus-inbox-option"
+                          onClick={(e) => { e.stopPropagation(); onSendKey(s.id, o.key); }}
+                        >
+                          <Kbd>{o.key}</Kbd>
+                          <span className="argus-inbox-option-label">{o.label}</span>
+                        </button>
+                      </Tooltip>
                     ))}
                   </Row>
                 )}
@@ -213,14 +214,14 @@ export function WaitingInbox({ sessions, shortcutLabel, onClose, onJump, onSendK
         }}
       >
         {[
-          { key: '↑↓', label: 'NAVIGATE' },
-          { key: '↵', label: 'JUMP' },
-          ...(selected && inboxOptions(selected).length ? [{ key: `1–${inboxOptions(selected).at(-1)!.key}`, label: 'ANSWER' }] : []),
+          { key: '↑↓', label: 'Navigate' },
+          { key: '↵', label: 'Jump' },
+          ...(selected && inboxOptions(selected).length ? [{ key: `1–${inboxOptions(selected).at(-1)!.key}`, label: 'Answer' }] : []),
           ...(onBroadcast && items.length ? [
-            { key: 'Space', label: 'MARK' },
-            { key: 'B', label: markedIds.length ? `BROADCAST (${markedIds.length})` : 'BROADCAST' },
+            { key: 'Space', label: 'Mark' },
+            { key: 'B', label: markedIds.length ? `Broadcast (${markedIds.length})` : 'Broadcast' },
           ] : []),
-          { key: 'Esc', label: 'CLOSE' },
+          { key: 'Esc', label: 'Close' },
         ].map(({ key, label }) => (
           <Row as="span" key={label} gap={1.5} className="eyebrow">
             <Kbd>{key}</Kbd>

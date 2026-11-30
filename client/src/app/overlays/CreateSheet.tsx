@@ -17,7 +17,7 @@ import {
   Icon,
   Stack,
   Row,
-  Text,
+  Text, Tooltip,
 } from '../../components/primitives/index.js';
 import { api } from '../../services/api.js';
 import { TerminalChoice } from '../ui/TerminalChoice.js';
@@ -391,7 +391,7 @@ export function CreateSheet({
 
   if (!config) {
     return (
-      <Sheet title="New session" eyebrow="ARGUS · CREATE" onClose={onClose} width={880}>
+      <Sheet title="New session" eyebrow="Argus · Create" onClose={onClose} width={880}>
         <LoadingState label="Loading config" />
       </Sheet>
     );
@@ -401,7 +401,7 @@ export function CreateSheet({
     <>
     <Sheet
       title="New session"
-      eyebrow="ARGUS · CREATE"
+      eyebrow="Argus · Create"
       subtitle="Spin up an agent. Pick a folder, configure flags, hit Spawn."
       width={880}
       onClose={handleClose}
@@ -530,8 +530,6 @@ export function CreateSheet({
                       style={{
                         padding: 'var(--s-1-5) var(--s-3) var(--s-1-5)',
                         fontWeight: 700,
-                        letterSpacing: '0.09em',
-                        textTransform: 'uppercase',
                         borderBottom: '1px solid var(--line-2)',
                       }}
                     >
@@ -579,36 +577,38 @@ export function CreateSheet({
                                 {relativeTime(entry.lastOpened)}
                               </Text>
                               {isActive && <Icon icon={Check} size="sm" strokeWidth={2} color="var(--accent)" />}
-                              <button
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); handleRemoveRecent(entry.path); }}
-                                title="Remove from recents"
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  width: 18,
-                                  height: 18,
-                                  borderRadius: 'var(--r-2)',
-                                  border: 'none',
-                                  background: 'transparent',
-                                  cursor: 'pointer',
-                                  color: 'var(--fg-3)',
-                                  padding: 0,
-                                  opacity: isHovered ? 1 : 0,
-                                  transition: 'opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease)',
-                                }}
-                                onMouseEnter={(e) => {
-                                  (e.currentTarget as HTMLButtonElement).style.background = 'var(--danger-bg)';
-                                  (e.currentTarget as HTMLButtonElement).style.color = 'var(--danger)';
-                                }}
-                                onMouseLeave={(e) => {
-                                  (e.currentTarget as HTMLButtonElement).style.background = 'transparent';
-                                  (e.currentTarget as HTMLButtonElement).style.color = 'var(--fg-3)';
-                                }}
-                              >
-                                <Icon icon={X} size="sm" strokeWidth={2} />
-                              </button>
+                              <Tooltip content="Remove from recents">
+                                <button
+                                  type="button"
+                                  aria-label="Remove from recents"
+                                  onClick={(e) => { e.stopPropagation(); handleRemoveRecent(entry.path); }}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    width: 18,
+                                    height: 18,
+                                    borderRadius: 'var(--r-2)',
+                                    border: 'none',
+                                    background: 'transparent',
+                                    cursor: 'pointer',
+                                    color: 'var(--fg-3)',
+                                    padding: 0,
+                                    opacity: isHovered ? 1 : 0,
+                                    transition: 'opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease)',
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    (e.currentTarget as HTMLButtonElement).style.background = 'var(--danger-bg)';
+                                    (e.currentTarget as HTMLButtonElement).style.color = 'var(--danger)';
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    (e.currentTarget as HTMLButtonElement).style.background = 'transparent';
+                                    (e.currentTarget as HTMLButtonElement).style.color = 'var(--fg-3)';
+                                  }}
+                                >
+                                  <Icon icon={X} size="sm" strokeWidth={2} />
+                                </button>
+                              </Tooltip>
                             </Row>
                           </div>
                         );
@@ -722,14 +722,14 @@ export function CreateSheet({
               </Row>
               {useWorktree && isGitRepo === true && (
                 <Stack gap={1.5} style={{ padding: 'var(--s-3)', background: 'var(--bg-2)' }}>
-                  <Text as="div" size="small" weight={600} tone="muted" style={{ textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                  <Text as="div" size="small" weight={600} tone="muted" >
                     Branch name
                   </Text>
                   <Row gap={2}>
                     <Icon icon={GitBranch} size="md" color="var(--accent)" style={{ flexShrink: 0 }} />
                     <TextInput value={branchName} onChange={setBranchName} placeholder="argus/my-feature" mono />
                   </Row>
-                  <Text as="div" size="small" weight={600} tone="muted" style={{ textTransform: 'uppercase', letterSpacing: '0.06em', marginTop: 'var(--s-1)' }}>
+                  <Text as="div" size="small" weight={600} tone="muted" style={{ marginTop: 'var(--s-1)' }}>
                     Base branch
                   </Text>
                   <Row gap={2}>

@@ -5,7 +5,7 @@ import { useDiffInlineEdit } from '../../hooks/useDiffInlineEdit.js';
 import type { ChangeBlock } from '../overlays/diff/changeBlocks.js';
 import type { FileModel } from '../overlays/diff/diffModel.js';
 import { DiffViewer } from './DiffViewer.js';
-import { Icon, Row, Text } from '../../components/primitives/index.js';
+import { Icon, Row, Text, Tooltip } from '../../components/primitives/index.js';
 
 export interface FileSectionProps {
   file: FileModel;
@@ -74,34 +74,35 @@ function HeaderChip({
         ? 'var(--danger)'
         : 'var(--fg-2)';
   return (
-    <span
-      role="button"
-      tabIndex={0}
-      title={title}
-      onClick={() => { if (!busy) onClick(); }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          if (!busy) onClick();
-        }
-      }}
-      style={{
-        cursor: busy ? 'wait' : 'pointer',
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 'var(--s-1)',
-        padding: 'var(--s-0-5) var(--s-1-5)',
-        borderRadius: 'var(--r-2)',
-        border: `1px solid ${active ? 'var(--accent)' : 'var(--line-3)'}`,
-        background: active ? 'color-mix(in srgb, var(--accent) 14%, transparent)' : 'transparent',
-        color,
-        fontFamily: 'var(--font-mono)',
-        fontSize: 'var(--t-micro)',
-      }}
-    >
-      {partial ? <Icon icon={Minus} size="xs" strokeWidth={2} /> : <Icon icon={Glyph} size="xs" strokeWidth={2} />}
-      {label}
-    </span>
+    <Tooltip content={title}>
+      <span
+        role="button"
+        tabIndex={0}
+        onClick={() => { if (!busy) onClick(); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            if (!busy) onClick();
+          }
+        }}
+        style={{
+          cursor: busy ? 'wait' : 'pointer',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 'var(--s-1)',
+          padding: 'var(--s-0-5) var(--s-1-5)',
+          borderRadius: 'var(--r-2)',
+          border: `1px solid ${active ? 'var(--accent)' : 'var(--line-3)'}`,
+          background: active ? 'color-mix(in srgb, var(--accent) 14%, transparent)' : 'transparent',
+          color,
+          fontFamily: 'var(--font-mono)',
+          fontSize: 'var(--t-micro)',
+        }}
+      >
+        {partial ? <Icon icon={Minus} size="xs" strokeWidth={2} /> : <Icon icon={Glyph} size="xs" strokeWidth={2} />}
+        {label}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -191,9 +192,9 @@ export function FileSection({
         <Text mono size="small" tone={active ? 'accent' : 'default'} truncate style={{ flex: 1 }}>
           {file.path}
         </Text>
-        {file.source === 'untracked' && <span className="eyebrow" style={{ color: 'var(--accent)' }}>UNTRACKED</span>}
-        {file.source !== 'untracked' && file.isNew && <span className="eyebrow" style={{ color: 'var(--accent)' }}>NEW</span>}
-        {file.isDeleted && <span className="eyebrow" style={{ color: 'var(--danger)' }}>DEL</span>}
+        {file.source === 'untracked' && <span className="eyebrow" style={{ color: 'var(--accent)' }}>Untracked</span>}
+        {file.source !== 'untracked' && file.isNew && <span className="eyebrow" style={{ color: 'var(--accent)' }}>New</span>}
+        {file.isDeleted && <span className="eyebrow" style={{ color: 'var(--danger)' }}>Deleted</span>}
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--t-micro)', color: 'var(--ok)' }}>+{file.add}</span>
         <Text mono size="eyebrow" tone="danger">−{file.del}</Text>
         {collapsed && (
@@ -208,7 +209,7 @@ export function FileSection({
         >
           {isUnstaged && onAccept && (
             <HeaderChip
-              label="ACCEPT"
+              label="Accept"
               icon={Check}
               tone="accent"
               active={acceptState === 'all'}
@@ -219,7 +220,7 @@ export function FileSection({
           )}
           {isUnstaged && onRollback && (
             <HeaderChip
-              label={rollbackBusy ? 'ROLLING BACK…' : 'ROLLBACK'}
+              label={rollbackBusy ? 'Rolling back…' : 'Rollback'}
               icon={RotateCcw}
               tone="danger"
               busy={rollbackBusy}
@@ -229,7 +230,7 @@ export function FileSection({
           )}
           {file.source === 'staged' && onUnstage && (
             <HeaderChip
-              label={unstageBusy ? 'UNSTAGING…' : 'UNSTAGE'}
+              label={unstageBusy ? 'Unstaging…' : 'Unstage'}
               icon={Minus}
               busy={unstageBusy}
               title="Unstage this file"
@@ -238,7 +239,7 @@ export function FileSection({
           )}
           {file.source === 'untracked' && onStage && (
             <HeaderChip
-              label={stageBusy ? 'STAGING…' : 'STAGE'}
+              label={stageBusy ? 'Staging…' : 'Stage'}
               icon={Plus}
               tone="accent"
               busy={stageBusy}
@@ -248,7 +249,7 @@ export function FileSection({
           )}
           {file.source === 'untracked' && onIgnore && (
             <HeaderChip
-              label={ignoreBusy ? 'IGNORING…' : 'IGNORE'}
+              label={ignoreBusy ? 'Ignoring…' : 'Ignore'}
               icon={EyeOff}
               busy={ignoreBusy}
               title="Add to .gitignore"

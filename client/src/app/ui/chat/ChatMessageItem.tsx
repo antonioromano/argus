@@ -3,7 +3,7 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { ChatBlock, ChatMessage, ChatToolBlock } from '@argus/shared';
 import { Image as ImageIcon, HelpCircle, ChevronRight, Info, CircleStop, Clock, Send } from 'lucide-react';
-import { Button, Icon } from '../../../components/primitives/index.js';
+import { Button, Icon, Tooltip } from '../../../components/primitives/index.js';
 import { openExternal } from '../../../utils/openExternal.js';
 import { api } from '../../../services/api.js';
 import { ChatCodeBlock } from './ChatCodeBlock.js';
@@ -75,7 +75,7 @@ function ChatImage({ path }: { path?: string }) {
     };
   }, [path]);
   if (!url) return imageChip;
-  return <img className="argus-chat-image" src={url} alt="" title={path} data-testid="chat-image" />;
+  return <Tooltip content={path}><img className="argus-chat-image" src={url} alt="" data-testid="chat-image" /></Tooltip>;
 }
 
 /** First line of a command's output, for the collapsed summary. */
@@ -130,9 +130,11 @@ function Block({ block, user }: { block: ChatBlock; user: boolean }) {
     }
     default:
       return (
-        <span className="argus-chat-chip argus-chat-chip-muted" title="Not shown in the Chat view — see the terminal">
-          <Icon icon={HelpCircle} size="sm" aria-hidden /> {block.type}
-        </span>
+        <Tooltip content="Not shown in the Chat view — see the terminal">
+          <span className="argus-chat-chip argus-chat-chip-muted">
+            <Icon icon={HelpCircle} size="sm" aria-hidden /> {block.type}
+          </span>
+        </Tooltip>
       );
   }
 }
@@ -177,36 +179,39 @@ export const ChatMessageItem = memo(function ChatMessageItem({ message, showRole
   if (pending) cls.push('is-pending');
   if (queued) cls.push('is-queued');
   return (
-    <div
-      className={cls.join(' ')}
-      data-role={message.role}
-      title={message.echo ? 'Sent from the Chat; Claude Code did not record this command in the transcript' : undefined}
-    >
-      {showRole && !system && <div className="argus-chat-role eyebrow">{user ? 'You' : 'Claude'}</div>}
-      <div className="argus-chat-body">
-        {partsOf(message.blocks).map((p, i) =>
-          'tools' in p ? <ChatToolGroup key={i} steps={p.tools} store={toolStore} /> : <Block key={i} block={p.block} user={user} />,
-        )}
-      </div>
-      {queued && (
-        <div className="argus-chat-queued-row">
-          <span className="argus-chat-queued" title="Claude will read this when it finishes the current step" data-testid="chat-queued">
-            <Icon icon={Clock} size="sm" aria-hidden /> Queued
-          </span>
-          {onSendNow && (
-            <Button
-              size="sm"
-              icon={Send}
-              loading={sendingNow}
-              onClick={onSendNow}
-              title="Stop the current step and send this now"
-              className="argus-chat-send-now"
-            >
-              {sendingNow ? 'Sending…' : 'Send now'}
-            </Button>
+    <Tooltip content={message.echo ? 'Sent from the Chat; Claude Code did not record this command in the transcript' : undefined}>
+      <div
+        className={cls.join(' ')}
+        data-role={message.role}
+      >
+        {showRole && !system && <div className="argus-chat-role eyebrow">{user ? 'You' : 'Claude'}</div>}
+        <div className="argus-chat-body">
+          {partsOf(message.blocks).map((p, i) =>
+            'tools' in p ? <ChatToolGroup key={i} steps={p.tools} store={toolStore} /> : <Block key={i} block={p.block} user={user} />,
           )}
         </div>
-      )}
-    </div>
+        {queued && (
+          <div className="argus-chat-queued-row">
+            <Tooltip content="Claude will read this when it finishes the current step">
+              <span className="argus-chat-queued" data-testid="chat-queued">
+                <Icon icon={Clock} size="sm" aria-hidden /> Queued
+              </span>
+            </Tooltip>
+            {onSendNow && (
+              <Button
+                size="sm"
+                icon={Send}
+                loading={sendingNow}
+                onClick={onSendNow}
+                title="Stop the current step and send this now"
+                className="argus-chat-send-now"
+              >
+                {sendingNow ? 'Sending…' : 'Send now'}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </Tooltip>
   );
 });

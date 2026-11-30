@@ -33,6 +33,7 @@ vi.mock('../../../../utils/undoable.js', async (orig) => ({
 import { TemplatesSection } from './TemplatesSection.js';
 import { LaunchersPane } from './LaunchersPane.js';
 import { TemplateApiError } from '../../../../services/api.js';
+import { chooseOption } from '../../../../components/primitives/selectTestUtils.js';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -105,11 +106,7 @@ describe('TemplatesSection', () => {
     type(inputs(rows[0]!)[2]!, ' feat/x ');
     type(rows[0]!.querySelector('textarea')!, 'go');
     type(inputs(rows[1]!)[0]!, '/Users/me/web');
-    await act(async () => {
-      const sel = rows[1]!.querySelector('select') as HTMLSelectElement;
-      sel.value = 'codex';
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    chooseOption(rows[1]!.querySelector('[role="combobox"]')!, 'codex');
     expect((btn('template-save') as HTMLButtonElement).disabled).toBe(false);
     await click(btn('template-save'));
     expect(apiMock.createTemplate).toHaveBeenCalledWith({

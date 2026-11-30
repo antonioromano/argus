@@ -420,6 +420,7 @@ function GroupNode({
             <Tooltip key={c.key} content={c.label}>
               <button
                 type="button"
+                aria-label={c.label}
                 onClick={() => { onSetColor(c.key); setPicking(false); }}
                 style={{ all: 'unset', cursor: 'pointer', width: 14, height: 14, borderRadius: '50%',
                   background: resolveGroupColor(c.key, isDark),
@@ -541,6 +542,7 @@ function OthersNode({
             <Tooltip key={c.key} content={c.label}>
               <button
                 type="button"
+                aria-label={c.label}
                 onClick={() => { onSetColor(c.key); setPicking(false); }}
                 style={{ all: 'unset', cursor: 'pointer', width: 14, height: 14, borderRadius: '50%',
                   background: resolveGroupColor(c.key, isDark),

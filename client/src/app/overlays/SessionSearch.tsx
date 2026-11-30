@@ -208,9 +208,9 @@ export function SessionSearch({ search, shortcutLabel, onClose, onJump }: Sessio
         }}
       >
         {[
-          { key: '↑↓', label: 'NAVIGATE' },
-          { key: '↵', label: 'JUMP' },
-          { key: 'Esc', label: 'CLOSE' },
+          { key: '↑↓', label: 'Navigate' },
+          { key: '↵', label: 'Jump' },
+          { key: 'Esc', label: 'Close' },
         ].map(({ key, label }) => (
           <Row as="span" key={label} gap={1.5} className="eyebrow">
             <Kbd>{key}</Kbd>
@@ -218,7 +218,7 @@ export function SessionSearch({ search, shortcutLabel, onClose, onJump }: Sessio
           </Row>
         ))}
         <span style={{ flex: 1 }} />
-        {data?.truncated && <span className="eyebrow" style={{ color: 'var(--fg-3)' }}>MORE RESULTS NOT SHOWN</span>}
+        {data?.truncated && <span className="eyebrow" style={{ color: 'var(--fg-3)' }}>More results not shown</span>}
       </Row>
     </Stack>
   );

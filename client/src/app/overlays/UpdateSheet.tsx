@@ -94,7 +94,7 @@ export function UpdateSheet({ status, progress, failure, sessions = [], onResetS
 
   return (
     <Sheet
-      eyebrow="UPDATE AVAILABLE"
+      eyebrow="Update available"
       title={`Argus v${status.latestVersion ?? ''}`}
       width={520}
       onClose={inFlight ? () => {} : onClose}
@@ -131,8 +131,6 @@ export function UpdateSheet({ status, progress, failure, sessions = [], onResetS
                       padding: 'var(--s-1-5) var(--s-3)',
                       background: 'var(--bg-1)',
                       borderBottom: '1px solid var(--line-1)',
-                      textTransform: 'uppercase',
-                      letterSpacing: '.07em',
                     }}
                   >
                     {ENGINE_SHORT.native} sessions · {advanced.length} of {sessions.length}
@@ -199,7 +197,7 @@ export function UpdateSheet({ status, progress, failure, sessions = [], onResetS
 
         {status.changelog && !showProgress && !failure && (
           <div>
-            <div className="eyebrow" style={{ marginBottom: 'var(--s-1-5)' }}>WHAT'S NEW</div>
+            <div className="eyebrow" style={{ marginBottom: 'var(--s-1-5)' }}>What's new</div>
             <div
               className="argus-scroll mono"
               style={{
@@ -227,7 +225,7 @@ export function UpdateSheet({ status, progress, failure, sessions = [], onResetS
             className="eyebrow"
             style={{ color: 'var(--accent)', textDecoration: 'none' }}
           >
-            VIEW RELEASE ON GITHUB ↗
+            View release on GitHub ↗
           </a>
         )}
       </Stack>

@@ -82,7 +82,7 @@ export function SessionInspector({
         {session && (
           <>
             <AgentGlyph agent={session.agentType} size={14} />
-            <span className="argus-inspector-session" title={session.folderPath}>{shellLabel(session)}</span>
+            <Tooltip content={session.folderPath}><span className="argus-inspector-session">{shellLabel(session)}</span></Tooltip>
           </>
         )}
         <span style={{ flex: 1 }} />

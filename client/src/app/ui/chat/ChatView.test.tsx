@@ -7,6 +7,7 @@ import { pruneChatDrafts } from './chatDrafts.js';
 import { api } from '../../../services/api.js';
 import { ANSWER_TIMEOUT_MS } from './ChatPromptCard.js';
 import { ChatView } from './ChatView.js';
+import { tooltipText } from '../../../components/primitives/tooltipText.js';
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
@@ -572,7 +573,7 @@ describe('ChatView', () => {
       expect(queued?.textContent).toContain('also update the docs');
       const label = queued?.querySelector('[data-testid="chat-queued"]');
       expect(label?.textContent).toContain('Queued');
-      expect(label?.getAttribute('title')).toBe('Claude will read this when it finishes the current step');
+      expect(tooltipText(label)).toBe('Claude will read this when it finishes the current step');
 
       // The running turn keeps going: the queued prompt stays last.
       fire('session:chat', update({ reset: false, messages: [{ id: 'a1', role: 'assistant', blocks: [{ kind: 'text', text: 'working' }] }] }));

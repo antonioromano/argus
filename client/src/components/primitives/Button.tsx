@@ -22,6 +22,8 @@ interface ButtonProps {
   style?: React.CSSProperties;
   className?: string;
   title?: string;
+  /** Shortcut shown as key chips in the hover hint (needs `title`). */
+  shortcut?: string;
   autoFocus?: boolean;
 }
 
@@ -56,13 +58,13 @@ export function Button({
   style,
   className,
   title,
+  shortcut,
   autoFocus,
 }: ButtonProps) {
   const isDisabled = disabled || loading;
   const p = danger ? PALETTE.danger : PALETTE[variant];
   const s = SIZES[size];
   const iconSize = size === 'sm' ? 12 : 14;
-  const isFilled = variant === 'primary' || variant === 'solid' || danger;
   const btn = (
     <button
       type={type}
@@ -82,10 +84,10 @@ export function Button({
         color: p.fg,
         border: `1px solid ${p.border}`,
         borderRadius: 'var(--r-2)',
-        fontFamily: isFilled ? 'var(--font-sans)' : 'var(--font-mono)',
+        fontFamily: 'var(--font-sans)',
         fontSize: s.font,
         fontWeight: variant === 'primary' ? 600 : 500,
-        letterSpacing: isFilled ? 0 : '0.02em',
+
         cursor: isDisabled ? 'not-allowed' : 'pointer',
         opacity: isDisabled ? 0.5 : 1,
         width: full ? '100%' : 'auto',
@@ -99,5 +101,5 @@ export function Button({
       {IconRight && <Icon icon={IconRight} size={iconSize} />}
     </button>
   );
-  return title ? <Tooltip content={title}>{btn}</Tooltip> : btn;
+  return title ? <Tooltip content={title} shortcut={shortcut}>{btn}</Tooltip> : btn;
 }

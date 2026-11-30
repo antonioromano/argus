@@ -154,13 +154,13 @@ export function CommandPalette({
   const commandGroups = useMemo((): CommandGroup[] => {
     if (q.trim()) {
       return rankCommands(commands, q, frecencyScores)
-        .map((g) => ({ label: g.category.toUpperCase(), commands: g.commands }));
+        .map((g) => ({ label: g.category, commands: g.commands }));
     }
     const recent = recentCommands(commands, frecencyScores);
     const rest = activeScope === 'commands'
-      ? browseCommands(commands).map((g) => ({ label: g.category.toUpperCase(), commands: g.commands }))
-      : [{ label: 'SUGGESTED', commands: suggestedCommands(commands, recent) }];
-    return [{ label: 'RECENT', commands: recent }, ...rest].filter((g) => g.commands.length > 0);
+      ? browseCommands(commands).map((g) => ({ label: g.category, commands: g.commands }))
+      : [{ label: 'Suggested', commands: suggestedCommands(commands, recent) }];
+    return [{ label: 'Recent', commands: recent }, ...rest].filter((g) => g.commands.length > 0);
   }, [commands, q, frecencyScores, activeScope]);
   const visibleGroups = activeScope === 'all' || activeScope === 'commands' ? commandGroups : NO_GROUPS;
   const commandItems = useMemo(() => commandGroups.flatMap((g) => g.commands), [commandGroups]);
@@ -436,7 +436,7 @@ export function CommandPalette({
         >
           {visibleSessions.length > 0 && (
             <div>
-              <div className="eyebrow" style={{ padding: 'var(--s-2) var(--s-4)', color: 'var(--fg-3)' }}>SESSIONS</div>
+              <div className="eyebrow" style={{ padding: 'var(--s-2) var(--s-4)', color: 'var(--fg-3)' }}>Sessions</div>
               {visibleSessions.map((s, i) => {
                 const isSelected = selectedIndex === i;
                 return (
@@ -509,7 +509,7 @@ export function CommandPalette({
 
           {visibleResults.length > 0 && (
             <div>
-              <div className="eyebrow" style={{ padding: 'var(--s-2) var(--s-4)', color: 'var(--fg-3)' }}>FILES</div>
+              <div className="eyebrow" style={{ padding: 'var(--s-2) var(--s-4)', color: 'var(--fg-3)' }}>Files</div>
               {visibleResults.map((r, idx) => {
                 const i = idx + filesStart;
                 const isSelected = selectedIndex === i;
@@ -622,16 +622,16 @@ export function CommandPalette({
         }}
       >
         {[
-          { key: '↑↓', label: 'NAVIGATE' },
+          { key: '↑↓', label: 'Navigate' },
           ...(total > 0 && selectedIndex < visibleSessions.length
             ? [
-                { key: '↵', label: 'SCOPE' },
-                { key: isMac ? '⌘↵' : 'Ctrl+↵', label: 'FOCUS' },
+                { key: '↵', label: 'Scope' },
+                { key: isMac ? '⌘↵' : 'Ctrl+↵', label: 'Focus' },
               ]
-            : [{ key: '↵', label: selectedCommand ? 'RUN' : 'OPEN' }]),
-          { key: 'Tab', label: 'SCOPE' },
-          ...(scopedSession && query === '' ? [{ key: '⌫', label: 'CLEAR SCOPE' }] : []),
-          { key: 'Esc', label: 'CLOSE' },
+            : [{ key: '↵', label: selectedCommand ? 'Run' : 'Open' }]),
+          { key: 'Tab', label: 'Scope' },
+          ...(scopedSession && query === '' ? [{ key: '⌫', label: 'Clear scope' }] : []),
+          { key: 'Esc', label: 'Close' },
         ].map(({ key, label }) => (
           <Row as="span" key={`${key}-${label}`} gap={1.5} className="eyebrow">
             <Kbd>{key}</Kbd>
@@ -678,12 +678,12 @@ function PalettePreviewPane({ command, fileResult, session, content, loading }: 
             {command.title}
           </Text>
         </Row>
-        {command.hint && <DetailRow k="DETAIL" v={command.hint} mono />}
-        <DetailRow k="CATEGORY" v={command.category} />
-        {command.shortcut && <DetailRow k="SHORTCUT" v={formatCombo(command.shortcut)} mono />}
-        <DetailRow k="SOURCE" v={command.source} />
+        {command.hint && <DetailRow k="Detail" v={command.hint} mono />}
+        <DetailRow k="Category" v={command.category} />
+        {command.shortcut && <DetailRow k="Shortcut" v={formatCombo(command.shortcut)} mono />}
+        <DetailRow k="Source" v={command.source} />
         <Row align="stretch" gap={3} style={{ marginTop: 'auto', color: 'var(--fg-3)' }}>
-          <Row as="span" gap={1.5} className="eyebrow"><Kbd>↵</Kbd>RUN</Row>
+          <Row as="span" gap={1.5} className="eyebrow"><Kbd>↵</Kbd>Run</Row>
         </Row>
       </Stack>
     );
@@ -699,12 +699,12 @@ function PalettePreviewPane({ command, fileResult, session, content, loading }: 
           </Text>
         </Row>
         <StatusPill status={displayStatus(session)} />
-        <DetailRow k="PATH" v={session.folderPath} mono />
-        <DetailRow k="AGENT" v={session.agentType ?? 'shell'} />
-        {session.hasGitChanges && <DetailRow k="GIT" v="uncommitted changes" />}
+        <DetailRow k="Path" v={session.folderPath} mono />
+        <DetailRow k="Agent" v={session.agentType ?? 'shell'} />
+        {session.hasGitChanges && <DetailRow k="Git" v="uncommitted changes" />}
         <Row align="stretch" gap={3} style={{ marginTop: 'auto', color: 'var(--fg-3)' }}>
-          <Row as="span" gap={1.5} className="eyebrow"><Kbd>↵</Kbd>SCOPE SEARCH</Row>
-          <Row as="span" gap={1.5} className="eyebrow"><Kbd>{isMac ? '⌘↵' : 'Ctrl+↵'}</Kbd>JUMP TO FOCUS</Row>
+          <Row as="span" gap={1.5} className="eyebrow"><Kbd>↵</Kbd>Scope search</Row>
+          <Row as="span" gap={1.5} className="eyebrow"><Kbd>{isMac ? '⌘↵' : 'Ctrl+↵'}</Kbd>Jump to focus</Row>
         </Row>
       </Stack>
     );

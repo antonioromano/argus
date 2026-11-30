@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import parseDiff from 'parse-diff';
 import type { File as DiffFile } from 'parse-diff';
-import { X, GitMerge, CheckCircle2, CircleX, ChevronDown } from 'lucide-react';
+import { X, GitMerge, CheckCircle2, CircleX } from 'lucide-react';
 import type { WorktreeMergePreviewResponse, MergePreviewFile, SessionInfo } from '@argus/shared';
-import { LoadingState, EmptyState, Button, IconButton, Icon, Row, Text } from '../../components/primitives/index.js';
+import { LoadingState, EmptyState, Button, IconButton, Icon, Row, Text, Select } from '../../components/primitives/index.js';
 import { SplitDiff } from './SplitDiff.js';
 import { useFocusTrap } from '../../hooks/useFocusTrap.js';
 import { useOverlaySuppression } from '../../hooks/useOverlaySuppression.js';
@@ -144,7 +144,7 @@ export function MergePreviewSheet({ mergeFlow, onClose, onMerge, onCleanUp }: Me
             disabled={isLocked}
           />
 
-          <div className="eyebrow" style={{ color: 'var(--accent)', flexShrink: 0 }}>MERGE</div>
+          <div className="eyebrow" style={{ color: 'var(--accent)', flexShrink: 0 }}>Merge</div>
 
           {/* Branch flow */}
           <Row gap={2} grow style={{ overflow: 'hidden' }}>
@@ -173,30 +173,15 @@ export function MergePreviewSheet({ mergeFlow, onClose, onMerge, onCleanUp }: Me
 
             {/* Target branch selector */}
             {availableBranches.length > 1 ? (
-              <Row style={{ position: 'relative' }}>
-                <select
-                  value={targetBranch}
-                  onChange={(e) => handleTargetChange(e.target.value)}
-                  disabled={isLocked}
-                  style={{
-                    appearance: 'none',
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: 'var(--t-xs)',
-                    color: 'var(--accent)',
-                    background: 'var(--accent-bg)',
-                    border: '1px solid var(--accent-edge)',
-                    borderRadius: 'var(--r-2)',
-                    padding: 'var(--s-0-5) var(--s-5) var(--s-0-5) var(--s-2)',
-                    cursor: isLocked ? 'not-allowed' : 'pointer',
-                    outline: 'none',
-                  }}
-                >
-                  {availableBranches.map((b) => (
-                    <option key={b} value={b}>{b}</option>
-                  ))}
-                </select>
-                <Icon icon={ChevronDown} size="xs" style={{ position: 'absolute', right: 6, pointerEvents: 'none', color: 'var(--accent)' }} />
-              </Row>
+              <Select
+                aria-label="Target branch"
+                value={targetBranch}
+                onChange={handleTargetChange}
+                disabled={isLocked}
+                variant="accent"
+                mono
+                options={availableBranches.map((b) => ({ value: b, label: b }))}
+              />
             ) : (
               <Text
                 mono
@@ -279,7 +264,7 @@ export function MergePreviewSheet({ mergeFlow, onClose, onMerge, onCleanUp }: Me
               }}
             >
               <div className="eyebrow" style={{ padding: 'var(--s-3) var(--s-4) var(--s-1)', color: 'var(--fg-3)' }}>
-                CHANGED · {files.length}
+                Changed · {files.length}
               </div>
               {files.map((f) => {
                 const isActive = effectiveFile?.path === f.path;

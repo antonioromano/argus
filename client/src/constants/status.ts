@@ -10,14 +10,14 @@ export const STATUS_COLORS: Record<DisplayStatus, string> = {
   exited:  'var(--status-exited)',
 };
 
-/** Uppercase mono labels — design language. */
+/** Status words, sentence case like every other label (shown in mono). */
 export const STATUS_LABELS: Record<DisplayStatus, string> = {
-  waiting: 'WAITING',
-  running: 'RUNNING',
-  agents:  'AGENTS',
-  idle:    'IDLE',
-  done:    'DONE',
-  exited:  'EXITED',
+  waiting: 'Waiting',
+  running: 'Running',
+  agents:  'Agents',
+  idle:    'Idle',
+  done:    'Done',
+  exited:  'Exited',
 };
 
 export const STATUS_PULSE: Record<DisplayStatus, boolean> = {

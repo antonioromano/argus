@@ -117,19 +117,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe('Focus header — Native marker', () => {
-  it('renders the "Native" marker for a direct session', () => {
+describe('Focus header — terminal badge', () => {
+  const badge = () => container.querySelector('[data-testid="terminal-badge"]');
+
+  it('labels a direct session Native', () => {
     renderFocus(session({ runMode: 'direct' }));
-    const marker = Array.from(container.querySelectorAll('.argus-tile-branch'))
-      .find((el) => el.textContent === 'Native');
-    expect(marker).toBeDefined();
+    expect(badge()?.textContent).toBe('Native');
+    expect(badge()?.getAttribute('data-kind')).toBe('native');
   });
 
-  it('does not render the "Native" marker for a persistent session', () => {
+  it('labels a persistent web-terminal session Universal', () => {
     renderFocus(session({ runMode: 'persistent' }));
-    const marker = Array.from(container.querySelectorAll('.argus-tile-branch'))
-      .find((el) => el.textContent === 'Native');
-    expect(marker).toBeUndefined();
+    expect(badge()?.textContent).toBe('Universal');
   });
 });
 
