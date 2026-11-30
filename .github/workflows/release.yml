@@ -98,6 +98,12 @@ jobs:
           security unlock-keychain -p "$KCPW" "$KC"
           security import "$P12" -k "$KC" -P "$ARGUS_SIGN_P12_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" > /dev/null
+          # `codesign --keychain` alone is not enough on the macos-15 runner
+          # (v0.36.0 failed: "The specified item could not be found in the
+          # keychain"); the keychain must also be in the user search list.
+          # delete-keychain in the cleanup step drops it from the list again.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           rm -f "$P12"
           # Self-signed → never "valid" (CSSMERR_TP_NOT_TRUSTED); codesign signs
           # by SHA-1 regardless, so read the hash from the unfiltered list.
