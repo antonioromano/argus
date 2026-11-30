@@ -71,6 +71,45 @@ jobs:
       - name: Test
         run: npm test
 
+      # Self-signed code identity (no Apple Developer ID). Ad-hoc builds get a
+      # cdhash designated requirement, new on every release, so macOS TCC
+      # forgot permissions (microphone for Claude voice mode) on each update.
+      # Signing with one long-lived self-signed cert makes the requirement
+      # `identifier "com.antonio.argus" and certificate root = H"…"`, stable
+      # across releases. Gatekeeper behaviour is unchanged. afterPack.cjs reads
+      # ARGUS_SIGN_IDENTITY / ARGUS_SIGN_KEYCHAIN; without the secrets it falls
+      # back to ad-hoc. See
+      # docs/solutions/packaging/self-signed-stable-code-identity-2026-11-30.md.
+      - name: Import self-signed code signing cert
+        env:
+          ARGUS_SIGN_P12: ${{ secrets.ARGUS_SIGN_P12 }}
+          ARGUS_SIGN_P12_PASSWORD: ${{ secrets.ARGUS_SIGN_P12_PASSWORD }}
+        run: |
+          if [ -z "$ARGUS_SIGN_P12" ]; then
+            echo "::warning::ARGUS_SIGN_P12 not set — packaging ad-hoc (TCC permissions reset on update)"
+            exit 0
+          fi
+          KC="$RUNNER_TEMP/argus-sign.keychain-db"
+          KCPW="$(openssl rand -hex 24)"
+          P12="$RUNNER_TEMP/argus-sign.p12"
+          echo "$ARGUS_SIGN_P12" | base64 --decode > "$P12"
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          security import "$P12" -k "$KC" -P "$ARGUS_SIGN_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" > /dev/null
+          rm -f "$P12"
+          # Self-signed → never "valid" (CSSMERR_TP_NOT_TRUSTED); codesign signs
+          # by SHA-1 regardless, so read the hash from the unfiltered list.
+          ID="$(security find-identity -p codesigning "$KC" | awk '/Argus Self-Signed Code Signing/ {print $2; exit}')"
+          if [ -z "$ID" ]; then
+            echo "::error::cert imported but no 'Argus Self-Signed Code Signing' identity found"
+            exit 1
+          fi
+          echo "ARGUS_SIGN_IDENTITY=$ID" >> "$GITHUB_ENV"
+          echo "ARGUS_SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+          echo "✔ signing identity $ID"
+
       # package:mac:only — the Build step above already ran check:deps and
       # build:all; `package:mac` would repeat both (a full second build).
       - name: Package DMGs
@@ -86,6 +125,26 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      # A cdhash requirement means the cert was skipped and users would lose
+      # TCC grants again on this update. Fail the release instead.
+      - name: Verify stable code identity
+        if: env.ARGUS_SIGN_IDENTITY != ''
+        run: |
+          for APP in dist/mac-arm64/Argus.app dist/mac/Argus.app; do
+            [ -d "$APP" ] || { echo "::error::$APP missing"; exit 1; }
+            codesign --verify --deep --strict "$APP"
+            REQ="$(codesign -d -r- "$APP" 2>&1 | grep 'designated =>')"
+            echo "$APP: $REQ"
+            case "$REQ" in
+              *'identifier "com.antonio.argus" and certificate root'*) ;;
+              *) echo "::error::$APP designated requirement is not cert-based"; exit 1 ;;
+            esac
+          done
+
+      - name: Remove signing keychain
+        if: always() && env.ARGUS_SIGN_KEYCHAIN != ''
+        run: security delete-keychain "$ARGUS_SIGN_KEYCHAIN" || true
 
       # Boot the actual packaged .app and require /api/health to answer before
       # anything is released, for BOTH architectures. Tests the artifact, not the

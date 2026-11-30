@@ -6,8 +6,17 @@ const { flipFuses, FuseVersion, FuseV1Options } = require('@electron/fuses');
 // electron-builder skips the bundle codesign pass when mac.identity is null,
 // leaving only the linker's bare ad-hoc signature on the inner Electron binary
 // (Sealed Resources=none) — an invalid signature that macOS reports as
-// "damaged" on Apple Silicon. Re-sign the whole .app ad-hoc here (afterPack
-// runs before DMG packaging) so resources are sealed and the bundle loads.
+// "damaged" on Apple Silicon. Re-sign the whole .app here (afterPack runs
+// before DMG packaging) so resources are sealed and the bundle loads.
+//
+// Identity: ARGUS_SIGN_IDENTITY (SHA-1 of the self-signed "Argus Self-Signed
+// Code Signing" cert, imported by release.yml into a temp keychain named by
+// ARGUS_SIGN_KEYCHAIN) when set, else ad-hoc ("-"). An ad-hoc designated
+// requirement is the build's cdhash, so every update looked like a new app to
+// TCC (microphone, etc.) and macOS re-prompted. With the cert it becomes
+// `identifier "com.antonio.argus" and certificate root = H"…"`, stable across
+// releases. Gatekeeper treats both the same (unidentified developer). See
+// docs/solutions/packaging/self-signed-stable-code-identity-2026-11-30.md.
 //
 // The vendored terminal-notifier.app (Contents/Resources/terminal-notifier/)
 // must keep its committed signature: macOS notification permission binds to
@@ -62,6 +71,19 @@ exports.default = async function afterPack(context) {
   // (+ notarization) pass. Skip the ad-hoc re-sign so it can't clobber that
   // real signature. Ad-hoc is the fallback only when CSC_LINK is absent.
   if (process.env.CSC_LINK) return;
+  const identity = process.env.ARGUS_SIGN_IDENTITY || '-';
+  const keychain = process.env.ARGUS_SIGN_KEYCHAIN;
+  const signArgs = (deep) => [
+    '--force',
+    ...(deep ? ['--deep'] : []),
+    '--sign',
+    identity,
+    ...(identity !== '-' && keychain ? ['--keychain', keychain] : []),
+    appPath,
+  ];
+  console.log(
+    `  • afterPack: signing ${identity === '-' ? 'ad-hoc' : `with identity ${identity}`}`,
+  );
   const notifierDir = path.join(appPath, 'Contents', 'Resources', 'terminal-notifier');
   // Stash inside appOutDir (same volume as the .app) so renameSync never
   // crosses filesystems (EXDEV).
@@ -70,7 +92,7 @@ exports.default = async function afterPack(context) {
 
   if (hasNotifier) fs.renameSync(notifierDir, path.join(stash, 'terminal-notifier'));
   try {
-    execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], {
+    execFileSync('codesign', signArgs(true), {
       stdio: 'inherit',
     });
   } finally {
@@ -79,7 +101,7 @@ exports.default = async function afterPack(context) {
   }
   if (hasNotifier) {
     // Reseal the outer bundle so the restored directory is covered again.
-    execFileSync('codesign', ['--force', '--sign', '-', appPath], {
+    execFileSync('codesign', signArgs(false), {
       stdio: 'inherit',
     });
     execFileSync('codesign', ['--verify', '--deep', '--strict', appPath], {

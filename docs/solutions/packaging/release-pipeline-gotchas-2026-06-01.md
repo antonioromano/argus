@@ -37,6 +37,8 @@ uploads the release, and bumps `Casks/argus.rb`.
    `electron/afterPack.cjs` ad-hoc signs the whole bundle. Verify with
    `codesign --verify --deep --strict` (exit 0) and `Sealed Resources version=2`. `spctl` still says
    "rejected" without a Developer ID; that's fine.
+   Since 0.36.0 the signature uses a self-signed cert (secret `ARGUS_SIGN_P12`), not `-`, so TCC
+   grants survive updates. See `self-signed-stable-code-identity-2026-11-30.md`.
 6. **Python 3.12+ has no `distutils`.** node-gyp needs it when `install-app-deps` rebuilds node-pty.
    Pin Python 3.11 in CI.
 7. **Root-dep bundling.** See `packaged-app-crash-missing-root-deps-2026-08-26.md`.
