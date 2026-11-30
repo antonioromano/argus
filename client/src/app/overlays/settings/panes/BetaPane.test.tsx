@@ -41,7 +41,7 @@ describe('BetaPane', () => {
     render();
     for (const f of BETA_FEATURES) {
       const how = row(f.flag).querySelector(`[data-testid="beta-how-${f.flag}"]`) as HTMLElement;
-      expect(how.textContent).toBe(`HOW${f.how}`);
+      expect(how.textContent).toBe(`How${f.how}`);
       const chips = [...row(f.flag).querySelectorAll('[data-testid="beta-caveat"]')];
       expect(chips.map((c) => c.textContent)).toEqual(f.caveats.map((c) => c.text));
       expect(chips.map((c) => c.getAttribute('data-warn') === 'true')).toEqual(f.caveats.map((c) => !!c.warn));

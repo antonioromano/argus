@@ -6,7 +6,7 @@ import {
   type AutoApprovalRule,
   type AutoApprovalTool,
 } from '@argus/shared';
-import { AlertSheet, Button, Section, Segmented, TextInput, Toggle, Stack, Row, Text } from '../../../../components/primitives/index.js';
+import { AlertSheet, Button, Section, Segmented, TextInput, Toggle, Stack, Row, Text, Select } from '../../../../components/primitives/index.js';
 import { useDeferredRemove } from '../../../../hooks/useDeferredRemove.js';
 import { PaneLoadState } from '../PaneLoadState.js';
 import { api } from '../../../../services/api.js';
@@ -143,18 +143,18 @@ export function AutoApprovalPane({ config, onSave }: PaneProps) {
           {folders && folders.length > 0 && (
             <Row as="label" gap={2} style={{ color: 'var(--fg-2)' }}>
               Folder
-              <select
+              <Select
                 aria-label="Folder"
                 value={folder}
-                onChange={(e) => setFolder(e.target.value)}
-                style={{ flex: 1, minWidth: 0, height: 28, background: 'var(--bg-3)', color: 'var(--fg-0)', border: '1px solid var(--line-3)', borderRadius: 'var(--r-2)' }}
-              >
-                {folders.map((f) => (
-                  <option key={f.folder} value={f.folder} title={f.folder}>
-                    {base(f.folder)} — {f.folder}{f.ruleCount ? ` (${f.ruleCount})` : ''}{f.hasSession ? '' : ' · no live session'}
-                  </option>
-                ))}
-              </select>
+                onChange={setFolder}
+                style={{ flex: 1 }}
+                options={folders.map((f) => ({
+                  value: f.folder,
+                  // Two folders with one name would read the same: show those in full.
+                  label: `${folders.filter((o) => base(o.folder) === base(f.folder)).length > 1 ? f.folder : base(f.folder)}${f.ruleCount ? ` (${f.ruleCount})` : ''}`,
+                  hint: `${f.folder}${f.hasSession ? '' : ' · no live session'}`,
+                }))}
+              />
             </Row>
           )}
 

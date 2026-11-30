@@ -390,12 +390,12 @@ export function ExplorerWorkbench({ session, onClose, initialFilePath, initialLi
         }}
       >
         <Icon icon={FolderOpen} size="md" color="var(--accent)" />
-        <div className="eyebrow" style={{ color: 'var(--accent)' }}>ARGUS · EXPLORER</div>
+        <div className="eyebrow" style={{ color: 'var(--accent)' }}>Argus · Explorer</div>
         <Text mono size="body" tone="default" truncate style={{ maxWidth: '40%' }}>
           {focusedPath ?? workRoot(session)}
         </Text>
-        {focusedSnap?.dirty && <Chip dot="var(--dirty)">UNSAVED</Chip>}
-        {focusedSnap?.saving && <Chip dot="var(--accent)">SAVING…</Chip>}
+        {focusedSnap?.dirty && <Chip dot="var(--dirty)">Unsaved</Chip>}
+        {focusedSnap?.saving && <Chip dot="var(--accent)">Saving…</Chip>}
         <Spacer />
         {isPreviewable && focusedPath && (
           <SegmentedControl
@@ -660,9 +660,9 @@ function EmptyHint() {
 
 function SegmentedControl({ value, onChange }: { value: ViewMode; onChange: (v: ViewMode) => void }) {
   const items: { id: ViewMode; label: string; icon: typeof Edit3 }[] = [
-    { id: 'edit', label: 'EDITOR', icon: Edit3 },
-    { id: 'preview', label: 'PREVIEW', icon: Eye },
-    { id: 'split', label: 'SPLIT', icon: SplitSquareHorizontal },
+    { id: 'edit', label: 'Editor', icon: Edit3 },
+    { id: 'preview', label: 'Preview', icon: Eye },
+    { id: 'split', label: 'Split', icon: SplitSquareHorizontal },
   ];
   return (
     <div style={{ display: 'inline-flex', borderRadius: 'var(--r-2)', overflow: 'hidden', border: '1px solid var(--line-2)' }}>

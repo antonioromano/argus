@@ -12,6 +12,7 @@ import {
   useErrorActionHostVersion,
   type ErrorAction,
 } from '../../errors/errorActions.js';
+import { Tooltip } from './Tooltip.js';
 
 /** Empty state: one sentence (`title`, optional `hint`) and at most one `action`. */
 interface EmptyStateProps {
@@ -169,7 +170,7 @@ export function ErrorState({ title, detail, error, described, fallbackTitle, onR
         alignItems: 'center',
         gap: 'var(--s-1-5)',
       }}>
-        <Icon icon={AlertTriangle} size="sm" /> ERROR
+        <Icon icon={AlertTriangle} size="sm" /> Error
       </div>
       <div style={{ fontSize: 'var(--t-md)', color: 'var(--fg-0)', fontWeight: 500 }}>{headline}</div>
       {d && <div className="argus-error-cause">{d.cause}</div>}
@@ -249,12 +250,14 @@ export function StaleNotice({ error, subject = 'the last reading', onRetry }: St
   const reason = error !== undefined && error !== null ? describeError(error).title : 'The refresh failed';
   const message = `${reason}. Showing ${subject}.`;
   return (
-    <div className="argus-stale-notice" role="status" title={message}>
-      <Icon icon={AlertTriangle} size="sm" />
-      <span className="argus-stale-notice-text">{message}</span>
-      {onRetry && (
-        <button type="button" className="argus-stale-notice-retry" onClick={onRetry}>Retry</button>
-      )}
-    </div>
+    <Tooltip content={message}>
+      <div className="argus-stale-notice" role="status">
+        <Icon icon={AlertTriangle} size="sm" />
+        <span className="argus-stale-notice-text">{message}</span>
+        {onRetry && (
+          <button type="button" className="argus-stale-notice-retry" onClick={onRetry}>Retry</button>
+        )}
+      </div>
+    </Tooltip>
   );
 }

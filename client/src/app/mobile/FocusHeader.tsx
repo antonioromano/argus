@@ -47,7 +47,7 @@ export function FocusHeader({ session, onBack, onActions, onShowChanges }: Focus
         }}
       >
         <Icon icon={ChevronLeft} size="md" />
-        <span className="mobile-back-label">BACK</span>
+        <span className="mobile-back-label">Back</span>
       </button>
       <Row grow gap={1.5} justify="center">
         <AgentGlyph agent={session.agentType} size={16} />

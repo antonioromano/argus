@@ -86,7 +86,7 @@ export function ChatAgentSheet({ session, agent, onClose, fullScreen }: { sessio
         <SuppressWhileMounted target="all" />
         <div className="argus-agent-screen-bar">
           <button type="button" onClick={onClose} aria-label="Back" className="eyebrow argus-agent-screen-back">
-            <Icon icon={ChevronLeft} size="md" /> BACK
+            <Icon icon={ChevronLeft} size="md" /> Back
           </button>
           <div className="argus-agent-screen-titles">
             <span className="argus-agent-screen-title">{title}</span>

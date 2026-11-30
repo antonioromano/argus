@@ -90,7 +90,7 @@ const PANE_DEFS: readonly Omit<PaneDef, 'keys'>[] = [
     label: 'Session header',
     group: 'Appearance',
     icon: PanelTop,
-    keywords: ['shell header', 'quick action', 'tile', 'header', 'running indicator', 'hairline', 'progress', 'window controls', 'usage', 'tokens', 'context', 'meter', 'plan usage', 'rate limit', 'limit', 'reset', 'model', 'warning', 'threshold', 'codex', 'pr', 'pull request', 'ci', 'checks', 'github', 'gh', 'inspector', 'session inspector', 'side panel', 'left', 'right', 'position', 'show', 'hide', 'git', 'branch'],
+    keywords: ['shell header', 'quick action', 'quick actions', 'terminal badge', 'badge', 'universal', 'advanced', 'native', 'tile', 'header', 'running indicator', 'hairline', 'progress', 'window controls', 'usage', 'tokens', 'context', 'meter', 'plan usage', 'rate limit', 'limit', 'reset', 'model', 'warning', 'threshold', 'codex', 'pr', 'pull request', 'ci', 'checks', 'github', 'gh', 'inspector', 'session inspector', 'side panel', 'left', 'right', 'position', 'show', 'hide', 'git', 'branch'],
   },
   {
     id: 'agents',

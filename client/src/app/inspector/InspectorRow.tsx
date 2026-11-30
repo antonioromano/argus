@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { pushToast } from '../../components/primitives/index.js';
+import { pushToast, Tooltip } from '../../components/primitives/index.js';
 import { describeError } from '../../errors/describeError.js';
 import {
   availableActions,
@@ -13,10 +13,12 @@ import type { PaneId } from '../overlays/settings/registry.js';
 /** A label / value line inside an inspector section. */
 export function InspectorRow({ label, title, children }: { label: string; title?: string; children: ReactNode }) {
   return (
-    <div className="argus-inspector-row" title={title}>
-      <span className="argus-inspector-label">{label}</span>
-      <span className="argus-inspector-value">{children}</span>
-    </div>
+    <Tooltip content={title}>
+      <div className="argus-inspector-row">
+        <span className="argus-inspector-label">{label}</span>
+        <span className="argus-inspector-value">{children}</span>
+      </div>
+    </Tooltip>
   );
 }
 
@@ -70,11 +72,13 @@ export function InspectorError({ error, fallbackTitle, onRetry, stale }: {
   const actions = availableActions(d.actions, { onRetry });
   const text = stale ? `${d.title}. Showing the last reading.` : `${d.title}. ${d.cause}`;
   return (
-    <div className="argus-inspector-empty" role={stale ? 'status' : 'alert'} title={d.detail}>
-      {text}
-      {actions.map((a, i) => (
-        <span key={`${a.kind}-${i}`}> <InspectorActionLink action={a} onRetry={onRetry} /></span>
-      ))}
-    </div>
+    <Tooltip content={d.detail}>
+      <div className="argus-inspector-empty" role={stale ? 'status' : 'alert'}>
+        {text}
+        {actions.map((a, i) => (
+          <span key={`${a.kind}-${i}`}> <InspectorActionLink action={a} onRetry={onRetry} /></span>
+        ))}
+      </div>
+    </Tooltip>
   );
 }

@@ -5,7 +5,7 @@ import type { LucideIcon } from 'lucide-react';
 import { Activity, Archive, Bell, Bot, CircleStop, MessageSquare, Wrench } from 'lucide-react';
 import { api } from '../../services/api.js';
 import { ACTIVITY_CLIENT_CAP, relativeTime } from './activityFormat.js';
-import { Icon, Row, SkeletonRows, SurfaceStates, deriveSurfaceState, Text } from '../../components/primitives/index.js';
+import { Icon, Row, SkeletonRows, SurfaceStates, deriveSurfaceState, Text, Tooltip, Select } from '../../components/primitives/index.js';
 
 type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -123,24 +123,13 @@ export function ActivityPanel({ session, socket, placement = 'side', size = 320,
       >
         <Icon icon={Activity} size="md" color="var(--fg-2)" />
         <Text size="body" tone="default" style={{ flex: 1, minWidth: 0 }}>Activity</Text>
-        <select
+        <Select
           aria-label="Filter activity by type"
           value={filter}
-          onChange={(e) => setFilter(e.target.value as ActivityFilter)}
-          style={{
-            background: 'var(--bg-2)',
-            color: 'var(--fg-1)',
-            border: '1px solid var(--line-2)',
-            borderRadius: 'var(--r-2)',
-            fontSize: 'var(--t-tiny)',
-            padding: 'var(--s-px) var(--s-1)',
-          }}
-        >
-          <option value="all">All</option>
-          {TYPES.map((t) => (
-            <option key={t} value={t}>{TYPE_META[t].label}</option>
-          ))}
-        </select>
+          onChange={setFilter}
+          size="sm"
+          options={[{ value: 'all', label: 'All' }, ...TYPES.map((t) => ({ value: t, label: TYPE_META[t].label }))]}
+        />
       </Row>
       <div role="list" aria-label="Agent activity" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         <SurfaceStates
@@ -159,43 +148,45 @@ export function ActivityPanel({ session, socket, placement = 'side', size = 320,
             const open = e.filePath && onOpenFile ? () => onOpenFile(e.filePath!) : undefined;
             const title = e.tool ?? meta.label.replace(/s$/, '');
             return (
-              <div
-                key={e.id}
-                role="listitem"
-                className="argus-activity-row"
-                data-type={e.type}
-                data-clickable={open ? 'true' : undefined}
-                tabIndex={open ? 0 : undefined}
-                title={open ? `Open ${e.filePath}` : undefined}
-                onClick={open}
-                onKeyDown={open ? (ev) => { if (ev.key === 'Enter') open(); } : undefined}
-              >
-                <Icon icon={Glyph} size="md" color="var(--fg-2)" style={{ flexShrink: 0, marginTop: 'var(--s-0-5)' }} aria-label={meta.label} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <Text as="div" size="caption" tone="default" weight={500}>{title}</Text>
-                  {e.summary && (
-                    <div
-                      style={{
-                        fontFamily: e.type === 'tool' ? 'var(--font-mono)' : undefined,
-                        fontSize: 'var(--t-tiny)',
-                        color: open ? 'var(--accent)' : 'var(--fg-2)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {e.summary}
-                    </div>
-                  )}
-                </div>
-                <time
-                  dateTime={new Date(e.at).toISOString()}
-                  title={new Date(e.at).toLocaleString()}
-                  style={{ flexShrink: 0, minWidth: 28, textAlign: 'right', fontSize: 'var(--t-micro)', color: 'var(--fg-3)', fontVariantNumeric: 'tabular-nums' }}
+              <Tooltip key={e.id} content={open ? `Open ${e.filePath}` : undefined}>
+                <div
+                  key={e.id}
+                  role="listitem"
+                  className="argus-activity-row"
+                  data-type={e.type}
+                  data-clickable={open ? 'true' : undefined}
+                  tabIndex={open ? 0 : undefined}
+                  onClick={open}
+                  onKeyDown={open ? (ev) => { if (ev.key === 'Enter') open(); } : undefined}
                 >
-                  {relativeTime(e.at, now)}
-                </time>
-              </div>
+                  <Icon icon={Glyph} size="md" color="var(--fg-2)" style={{ flexShrink: 0, marginTop: 'var(--s-0-5)' }} aria-label={meta.label} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <Text as="div" size="caption" tone="default" weight={500}>{title}</Text>
+                    {e.summary && (
+                      <div
+                        style={{
+                          fontFamily: e.type === 'tool' ? 'var(--font-mono)' : undefined,
+                          fontSize: 'var(--t-tiny)',
+                          color: open ? 'var(--accent)' : 'var(--fg-2)',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {e.summary}
+                      </div>
+                    )}
+                  </div>
+                  <Tooltip content={new Date(e.at).toLocaleString()}>
+                    <time
+                      dateTime={new Date(e.at).toISOString()}
+                      style={{ flexShrink: 0, minWidth: 28, textAlign: 'right', fontSize: 'var(--t-micro)', color: 'var(--fg-3)', fontVariantNumeric: 'tabular-nums' }}
+                    >
+                      {relativeTime(e.at, now)}
+                    </time>
+                  </Tooltip>
+                </div>
+              </Tooltip>
             );
           })}
         </SurfaceStates>

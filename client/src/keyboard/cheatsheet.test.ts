@@ -106,3 +106,11 @@ describe('queryAsCombo', () => {
     expect(queryAsCombo('cmd shift')).toBeNull();
   });
 });
+
+describe('Enter Full Screen row', () => {
+  it('never shows a doubled Ctrl: ⌃⌘F on macOS, F11 elsewhere', () => {
+    const row = rows(sheet()).find((r) => r.id === 'role:togglefullscreen')!;
+    expect(row.keys).not.toMatch(/Ctrl\+Ctrl/);
+    expect(['⌃⌘F', 'F11']).toContain(row.keys);
+  });
+});

@@ -65,20 +65,153 @@ span.ds-row, span.ds-stack { display: inline-flex; }
 span.ds-truncate { display: inline-block; max-width: 100%; vertical-align: bottom; }
 
 .ds-kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  /* One key chip, app-wide: palette rows, sheet buttons, tooltips. Tinted from
+     currentColor so it reads on any surface (a tooltip, a primary button). */
+  display: inline-grid;
+  place-items: center;
   min-width: calc(18px * var(--ui-scale, 1));
   height: calc(18px * var(--ui-scale, 1));
-  padding: 0 var(--s-1-5);
-  background: var(--bg-1);
-  border: 1px solid var(--line-2);
-  border-radius: var(--r-1);
-  font-family: var(--font-mono);
-  font-size: var(--t-caption);
-  color: var(--fg-1);
-  box-shadow: 0 1px 0 var(--line-2);
+  padding: 0 var(--s-1);
+  border-radius: var(--r-2);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  box-shadow: 0 1px 0 color-mix(in srgb, currentColor 14%, transparent);
+  font-family: var(--font-sans);
+  font-size: var(--t-tiny);
+  font-weight: 500;
+  font-style: normal;
+  line-height: 1;
+  letter-spacing: 0;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
 }
+/* A combo (⌘⇧F) as one chip per key. */
+.ds-kbd-combo { display: inline-flex; gap: var(--s-0-5); vertical-align: middle; }
+
+/* === FLOATING SURFACES ===
+   Menus, pop-ups and dropdown lists share one calm surface: the menu
+   material, a hairline border, 8px corners, a soft shadow. Headings inside
+   are sentence case in the system font, not eyebrows. */
+.ds-float {
+  position: fixed;
+  z-index: var(--z-popover);
+  box-sizing: border-box;
+  background: var(--material-menu);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-float);
+  box-shadow: var(--shadow-float);
+  padding: var(--s-1);
+  animation: argus-fade-in var(--dur-fast) var(--ease);
+}
+.ds-float-heading {
+  font-family: var(--font-sans);
+  font-size: var(--t-xs);
+  font-weight: 600;
+  color: var(--fg-1);
+}
+.ds-float-heading[data-tone='muted'] { font-weight: 500; color: var(--fg-3); }
+
+/* Checkbox with its label (Form.tsx Checkbox `label`): the text toggles too. */
+.ds-checkbox-row { display: inline-flex; align-items: center; gap: var(--s-2); cursor: pointer; font-size: var(--t-sm); color: var(--fg-1); }
+.ds-checkbox-row[data-disabled] { cursor: not-allowed; color: var(--fg-3); }
+/* Range sliders take the system accent like the rest of the native controls. */
+input[type='range'] { accent-color: var(--sys-accent); cursor: pointer; }
+
+/* === SELECT (components/primitives/Select.tsx) === */
+.argus-select {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  height: var(--ctl-h-lg);
+  padding: 0 var(--s-2);
+  background: var(--bg-3);
+  border: 1px solid var(--line-control);
+  border-radius: var(--r-2);
+  color: var(--fg-0);
+  font-family: var(--font-sans);
+  font-size: var(--t-sm);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+.argus-select[data-size='sm'] { height: var(--ctl-h-sm); font-size: var(--t-xs); padding: 0 var(--s-1-5) 0 var(--s-2); gap: var(--s-1); }
+.argus-select[data-mono] { font-family: var(--font-mono); font-size: var(--t-xs); }
+.argus-select[data-variant='accent'] {
+  height: auto;
+  padding: var(--s-0-5) var(--s-1-5) var(--s-0-5) var(--s-2);
+  background: var(--accent-bg);
+  border-color: var(--accent-edge);
+  color: var(--accent);
+}
+.argus-select:not(:disabled):hover { border-color: var(--line-3); }
+.argus-select[data-variant='accent']:not(:disabled):hover { border-color: var(--accent); }
+.argus-select:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
+.argus-select[aria-expanded='true'] { border-color: var(--line-3); }
+.argus-select:disabled { opacity: 0.5; cursor: not-allowed; }
+.argus-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.argus-select-value[data-placeholder] { color: var(--fg-3); }
+.argus-select-chev { flex-shrink: 0; color: var(--fg-3); }
+.argus-select[data-variant='accent'] .argus-select-chev { color: inherit; }
+.argus-select-menu {
+  max-height: min(320px, calc(100vh - 16px));
+  max-width: min(480px, calc(100vw - 16px));
+  overflow-y: auto;
+  font-family: var(--font-sans);
+  font-size: var(--t-sm);
+}
+.argus-select-menu[data-mono] { font-family: var(--font-mono); font-size: var(--t-xs); }
+.argus-select-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-1-5) var(--s-2) var(--s-1-5) var(--s-1-5);
+  border-radius: var(--r-3);
+  color: var(--fg-0);
+  cursor: pointer;
+}
+.argus-select-opt[data-active] { background: var(--bg-3); }
+.argus-select-opt[aria-disabled] { color: var(--fg-4); cursor: default; }
+.argus-select-check { width: calc(14px * var(--ui-scale, 1)); flex-shrink: 0; display: inline-flex; color: var(--accent); }
+.argus-select-text { display: flex; flex-direction: column; min-width: 0; }
+.argus-select-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.argus-select-hint { color: var(--fg-3); font-size: var(--t-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Tooltip bubble (components/primitives/Tooltip.tsx). System font, sentence
+   case; a shortcut sits on the right as key chips, never glued to the label.
+   Plain-text tips wrap at ~260px; structured ones (usage breakdown, shed rows)
+   keep their own line layout. Placement + opacity stay inline. */
+.argus-tip {
+  z-index: var(--z-tooltip);
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  background: var(--bg-3);
+  color: var(--fg-0);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-3);
+  padding: var(--s-1) var(--s-2);
+  font-family: var(--font-sans);
+  font-size: var(--t-xs);
+  font-weight: 500;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: var(--shadow-tip);
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.argus-tip--text {
+  white-space: normal;
+  width: max-content;
+  max-width: calc(260px * var(--ui-scale, 1));
+}
+.argus-tip--keys { padding-right: var(--s-1); }
+.argus-tip-body { display: flex; flex-direction: column; min-width: 0; }
+.argus-tip-detail { color: var(--fg-2); font-weight: 400; }
+.argus-tip-keys { display: inline-flex; gap: var(--s-1); flex-shrink: 0; }
+.argus-tip .ds-kbd { color: var(--fg-2); }
 .ds-chip {
   display: inline-flex;
   align-items: center;
@@ -167,10 +300,9 @@ span.ds-truncate { display: inline-block; max-width: 100%; vertical-align: botto
 }
 .settings-nav-search input::-webkit-search-cancel-button { display: none; }
 .settings-nav-group {
-  font-family: var(--font-mono);
-  font-size: var(--t-micro);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-eye);
+  font-family: var(--font-sans);
+  font-size: var(--t-xs);
+  font-weight: 600;
   color: var(--fg-3);
   padding: var(--s-3) var(--s-2) var(--s-1);
 }
@@ -921,9 +1053,8 @@ body {
 .argus-titlebar-title {
   font-size: var(--t-tiny);
   color: var(--fg-2);
-  font-family: var(--font-mono);
-  letter-spacing: var(--tracking-eye);
-  text-transform: uppercase;
+  font-family: var(--font-sans);
+  font-weight: 500;
   pointer-events: none;
   user-select: none;
   flex-shrink: 0;
@@ -1025,7 +1156,6 @@ body {
   font-family: var(--font-mono);
   font-size: var(--t-eyebrow);
   letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: var(--fg-4);
 }
 .argus-window-target {
@@ -1161,12 +1291,12 @@ body {
   gap: var(--s-2);
   padding: var(--s-3);
   background: var(--material-menu);
-  border: 1px solid var(--line-3);
-  border-radius: var(--r-3);
-  box-shadow: var(--shadow-pop);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-float);
+  box-shadow: var(--shadow-float);
   animation: argus-fade-in var(--dur-fast) var(--ease);
 }
-.argus-identity-pop-label { color: var(--fg-3); }
+
 .argus-identity-swatches { display: flex; gap: var(--s-1-5); }
 .argus-identity-swatch {
   all: unset;
@@ -1334,6 +1464,25 @@ body {
   border-radius: var(--r-1);
   padding: 1px var(--s-1);
 }
+/* Terminal badge: Universal / Advanced / Native by the session name. Same
+   geometry as the branch pill; each kind has its own tint so a mosaic can be
+   scanned by kind (Native, which stops when Argus quits, keeps the accent). */
+.argus-tile-kind {
+  --kind: var(--info);
+  --kind-bg: var(--info-bg);
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--t-micro);
+  letter-spacing: var(--tracking-eye);
+  background: var(--kind-bg);
+  color: var(--kind);
+  border: 1px solid color-mix(in srgb, var(--kind) 35%, transparent);
+  border-radius: var(--r-1);
+  padding: 1px var(--s-1);
+}
+.argus-tile-kind[data-kind='advanced'] { --kind: var(--kind-advanced); --kind-bg: var(--kind-advanced-bg); }
+.argus-tile-kind[data-kind='native'] { --kind: var(--accent); --kind-bg: var(--accent-bg); }
 /* Beta F8: a worktree whose branch has had no commit for 15+ days. Subtle on
    purpose — muted text, dashed edge, no color alarm. */
 .argus-tile-stale {
@@ -1414,7 +1563,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   font-variant-numeric: tabular-nums;
 }
 .argus-pr:hover { background: var(--bg-3); color: var(--fg-1); }
-.argus-pr:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 1px; }
+.argus-pr:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 /* PR tone (prTone): ready green, pending grey-blue, blocked amber, draft grey, merged purple, closed red.
    Shared by the header chip, the Inspector's GitHub card and the PR diff header. */
 .argus-pr[data-tone='ready'] .argus-pr-icon,
@@ -1464,7 +1613,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 }
 .argus-usage[data-level='warn'] { border-color: color-mix(in srgb, var(--warn) 55%, var(--line-2)); }
 .argus-usage[data-level='high'] { border-color: color-mix(in srgb, var(--danger) 60%, var(--line-2)); }
-.argus-usage:focus-visible { box-shadow: 0 0 0 1px var(--accent); }
+.argus-usage:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 .argus-usage-part { display: inline-flex; align-items: center; gap: 3px; }
 .argus-usage-part[data-level='warn'] { color: var(--warn); }
 .argus-usage-part[data-level='high'] { color: var(--danger); }
@@ -1540,7 +1689,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   color: var(--fg-2);
 }
 .argus-inspector-side-btn:hover { background: var(--bg-2); color: var(--fg-0); }
-.argus-inspector-side-btn:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: -1px; }
+.argus-inspector-side-btn:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-inspector-scroll {
   flex: 1;
   min-height: 0;
@@ -1578,7 +1727,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   color: var(--fg-0);
 }
 .argus-inspector-section-head:hover { background: var(--bg-3); }
-.argus-inspector-section-head:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: -1px; }
+.argus-inspector-section-head:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-inspector-section-title { font-size: var(--t-sm); font-weight: 500; }
 .argus-inspector-chevron { color: var(--fg-2); transition: transform var(--dur-fast) var(--ease); transform: rotate(-90deg); }
 .argus-inspector-section[data-open] .argus-inspector-chevron { transform: none; }
@@ -1690,7 +1839,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   color: var(--fg-1);
 }
 .argus-inspector-disclosure-head:hover { color: var(--fg-0); }
-.argus-inspector-disclosure-head:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 1px; }
+.argus-inspector-disclosure-head:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 .argus-inspector-disclosure-chevron { color: var(--fg-2); transition: transform var(--dur-fast) var(--ease); }
 .argus-inspector-disclosure[data-open] .argus-inspector-disclosure-chevron { transform: rotate(90deg); }
 .argus-inspector-disclosure-meta { margin-left: auto; font-family: var(--font-mono); font-size: var(--t-tiny); color: var(--fg-2); }
@@ -1729,7 +1878,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   color: var(--accent);
 }
 .argus-inspector-link:hover { text-decoration: underline; }
-.argus-inspector-link:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 1px; }
+.argus-inspector-link:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 .argus-inspector-files {
   list-style: none;
   margin: 0;
@@ -1756,7 +1905,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   overflow: hidden;
 }
 .argus-inspector-file:hover { background: var(--bg-3); }
-.argus-inspector-file:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: -1px; }
+.argus-inspector-file:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-inspector-file-status { flex-shrink: 0; width: 1.2em; text-align: center; font-weight: 600; color: var(--dirty); }
 .argus-inspector-file-status[data-status='A'],
 .argus-inspector-file-status[data-status='?'] { color: var(--ok); }
@@ -1804,7 +1953,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 .argus-inspector-prrow + .argus-inspector-prrow { border-top: 1px solid var(--line-1); }
 .argus-inspector-pr-glyph { display: inline-flex; color: var(--fg-3); }
 .argus-inspector-pr-flag { display: inline-flex; border-radius: var(--r-1); }
-.argus-inspector-pr-flag:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 1px; }
+.argus-inspector-pr-flag:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 /* C4: quiet until the row is hovered or the button has focus. */
 .argus-inspector-pr-more { display: inline-flex; opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
 .argus-inspector-prrow:hover .argus-inspector-pr-more,
@@ -1820,7 +1969,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   min-width: 0;
   border-radius: var(--r-1);
 }
-.argus-inspector-pr:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-inspector-pr:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 .argus-inspector-pr-title {
   min-width: 0;
   overflow: hidden;
@@ -1868,7 +2017,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   border-radius: 50%;
 }
 .argus-inspector-ci-btn:hover { background: var(--bg-3); }
-.argus-inspector-ci-btn:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-inspector-ci-btn:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 .argus-ci-popover {
   position: fixed;
   left: 0;
@@ -1882,15 +2031,15 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   gap: var(--s-2);
   padding: var(--s-3);
   background: var(--material-popover);
-  border: 1px solid var(--line-3);
-  border-radius: var(--r-3);
-  box-shadow: var(--shadow-pop);
-  font-size: var(--t-tiny);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-float);
+  box-shadow: var(--shadow-float);
+  font-size: var(--t-xs);
   color: var(--fg-1);
   animation: argus-fade-in var(--dur-fast) var(--ease);
 }
 .argus-ci-popover-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-2); }
-.argus-ci-popover-head .eyebrow { color: var(--fg-2); }
+.argus-ci-popover-head .ds-float-heading { color: var(--fg-0); }
 .argus-ci-popover-summary { color: var(--fg-2); text-align: right; }
 .argus-ci-popover-counts,
 .argus-ci-popover-failed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -1930,7 +2079,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 }
 .argus-ci-popover-open:hover { background: var(--bg-3); color: var(--fg-0); }
 .argus-ci-popover-link:focus-visible,
-.argus-ci-popover-open:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-ci-popover-open:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 .argus-inspector-pr-review[data-review='approved'] { color: var(--ok); }
 .argus-inspector-pr-review[data-review='changes_requested'] { color: var(--danger); }
 .argus-inspector-pr-review[data-review='review_required'] { color: var(--warn); }
@@ -1969,12 +2118,12 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 }
 .argus-inspector-pr-ready:hover:not(:disabled) { background: var(--bg-3); color: var(--fg-0); }
 .argus-inspector-pr-ready:disabled { cursor: default; color: var(--fg-3); }
-.argus-inspector-pr-ready:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-inspector-pr-ready:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 /* C2: `+N −M` as colored text; the button's hover is a background, never an underline. */
 .argus-inspector-pr-lines { display: inline-flex; gap: var(--s-1); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-weight: 500; }
 .argus-inspector-pr-add { color: var(--ok); }
 .argus-inspector-pr-del { color: var(--danger); }
-.argus-inspector-pr-files:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-inspector-pr-files:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 
 /* Left side: the inspector fills the sidebar between Pilot and System, with a
    rule above and below so it reads as its own block. */
@@ -1990,6 +2139,80 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 }
 
 /* Settings → Shell header: usage meter part pills. Hover recolors only. */
+/* Settings → Session header → Quick actions: pinned rows on top (drag by the
+   grip), the rest under a divider. Hover changes background only. */
+.argus-qa-list {
+  width: 320px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-2);
+  background: var(--bg-1);
+  overflow: hidden;
+}
+.argus-qa-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-1-5) var(--s-2);
+  border-top: 1px solid var(--line-1);
+}
+.argus-qa-row:first-child { border-top: none; }
+.argus-qa-row:hover { background: var(--bg-3); }
+.argus-qa-row[data-dragging='true'] { opacity: 0.45; }
+.argus-qa-grip {
+  all: unset;
+  width: 12px;
+  flex-shrink: 0;
+  text-align: center;
+  color: var(--fg-4);
+  font-size: var(--t-micro);
+  letter-spacing: -1px;
+}
+button.argus-qa-grip { cursor: grab; }
+button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; border-radius: var(--r-1); }
+.argus-qa-icon { flex-shrink: 0; color: var(--fg-4); }
+.argus-qa-row[data-on='true'] .argus-qa-icon { color: var(--fg-0); }
+.argus-qa-label { flex: 1; min-width: 0; }
+.argus-qa-name { display: block; font-size: var(--t-sm); color: var(--fg-2); }
+.argus-qa-row[data-on='true'] .argus-qa-name { color: var(--fg-0); }
+.argus-qa-hint { display: block; font-size: var(--t-micro); color: var(--fg-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.argus-qa-divider {
+  padding: var(--s-2) var(--s-2) var(--s-1);
+  border-top: 1px solid var(--line-1);
+  background: var(--bg-0);
+  font-family: var(--font-sans);
+  font-size: var(--t-xs);
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.argus-qa-switch {
+  all: unset;
+  position: relative;
+  flex-shrink: 0;
+  width: 28px;
+  height: 16px;
+  box-sizing: border-box;
+  border-radius: var(--r-pill);
+  background: var(--bg-3);
+  border: 1px solid var(--line-control);
+  cursor: pointer;
+  transition: background var(--dur-base), border-color var(--dur-base);
+}
+.argus-qa-switch::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--fg-2);
+  transition: transform var(--dur-base) var(--ease), background var(--dur-base);
+}
+.argus-qa-switch[aria-checked='true'] { background: var(--accent); border-color: var(--accent); }
+.argus-qa-switch[aria-checked='true']::after { transform: translateX(12px); background: var(--fg-on-accent); }
+.argus-qa-switch:disabled { opacity: 0.35; cursor: not-allowed; }
+.argus-qa-switch:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
+
 .argus-usage-pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .argus-usage-pill {
   all: unset;
@@ -2008,7 +2231,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   user-select: none;
 }
 .argus-usage-pill:hover { background: var(--bg-3); }
-.argus-usage-pill:focus-visible { box-shadow: 0 0 0 1px var(--accent); }
+.argus-usage-pill:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 .argus-usage-pill[aria-pressed='false'] { color: var(--fg-3); border-style: dashed; background: transparent; }
 .argus-usage-pill[aria-pressed='false'] .argus-usage-pill-name { text-decoration: line-through; }
 .argus-usage-pill[data-dragging='true'] { opacity: 0.45; }
@@ -2211,7 +2434,6 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   font-size: var(--t-xs);
   font-weight: 600;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--fg-on-accent);
   background: var(--accent);
   border: 1px solid var(--accent-lo);
@@ -2487,7 +2709,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   cursor: pointer;
 }
 .argus-landing-promo-try:focus-visible,
-.argus-landing-promo-x:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-landing-promo-x:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 @keyframes argus-landing-breathe {
   /* opacity-only — scaling this 620px blurred radial-gradient re-rasterizes the
      blur every frame (very costly on the CPU; GPU compositing is off). */
@@ -2520,7 +2742,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 .argus-activity-row { display: flex; align-items: flex-start; gap: var(--s-2); padding: 5px var(--s-3); border-bottom: 1px solid var(--line-1, var(--line-2)); }
 .argus-activity-row:hover { background: var(--bg-2); }
 .argus-activity-row[data-clickable="true"] { cursor: pointer; }
-.argus-activity-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.argus-activity-row:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 
 /* ===== Chat view (B1) ===== */
 .argus-view-toggle { display: inline-flex; gap: 2px; padding: 1px; border: 1px solid var(--line-2); border-radius: var(--r-2); }
@@ -2680,7 +2902,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   color: var(--fg-2);
 }
 .argus-chat-tool-head:hover { color: var(--fg-1); }
-.argus-chat-tool-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-1); }
+.argus-chat-tool-head:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; border-radius: var(--r-1); }
 .argus-chat-tool-summary { font-weight: 500; }
 .argus-chat-tool-caret { flex: none; color: var(--fg-3); transition: transform var(--dur-fast) var(--ease); }
 .argus-chat-tools.is-open > .argus-chat-tool-summary .argus-chat-tool-caret,
@@ -2782,8 +3004,8 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   padding: var(--s-1);
   background: var(--bg-2);
   border: 1px solid var(--line-2);
-  border-radius: var(--r-3);
-  box-shadow: var(--shadow-pop);
+  border-radius: var(--r-float);
+  box-shadow: var(--shadow-float);
 }
 .argus-chat-slash-item {
   display: flex;
@@ -2857,7 +3079,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 }
 .argus-chat-agent-row:not(.is-static):hover { background: var(--bg-2); }
 .argus-chat-agent-row.is-static { cursor: default; }
-.argus-chat-agent-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.argus-chat-agent-row:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-chat-agent-head { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .argus-chat-agent-meta { flex: none; max-width: 55%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); font-variant-numeric: tabular-nums; }
 .argus-chat-tool-mark.is-done { color: var(--ok); }
@@ -2877,7 +3099,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   cursor: pointer;
 }
 .argus-chat-tool-open:hover { background: var(--bg-2); }
-.argus-chat-tool-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.argus-chat-tool-open:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 /* Agent sheet: one agent's transcript, read-only. */
 .argus-agent-sheet-body { display: flex; flex-direction: column; gap: var(--s-3); min-height: 0; }
 .argus-agent-sheet-messages { display: flex; flex-direction: column; }
@@ -3229,7 +3451,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   letter-spacing: var(--tracking-eye);
 }
 .argus-prdiff-mode > button[aria-pressed='true'] { background: var(--bg-3); color: var(--accent); }
-.argus-prdiff-mode > button:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: -1px; }
+.argus-prdiff-mode > button:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-prdiff-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .argus-prdiff-notice {
   margin: var(--s-2);
@@ -3267,7 +3489,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 }
 .argus-rodiff-file:hover { background: var(--bg-2); }
 .argus-rodiff-file[data-selected] { background: var(--bg-2); border-left-color: var(--accent); }
-.argus-rodiff-file:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: -1px; }
+.argus-rodiff-file:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-rodiff-file-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-1); }
 .argus-rodiff-file[data-selected] .argus-rodiff-file-path { color: var(--accent); }
 .argus-rodiff-new { color: var(--accent); }
@@ -3335,7 +3557,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
   font-size: inherit;
 }
 .argus-stale-notice-retry:hover { text-decoration: underline; }
-.argus-stale-notice-retry:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-stale-notice-retry:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 
 /* Error: cause sentence, action row, collapsed raw detail. */
 .argus-error-cause { max-width: 360px; color: var(--fg-1); font-size: var(--t-small); }
@@ -3361,7 +3583,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 .argus-tree-empty { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-1) var(--s-3); color: var(--fg-3); font-size: var(--t-sm); }
 .argus-tree-empty-action { all: unset; cursor: pointer; color: var(--accent); }
 .argus-tree-empty-action:hover { text-decoration: underline; }
-.argus-tree-empty-action:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-tree-empty-action:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 /* Error state inside a settings pane or inspector section: left-aligned, not centred in the pane. */
 .argus-inline-surface-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); padding: var(--s-2) 0; }
 .argus-inline-surface-error .argus-error-actions { justify-content: flex-start; }
@@ -3440,7 +3662,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 }
 .argus-tipcard-off:hover { color: var(--fg-1); text-decoration: underline; }
 .argus-tipcard-x:focus-visible,
-.argus-tipcard-off:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-tipcard-off:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 .argus-tipcard-foot { color: var(--fg-2); font-size: var(--t-caption); display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
   .argus-tipcard { transition: none; transform: none; }
@@ -3532,7 +3754,7 @@ button.argus-agents-chip:hover { background: var(--bg-3); }
 .argus-checklist-done-msg { margin: var(--s-1-5) 0 0; font-size: var(--t-caption); color: var(--ok); }
 .argus-checklist-toggle:focus-visible,
 .argus-checklist-x:focus-visible,
-.argus-checklist-act:focus-visible { outline: 1px solid var(--accent-edge); outline-offset: 2px; }
+.argus-checklist-act:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
 
 /* Settings → Color theme (ColorThemePicker). A card per theme; the half that
    matches the current appearance is full strength, the other recedes. Hover

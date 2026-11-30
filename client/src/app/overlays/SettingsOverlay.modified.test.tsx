@@ -81,7 +81,7 @@ describe('Modified view', () => {
     const entry = Array.from(container.querySelectorAll<HTMLButtonElement>('.settings-nav-item'))
       .find((b) => b.textContent?.startsWith('Modified'));
     expect(entry?.textContent).toBe('Modified2');
-    act(() => { button(container, '2 SETTINGS CHANGED FROM DEFAULTS').click(); });
+    act(() => { button(container, '2 settings changed from defaults').click(); });
     expect(container.querySelector('main h2')?.textContent).toBe('Modified');
   });
 

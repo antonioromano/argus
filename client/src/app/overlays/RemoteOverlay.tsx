@@ -58,7 +58,7 @@ export function RemoteOverlay({ status, loading, error, onStart, onStop, onClose
 
   return (
     <Sheet
-      eyebrow="ARGUS · REMOTE"
+      eyebrow="Argus · Remote"
       title={connected ? 'Tunnel active' : 'Start tunnel'}
       subtitle="Expose Argus over ngrok. Password protected."
       width={520}
@@ -98,16 +98,16 @@ export function RemoteOverlay({ status, loading, error, onStart, onStop, onClose
             <>
               <StatusDot status="running" size={8} />
               <Icon icon={Wifi} size="md" color="var(--accent)" />
-              <span className="eyebrow" style={{ color: 'var(--accent)' }}>ACTIVE</span>
+              <span className="eyebrow" style={{ color: 'var(--accent)' }}>Active</span>
             </>
           ) : (
             <>
               <Icon icon={WifiOff} size="md" color="var(--fg-3)" />
-              <span className="eyebrow">OFFLINE</span>
+              <span className="eyebrow">Offline</span>
             </>
           )}
           {status && !status.installed && (
-            <span className="eyebrow" style={{ color: 'var(--warn)' }}>NGROK NOT INSTALLED</span>
+            <span className="eyebrow" style={{ color: 'var(--warn)' }}>ngrok not installed</span>
           )}
         </Row>
 
@@ -154,7 +154,7 @@ export function RemoteOverlay({ status, loading, error, onStart, onStop, onClose
                   className="eyebrow"
                   style={{ color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 'var(--s-1)' }}
                 >
-                  <Icon icon={ExternalLink} size="sm" /> OPEN
+                  <Icon icon={ExternalLink} size="sm" /> Open
                 </a>
               </Row>
             </Field>
@@ -172,7 +172,7 @@ export function RemoteOverlay({ status, loading, error, onStart, onStop, onClose
               </div>
             </Row>
             <p className="eyebrow" style={{ textAlign: 'center', color: 'var(--fg-3)' }}>
-              SCAN TO OPEN MOBILE COMPANION
+              Scan to open mobile companion
             </p>
           </>
         )}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ClaudeConversation } from '@argus/shared';
 import { History, SquareTerminal, X } from 'lucide-react';
-import { Button, Icon, IconButton } from '../../../components/primitives/index.js';
+import { Button, Icon, IconButton, Tooltip } from '../../../components/primitives/index.js';
 import { relativeTime } from '../../panels/activityFormat.js';
 
 interface ChatResumePickerProps {
@@ -98,9 +98,11 @@ export function ChatResumePicker({ load, onPick, onUseTerminal, onClose }: ChatR
             >
               <span className="argus-chat-resume-title">{c.title}</span>
               {c.current && <span className="argus-chat-chip">current</span>}
-              <span className="argus-chat-resume-when" title={new Date(c.updatedAt).toLocaleString()}>
-                {relativeTime(c.updatedAt, now)}
-              </span>
+              <Tooltip content={new Date(c.updatedAt).toLocaleString()}>
+                <span className="argus-chat-resume-when">
+                  {relativeTime(c.updatedAt, now)}
+                </span>
+              </Tooltip>
             </div>
           ))
         )}

@@ -121,6 +121,7 @@ const DUPLICATED_CONSTS = [
   { name: 'CHAIN_PROMPT_MAX', shared: 'shared/src/types.ts', server: 'server/src/constants/chains.ts' },
   { name: 'PROFILE_NAME_MAX', shared: 'shared/src/types.ts', server: 'server/src/constants/profiles.ts' },
   { name: 'PROFILE_AVATAR_MAX', shared: 'shared/src/types.ts', server: 'server/src/constants/profiles.ts' },
+  { name: 'TILE_QUICK_ACTIONS_MAX', shared: 'shared/src/types.ts', server: 'server/src/constants/tileActions.ts' },
   { name: 'PROFILE_MAX', shared: 'shared/src/types.ts', server: 'server/src/constants/profiles.ts' },
   { name: 'CHAIN_MAX_FIRES_PER_HOUR', shared: 'shared/src/types.ts', server: 'server/src/constants/chains.ts' },
   { name: 'CHAIN_GLOBAL_MAX_FIRES_PER_HOUR', shared: 'shared/src/types.ts', server: 'server/src/constants/chains.ts' },

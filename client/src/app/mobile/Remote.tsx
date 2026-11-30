@@ -57,10 +57,10 @@ export function Remote({ onBack }: RemoteProps) {
             fontSize: 'var(--t-tiny)',
           }}
         >
-          <Icon icon={ChevronLeft} size="md" /> BACK
+          <Icon icon={ChevronLeft} size="md" /> Back
         </button>
         <div className="eyebrow" style={{ flex: 1, textAlign: 'center', fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>
-          REMOTE ACCESS
+          Remote access
         </div>
         <div style={{ width: 64 }} />
       </Row>
@@ -87,12 +87,12 @@ export function Remote({ onBack }: RemoteProps) {
               <>
                 <StatusDot status="running" size={8} />
                 <Icon icon={Wifi} size="md" color="var(--accent)" />
-                <span className="eyebrow" style={{ color: 'var(--accent)' }}>TUNNEL ACTIVE</span>
+                <span className="eyebrow" style={{ color: 'var(--accent)' }}>Tunnel active</span>
               </>
             ) : (
               <>
                 <Icon icon={WifiOff} size="md" color="var(--fg-3)" />
-                <span className="eyebrow">NO TUNNEL</span>
+                <span className="eyebrow">No tunnel</span>
               </>
             )}
           </Row>

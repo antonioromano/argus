@@ -230,7 +230,7 @@ export function FileSearchPanel({ folderPath, initialQuery, onSelectFile, onClos
                   letterSpacing: 'var(--tracking-eye)',
                 }}
               >
-                {r.matchType === 'filename' ? 'NAME' : 'CONTENT'}
+                {r.matchType === 'filename' ? 'Name' : 'Content'}
               </span>
             </Row>
           );

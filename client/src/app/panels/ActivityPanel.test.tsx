@@ -5,6 +5,7 @@ import type { ActivityEvent, SessionInfo } from '@argus/shared';
 import type { Socket } from 'socket.io-client';
 import { ActivityPanel } from './ActivityPanel.js';
 import { relativeTime } from './activityFormat.js';
+import { chooseOption } from '../../components/primitives/selectTestUtils.js';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -64,16 +65,10 @@ describe('ActivityPanel', () => {
 
   it('filters by type', async () => {
     await render();
-    const select = container.querySelector('select[aria-label="Filter activity by type"]') as HTMLSelectElement;
-    await act(async () => {
-      select.value = 'tool';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const select = container.querySelector('[role="combobox"][aria-label="Filter activity by type"]')!;
+    chooseOption(select, 'tool');
     expect(rows().map((r) => r.dataset.type)).toEqual(['tool', 'tool']);
-    await act(async () => {
-      select.value = 'compact';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    chooseOption(select, 'compact');
     expect(rows()).toHaveLength(0);
     expect(container.textContent).toContain('Nothing of this type yet');
   });

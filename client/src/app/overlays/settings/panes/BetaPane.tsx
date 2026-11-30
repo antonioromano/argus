@@ -47,7 +47,7 @@ export function BetaPane({ config, onSave }: PaneProps) {
                   color: 'var(--fg-1)',
                 }}
               >
-                <Text mono size="eyebrow" weight={600} tone="faint" style={{ flexShrink: 0, letterSpacing: '.06em' }}>HOW</Text>
+                <Text mono size="eyebrow" weight={600} tone="faint" style={{ flexShrink: 0, letterSpacing: '.06em' }}>How</Text>
                 <span>{f.how}</span>
               </Row>
               {f.caveats.length > 0 && (

@@ -13,6 +13,7 @@ import {
   type AppConfig,
   type LaunchRequest,
   type TemplateSpec,
+  type TileQuickAction,
 } from '@argus/shared';
 import {
   BUILTIN_AGENT_IDS,
@@ -26,6 +27,7 @@ import {
   type ExportedLauncher,
   type ExportedTemplate,
 } from './schema.js';
+import { ALL_QUICK_ACTIONS } from '../constants/tileActions.js';
 
 // Copies of the server's patterns (server/src/routes/config.ts, FLAG_PATTERN and
 // COMMAND_PATTERN), used only to flag problems in the preview. The server
@@ -63,6 +65,15 @@ function parsePreferences(raw: unknown, out: ParsedSettings) {
   if (raw === undefined) return;
   if (!isObj(raw)) { out.problems.push('Preferences are not an object, so none were read.'); return; }
   for (const [key, value] of Object.entries(raw)) {
+    // Backups from before multiple quick actions carry one `tileQuickAction`.
+    if (key === 'tileQuickAction') {
+      if (!('tileQuickActions' in raw)) {
+        if (value === 'none') out.preferences.tileQuickActions = [];
+        else if (typeof value === 'string' && (ALL_QUICK_ACTIONS as readonly string[]).includes(value)) out.preferences.tileQuickActions = [value as TileQuickAction];
+        else out.problems.push(`Preference “${key}” has the wrong type and was left out.`);
+      }
+      continue;
+    }
     if (!EXPORTABLE.has(key)) { out.unrecognized.push(key); continue; }
     const shape = preferenceShape(key as keyof AppConfig);
     const ok = shape === 'array' ? Array.isArray(value)

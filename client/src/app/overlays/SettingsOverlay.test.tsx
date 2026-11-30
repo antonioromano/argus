@@ -209,14 +209,14 @@ describe('sidebar filter', () => {
 describe('modified accounting', () => {
   it('reports all-defaults and disables Reset all', () => {
     render({ ...DEFAULT_CONFIG });
-    expect(footerText()).toBe('ALL SETTINGS AT DEFAULTS');
+    expect(footerText()).toBe('All settings at defaults');
     expect(resetButton().disabled).toBe(true);
     expect(container.querySelectorAll('.settings-nav-dot').length).toBe(0);
   });
 
   it('counts changed keys and marks only the owning pane', () => {
     render({ ...DEFAULT_CONFIG, uiFontSize: 18, showClock: true });
-    expect(footerText()).toBe('2 SETTINGS CHANGED FROM DEFAULTS');
+    expect(footerText()).toBe('2 settings changed from defaults');
     expect(resetButton().disabled).toBe(false);
 
     const dotted = navItems()
@@ -227,7 +227,7 @@ describe('modified accounting', () => {
 
   it('uses the singular for exactly one change', () => {
     render({ ...DEFAULT_CONFIG, codeFontSize: 17 });
-    expect(footerText()).toBe('1 SETTING CHANGED FROM DEFAULTS');
+    expect(footerText()).toBe('1 setting changed from defaults');
   });
 });
 

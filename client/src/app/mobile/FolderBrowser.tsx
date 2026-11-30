@@ -74,7 +74,7 @@ export function FolderBrowser({ initialPath, onSelect, onClose }: FolderBrowserP
         >
           <Icon icon={X} size="lg" />
         </button>
-        <span className="eyebrow" style={{ flex: 1, fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>CHOOSE FOLDER</span>
+        <span className="eyebrow" style={{ flex: 1, fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>Choose folder</span>
         <button
           onClick={goUp}
           disabled={atRoot}

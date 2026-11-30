@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, AgentFlag, NgrokStatus, SessionInfo } from '@argus/shared';
-import { Sheet, Button, Row } from '../../components/primitives/index.js';
+import { Sheet, Button, Row, Tooltip } from '../../components/primitives/index.js';
 import { SettingsNav } from './settings/SettingsNav.js';
 import {
   PANES_BY_ID,
@@ -223,25 +223,26 @@ export function SettingsOverlay({
   return (
     <>
       <Sheet
-        eyebrow="ARGUS"
+        eyebrow="Argus"
         title="Settings"
         width={920}
         onClose={onClose}
         footer={
           <Row gap={3} style={{ width: '100%' }}>
             <span className="eyebrow" style={{ flex: 1 }}>
-              {changedCount === 0 ? 'ALL SETTINGS AT DEFAULTS' : (
-                <button
-                  type="button"
-                  onClick={() => setPane('modified')}
-                  title="Show every modified setting"
-                  style={{
-                    background: 'none', border: 0, padding: 0, font: 'inherit', letterSpacing: 'inherit',
-                    color: 'var(--accent)', cursor: 'pointer',
-                  }}
-                >
-                  {`${changedCount} SETTING${changedCount === 1 ? '' : 'S'} CHANGED FROM DEFAULTS`}
-                </button>
+              {changedCount === 0 ? 'All settings at defaults' : (
+                <Tooltip content="Show every modified setting">
+                  <button
+                    type="button"
+                    onClick={() => setPane('modified')}
+                    style={{
+                      background: 'none', border: 0, padding: 0, font: 'inherit', letterSpacing: 'inherit',
+                      color: 'var(--accent)', cursor: 'pointer',
+                    }}
+                  >
+                    {`${changedCount} setting${changedCount === 1 ? '' : 's'} changed from defaults`}
+                  </button>
+                </Tooltip>
               )}
             </span>
             {transfer.available && (

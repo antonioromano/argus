@@ -105,9 +105,11 @@ export function PrRow({ entry, sessionId, ctx, onChanged }: {
 
   return (
     <li className="argus-inspector-prrow" data-state={pr?.state ?? 'unknown'} data-tone={pr ? prTone(pr) : undefined} onContextMenu={openMenuAt}>
-      <span className="argus-inspector-pr-glyph" role="img" aria-label={pr ? `${PR_STATE_LABEL[pr.state]} pull request` : 'Pull request'} title={pr ? PR_STATE_LABEL[pr.state] : undefined}>
-        <Icon icon={pr ? PR_STATE_ICON[pr.state] : GitPullRequest} size="md" strokeWidth={2} />
-      </span>
+      <Tooltip content={pr ? PR_STATE_LABEL[pr.state] : undefined}>
+        <span className="argus-inspector-pr-glyph" role="img" aria-label={pr ? `${PR_STATE_LABEL[pr.state]} pull request` : 'Pull request'}>
+          <Icon icon={pr ? PR_STATE_ICON[pr.state] : GitPullRequest} size="md" strokeWidth={2} />
+        </span>
+      </Tooltip>
       {/* Under the state glyph, one per line: the review icon (in line with
           the second line), then the conflict icon. */}
       {review && (
@@ -124,27 +126,31 @@ export function PrRow({ entry, sessionId, ctx, onChanged }: {
           </span>
         </Tooltip>
       )}
-      <button type="button" className="argus-inspector-pr" onClick={() => openExternal(url)} title={`${pr?.title ? `${pr.title}\n` : ''}Open ${ref} on GitHub`}>
-        <span className="argus-inspector-pr-title">{pr?.title || shortRef}</span>
-        <Icon icon={ExternalLink} size="sm" className="argus-inspector-pr-ext" />
-      </button>
+      <Tooltip content={`Open ${ref} on GitHub`} detail={pr?.title || undefined}>
+        <button type="button" className="argus-inspector-pr" onClick={() => openExternal(url)}>
+          <span className="argus-inspector-pr-title">{pr?.title || shortRef}</span>
+          <Icon icon={ExternalLink} size="sm" className="argus-inspector-pr-ext" />
+        </button>
+      </Tooltip>
       {(pr?.title || ctx.onOpenPrDiff) && (
         <div className="argus-inspector-pr-line">
-          {pr?.title && <span className="argus-inspector-pr-ref" title={ref}>{shortRef}</span>}
+          {pr?.title && <Tooltip content={ref}><span className="argus-inspector-pr-ref">{shortRef}</span></Tooltip>}
           {ctx.onOpenPrDiff && (
-            <button type="button" className="argus-inspector-pr-files" title="Open changes" onClick={() => ctx.onOpenPrDiff!(sessionId, entry)}>
-              {pr?.additions !== undefined && pr.deletions !== undefined ? (
-                <span className="argus-inspector-pr-lines" aria-label={`${formatLines(pr.additions)} lines added, ${formatLines(pr.deletions)} lines deleted`}>
-                  <span className="argus-inspector-pr-add">+{formatLines(pr.additions)}</span>
-                  <span className="argus-inspector-pr-del">−{formatLines(pr.deletions)}</span>
-                </span>
-              ) : (
-                <>
-                  <Icon icon={FileDiff} size="sm" />
-                  Changed files
-                </>
-              )}
-            </button>
+            <Tooltip content="Open changes">
+              <button type="button" className="argus-inspector-pr-files" onClick={() => ctx.onOpenPrDiff!(sessionId, entry)}>
+                {pr?.additions !== undefined && pr.deletions !== undefined ? (
+                  <span className="argus-inspector-pr-lines" aria-label={`${formatLines(pr.additions)} lines added, ${formatLines(pr.deletions)} lines deleted`}>
+                    <span className="argus-inspector-pr-add">+{formatLines(pr.additions)}</span>
+                    <span className="argus-inspector-pr-del">−{formatLines(pr.deletions)}</span>
+                  </span>
+                ) : (
+                  <>
+                    <Icon icon={FileDiff} size="sm" />
+                    Changed files
+                  </>
+                )}
+              </button>
+            </Tooltip>
           )}
         </div>
       )}
@@ -152,20 +158,21 @@ export function PrRow({ entry, sessionId, ctx, onChanged }: {
         <div className="argus-inspector-pr-meta">
           {!pr && <span>status unavailable</span>}
           {entry.folderBranch && (
-            <span title={pr?.branch ? `PR of ${pr.branch}, the branch checked out in the session folder` : undefined}>this branch</span>
+            <Tooltip content={pr?.branch ? `PR of ${pr.branch}, the branch checked out in the session folder` : undefined}><span>this branch</span></Tooltip>
           )}
           {pr?.state === 'draft' && (
-            <button
-              type="button"
-              className="argus-inspector-pr-ready"
-              disabled={busy}
-              aria-busy={busy || undefined}
-              title={`Mark ${ref} ready for review`}
-              onClick={() => { void setReady(true); }}
-            >
-              <Icon icon={GitPullRequestArrow} size="sm" />
-              {busy ? 'Marking ready…' : 'Mark ready'}
-            </button>
+            <Tooltip content={`Mark ${ref} ready for review`}>
+              <button
+                type="button"
+                className="argus-inspector-pr-ready"
+                disabled={busy}
+                aria-busy={busy || undefined}
+                onClick={() => { void setReady(true); }}
+              >
+                <Icon icon={GitPullRequestArrow} size="sm" />
+                {busy ? 'Marking ready…' : 'Mark ready'}
+              </button>
+            </Tooltip>
           )}
         </div>
       )}
@@ -256,13 +263,14 @@ export function GitHubGlance({ session, ctx }: InspectorSectionProps) {
   const ci = worstCi(prs);
   const only = list.length === 1 ? list[0] : null;
   return (
-    <span
-      className="argus-inspector-ci"
-      data-state={only?.pr?.state}
-      title={`${summarizePrStates(prs)}${ci !== 'none' ? ` · ${PR_CI_LABEL[ci]}` : ''}`}
-    >
-      {only ? `#${only.pr?.number ?? prNumberOf(only.url)}` : `${list.length} PRs`}
-      {ci !== 'none' && <span className="argus-pr-ci" data-ci={ci} aria-hidden />}
-    </span>
+    <Tooltip content={`${summarizePrStates(prs)}${ci !== 'none' ? ` · ${PR_CI_LABEL[ci]}` : ''}`}>
+      <span
+        className="argus-inspector-ci"
+        data-state={only?.pr?.state}
+      >
+        {only ? `#${only.pr?.number ?? prNumberOf(only.url)}` : `${list.length} PRs`}
+        {ci !== 'none' && <span className="argus-pr-ci" data-ci={ci} aria-hidden />}
+      </span>
+    </Tooltip>
   );
 }

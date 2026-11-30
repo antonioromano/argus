@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { ChainFire, SessionChain, SessionInfo } from '@argus/shared';
-import { IconButton, Section, Toggle, Stack, Row } from '../../../../components/primitives/index.js';
+import { IconButton, Section, Toggle, Stack, Row, Tooltip } from '../../../../components/primitives/index.js';
 import { toastError } from '../../../../errors/toastError.js';
 import { PaneLoadState } from '../PaneLoadState.js';
 import { useSocket } from '../../../../hooks/useSocket.js';
@@ -73,9 +73,11 @@ export function ChainsSection() {
                 {name(c.sourceId)} → {name(c.targetId)}
                 <span style={{ color: 'var(--fg-3)', fontWeight: 400 }}> · on {c.trigger} · {c.mode}{c.fireCount > 0 ? ` · fired ${c.fireCount}×` : ''}</span>
               </div>
-              <div className="setting-row-hint" style={{ fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={c.prompt}>
-                {c.prompt}
-              </div>
+              <Tooltip content={c.prompt}>
+                <div className="setting-row-hint" style={{ fontFamily: 'var(--font-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {c.prompt}
+                </div>
+              </Tooltip>
               {!c.armed && c.disarmedReason && (
                 <div className="setting-row-hint" data-testid="chain-reason" style={{ color: 'var(--warn, var(--fg-2))' }}>
                   Turned off: {c.disarmedReason}

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { ReactNode, CSSProperties } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { Icon } from './Icon.js';
@@ -228,15 +229,20 @@ interface CheckboxProps {
   size?: number;
   indeterminate?: boolean;
   disabled?: boolean;
+  /** Text beside the box; clicking it toggles too, and it names the box. */
+  label?: ReactNode;
 }
 
-export function Checkbox({ checked, onChange, size = 16, indeterminate, disabled }: CheckboxProps) {
+export function Checkbox({ checked, onChange, size = 16, indeterminate, disabled, label }: CheckboxProps) {
+  const labelId = useId();
   const filled = checked || indeterminate;
-  return (
+  const box = (
     <span
       role="checkbox"
       tabIndex={disabled ? -1 : 0}
       aria-checked={indeterminate ? 'mixed' : checked}
+      aria-disabled={disabled || undefined}
+      aria-labelledby={label ? labelId : undefined}
       onClick={(e) => { e.stopPropagation(); if (!disabled) onChange(!checked); }}
       onKeyDown={(e) => { if (!disabled && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); onChange(!checked); } }}
       style={{
@@ -261,6 +267,17 @@ export function Checkbox({ checked, onChange, size = 16, indeterminate, disabled
           <polyline points="4 12 10 18 20 6" />
         </svg>
       ) : null}
+    </span>
+  );
+  if (!label) return box;
+  return (
+    <span
+      className="ds-checkbox-row"
+      data-disabled={disabled || undefined}
+      onClick={() => { if (!disabled) onChange(!checked); }}
+    >
+      {box}
+      <span id={labelId}>{label}</span>
     </span>
   );
 }

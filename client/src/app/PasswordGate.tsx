@@ -84,7 +84,7 @@ export function PasswordGate({ onAuthenticated }: PasswordGateProps) {
             marginBottom: 'var(--s-4)',
           }}
         >
-          <Icon icon={Lock} size="sm" /> REMOTE ACCESS
+          <Icon icon={Lock} size="sm" /> Remote access
         </div>
         <h1
           style={{

@@ -100,7 +100,7 @@ export function HandoffSheet({ session, config, onClose, onCreated }: HandoffShe
   );
 
   return (
-    <Sheet eyebrow="HAND OFF" title={session.name} width={560} onClose={submitting ? undefined : onClose} footer={footer}>
+    <Sheet eyebrow="Hand off" title={session.name} width={560} onClose={submitting ? undefined : onClose} footer={footer}>
       <Stack gap={4} data-testid="handoff-sheet">
         <Text as="div" size="small" tone="muted">
           Starts a new session that reads a brief of this one: git status, diff stat

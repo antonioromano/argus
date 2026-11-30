@@ -44,7 +44,7 @@ export function ChipStrip({ sessions, activeId, filter, onSelect, onReorder, isF
   return (
     <div className="argus-scroll argus-chip-strip">
       <span className="eyebrow" style={{ marginRight: 'var(--s-2)', flexShrink: 0 }}>
-        OTHERS · {others.length}
+        Others · {others.length}
       </span>
       {others.map((s) => (
         <MinimizedChip

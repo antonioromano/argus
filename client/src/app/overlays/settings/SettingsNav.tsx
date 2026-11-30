@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ListChecks, Search } from 'lucide-react';
 import { GROUP_ORDER, type PaneDef, type PaneId } from './registry.js';
 import { visiblePanes, type SettingHit } from './search.js';
-import { Icon, Text } from '../../../components/primitives/index.js';
+import { Icon, Text, Tooltip } from '../../../components/primitives/index.js';
 
 /** Hits listed under one pane; the rest are a refinement of the query away. */
 const MAX_HITS_PER_PANE = 4;
@@ -143,27 +143,29 @@ export function SettingsNav({ active, onSelect, modified, query, onQuery, hits, 
                       <Icon icon={Glyph} size="md" style={{ flexShrink: 0 }} />
                       <span style={{ flex: 1, textAlign: 'left', minWidth: 0 }}>{p.label}</span>
                       {modified.has(p.id) && (
-                        <span
-                          className="settings-nav-dot"
-                          title="Holds a value that differs from the default"
-                          aria-label="modified"
-                        />
+                        <Tooltip content="Holds a value that differs from the default">
+                          <span
+                            className="settings-nav-dot"
+                            aria-label="modified"
+                          />
+                        </Tooltip>
                       )}
                     </button>
                     {hitsFor(p.id).map((h) => (
-                      <button
-                        key={h.setting.id}
-                        type="button"
-                        tabIndex={-1}
-                        className={`settings-nav-hit${cursor === h.setting.id ? ' is-active' : ''}`}
-                        onClick={() => { setCursorHit(h.setting.id); onGoTo(h.setting.id); }}
-                        title={h.hidden && h.revealVia ? `Turn on ${h.revealVia.label} first` : `${h.setting.section} › ${h.setting.label}`}
-                      >
-                        <span className="settings-nav-hit-label">{h.setting.label}</span>
-                        {h.hidden && h.revealVia && (
-                          <span className="settings-nav-hit-note">Turn on {h.revealVia.label} first</span>
-                        )}
-                      </button>
+                      <Tooltip key={h.setting.id} content={h.hidden && h.revealVia ? `Turn on ${h.revealVia.label} first` : `${h.setting.section} › ${h.setting.label}`}>
+                        <button
+                          key={h.setting.id}
+                          type="button"
+                          tabIndex={-1}
+                          className={`settings-nav-hit${cursor === h.setting.id ? ' is-active' : ''}`}
+                          onClick={() => { setCursorHit(h.setting.id); onGoTo(h.setting.id); }}
+                        >
+                          <span className="settings-nav-hit-label">{h.setting.label}</span>
+                          {h.hidden && h.revealVia && (
+                            <span className="settings-nav-hit-note">Turn on {h.revealVia.label} first</span>
+                          )}
+                        </button>
+                      </Tooltip>
                     ))}
                   </div>
                 );

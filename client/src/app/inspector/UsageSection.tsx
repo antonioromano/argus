@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { PlanUsage, PlanWindow, SessionUsage } from '@argus/shared';
-import { Icon } from '../../components/primitives/index.js';
+import { Icon, Tooltip } from '../../components/primitives/index.js';
 import {
   effectiveWindow,
   formatResetPhrase,
@@ -40,11 +40,11 @@ function Meter({ label, labelTitle, pct, level, aside, asideTitle }: {
     <div className="argus-inspector-meter" data-level={level}>
       <div className="argus-inspector-meter-head">
         <span className="argus-inspector-meter-title">
-          <span className="argus-inspector-meter-label" title={labelTitle}>{label}</span>
+          <Tooltip content={labelTitle}><span className="argus-inspector-meter-label">{label}</span></Tooltip>
           <span className="argus-inspector-meter-sep" aria-hidden> · </span>
           <span className="argus-inspector-meter-pct">{Math.round(pct)}%</span>
         </span>
-        {aside && <span className="argus-inspector-meter-aside" title={asideTitle}>{aside}</span>}
+        {aside && <Tooltip content={asideTitle}><span className="argus-inspector-meter-aside">{aside}</span></Tooltip>}
       </div>
       <div
         className="argus-inspector-meter-bar"
@@ -228,17 +228,21 @@ export function UsageGlance({ session, ctx }: InspectorSectionProps) {
   return (
     <>
       {pct !== undefined && (
-        <span title="Context window">
-          <span className="argus-inspector-glance-key" data-key="ctx">ctx </span>
-          <span data-level={usageLevel(pct, meter.warnContext)}>{Math.round(pct)}%</span>
-        </span>
+        <Tooltip content="Context window">
+          <span>
+            <span className="argus-inspector-glance-key" data-key="ctx">ctx </span>
+            <span data-level={usageLevel(pct, meter.warnContext)}>{Math.round(pct)}%</span>
+          </span>
+        </Tooltip>
       )}
       {pct !== undefined && fullest && <span aria-hidden>·</span>}
       {fullest && (
-        <span title={planWindowLabel(fullest.windowMinutes)}>
-          <span className="argus-inspector-glance-key">{planWindowKey(fullest.windowMinutes)} </span>
-          <span data-level={usageLevel(fullest.usedPct, meter.warnPlan)}>{Math.round(fullest.usedPct)}%</span>
-        </span>
+        <Tooltip content={planWindowLabel(fullest.windowMinutes)}>
+          <span>
+            <span className="argus-inspector-glance-key">{planWindowKey(fullest.windowMinutes)} </span>
+            <span data-level={usageLevel(fullest.usedPct, meter.warnPlan)}>{Math.round(fullest.usedPct)}%</span>
+          </span>
+        </Tooltip>
       )}
     </>
   );

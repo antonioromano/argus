@@ -108,7 +108,7 @@ export function BroadcastSheet({ sessions, initialSelected, onSend, onSent, onCl
 
           <div>
             <Row style={{ marginBottom: 'var(--s-2)' }}>
-              <span className="eyebrow" style={{ color: 'var(--fg-3)' }}>SHELLS · {chosen.length} OF {targets.length}</span>
+              <span className="eyebrow" style={{ color: 'var(--fg-3)' }}>Sessions · {chosen.length} of {targets.length}</span>
               <Spacer />
               {targets.length > 0 && (
                 <button
@@ -168,7 +168,7 @@ export function BroadcastSheet({ sessions, initialSelected, onSend, onSent, onCl
           </div>
           <div>
             <div className="eyebrow" style={{ color: 'var(--fg-3)', marginBottom: 'var(--s-2)' }}>
-              TO {chosen.length} SHELL{chosen.length === 1 ? '' : 'S'}
+              To {chosen.length} session{chosen.length === 1 ? '' : 's'}
             </div>
             <ul data-testid="broadcast-targets" style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 'var(--s-1)' }}>
               {chosen.map((s) => (

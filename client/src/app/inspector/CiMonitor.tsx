@@ -3,7 +3,7 @@ import type { RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink } from 'lucide-react';
 import type { PrCheckCounts, SessionPr } from '@argus/shared';
-import { Icon, scaledPx } from '../../components/primitives/index.js';
+import { Icon, scaledPx, Tooltip } from '../../components/primitives/index.js';
 import { SuppressWhileMounted } from '../../hooks/useOverlaySuppression.js';
 import { usePopoverDismiss } from '../../hooks/usePopoverDismiss.js';
 import { openExternal } from '../../utils/openExternal.js';
@@ -32,20 +32,21 @@ export function CiStatus({ pr }: { pr: SessionPr }) {
   if (pr.ci === 'none') return null;
   return (
     <>
-      <button
-        ref={anchor}
-        type="button"
-        className="argus-inspector-ci-btn"
-        data-ci={pr.ci}
-        title={ciSummary(pr)}
-        aria-label={ciSummary(pr)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        style={{ width: scaledPx(16), height: scaledPx(16) }}
-      >
-        <span className="argus-pr-ci" data-ci={pr.ci} aria-hidden />
-      </button>
+      <Tooltip content={ciSummary(pr)}>
+        <button
+          ref={anchor}
+          type="button"
+          className="argus-inspector-ci-btn"
+          data-ci={pr.ci}
+          aria-label={ciSummary(pr)}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+          style={{ width: scaledPx(16), height: scaledPx(16) }}
+        >
+          <span className="argus-pr-ci" data-ci={pr.ci} aria-hidden />
+        </button>
+      </Tooltip>
       {open && <CiPopover pr={pr} anchor={anchor} onClose={() => setOpen(false)} />}
     </>
   );
@@ -94,7 +95,7 @@ export function CiPopover({ pr, anchor, onClose }: { pr: SessionPr; anchor: RefO
     >
       <SuppressWhileMounted target={() => ref.current?.getBoundingClientRect() ?? null} />
       <div className="argus-ci-popover-head">
-        <span className="eyebrow">CI monitoring</span>
+        <span className="ds-float-heading">CI monitoring</span>
         <span className="argus-ci-popover-summary">{ciSummary(pr).replace(/^CI: /, '')}</span>
       </div>
       {counts ? (
@@ -112,15 +113,17 @@ export function CiPopover({ pr, anchor, onClose }: { pr: SessionPr; anchor: RefO
       )}
       {failed.length > 0 && (
         <>
-          <div className="eyebrow argus-ci-popover-sub">Failed checks</div>
+          <div className="ds-float-heading argus-ci-popover-sub" data-tone="muted">Failed checks</div>
           <ul className="argus-ci-popover-failed" aria-label="Failed checks">
             {failed.map((check, i) => (
               <li key={`${i}:${check.name}`}>
                 {check.url ? (
-                  <button type="button" className="argus-ci-popover-link" title={`Open ${check.name}`} onClick={() => openExternal(check.url!)}>
-                    <span className="argus-ci-popover-name">{check.name}</span>
-                    <Icon icon={ExternalLink} size="sm" />
-                  </button>
+                  <Tooltip content={`Open ${check.name}`}>
+                    <button type="button" className="argus-ci-popover-link" onClick={() => openExternal(check.url!)}>
+                      <span className="argus-ci-popover-name">{check.name}</span>
+                      <Icon icon={ExternalLink} size="sm" />
+                    </button>
+                  </Tooltip>
                 ) : (
                   <span className="argus-ci-popover-name">{check.name}</span>
                 )}

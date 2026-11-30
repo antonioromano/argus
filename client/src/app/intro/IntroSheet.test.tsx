@@ -27,9 +27,12 @@ const button = (label: string) => {
 const tab = (label: string) => [...document.querySelectorAll('[role="radio"]')].find((x) => x.textContent?.startsWith(label)) as HTMLButtonElement;
 
 const chatBox = () => {
-  const label = [...document.querySelectorAll('label')].find((l) => l.textContent?.includes('Open Claude sessions in Chat by default'));
-  if (!label) throw new Error('no Chat by default checkbox');
-  return label.querySelector('input[type="checkbox"]') as HTMLInputElement;
+  const box = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')].find((b) => {
+    const id = b.getAttribute('aria-labelledby');
+    return id && document.getElementById(id)?.textContent?.includes('Open Claude sessions in Chat by default');
+  });
+  if (!box) throw new Error('no Chat by default checkbox');
+  return box;
 };
 const title = () => document.body.textContent ?? '';
 const next = (n = 1) => { for (let i = 0; i < n; i++) act(() => button('Next').click()); };
@@ -40,7 +43,7 @@ describe('IntroSheet — What’s new', () => {
     expect(title()).toContain('Chat view for Claude sessions');
     expect(document.querySelector('img[alt^="A Claude session in Focus"]')).toBeTruthy();
     expect(document.querySelector('[aria-label="Step 1 of 5"]')).toBeTruthy();
-    expect(chatBox().checked).toBe(false);
+    expect(chatBox().getAttribute('aria-checked')).toBe('false');
     next();
     expect(title()).toContain('Session Inspector');
     expect(title()).toContain('⌘I');
@@ -53,7 +56,7 @@ describe('IntroSheet — What’s new', () => {
     expect(title()).toContain('An icon for every macOS style');
     for (const style of ['Default', 'Dark', 'Tinted', 'Clear']) expect(document.querySelector(`img[alt="Argus icon, ${style} style"]`)).toBeTruthy();
     expect(document.querySelector('[aria-label="Step 5 of 5"]')).toBeTruthy();
-    expect(document.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
     expect(title()).not.toContain('Pick your terminal');
     expect(() => button('Next')).toThrow();
   });
@@ -100,8 +103,8 @@ describe('IntroSheet — Chat by default', () => {
 
   it('starts unticked and saves nothing when left alone', () => {
     const onDone = render('whatsNew');
-    expect(chatBox().checked).toBe(false);
-    expect(chatBox().disabled).toBe(false);
+    expect(chatBox().getAttribute('aria-checked')).toBe('false');
+    expect(chatBox().getAttribute('aria-disabled')).toBeNull();
     act(() => button('Skip').click());
     expect(onDone).toHaveBeenCalledWith({});
   });
@@ -122,7 +125,7 @@ describe('IntroSheet — Welcome', () => {
   it('does not change the default when the checkbox is cleared', () => {
     const onDone = render('welcome');
     next();
-    act(() => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+    act(() => (document.querySelector('[role="checkbox"]') as HTMLElement).click());
     next();
     act(() => button('New session').click());
     expect(onDone).toHaveBeenCalledWith({ defaults: undefined, openCreate: true });

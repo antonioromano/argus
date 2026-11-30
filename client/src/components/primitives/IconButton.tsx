@@ -1,6 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import { Tooltip } from './Tooltip.js';
 import { Icon } from './Icon.js';
+import { ariaShortcut } from '../../keyboard/combo.js';
 
 interface IconButtonProps {
   icon: LucideIcon;
@@ -16,6 +17,10 @@ interface IconButtonProps {
   style?: React.CSSProperties;
   /** false: no hover tooltip, for a self-explanatory glyph (a `…` menu). `label` stays the accessible name. */
   tooltip?: boolean;
+  /** Shortcut shown as key chips in the tooltip (formatCombo output). Not part of the accessible name. */
+  shortcut?: string;
+  /** Muted second tooltip line (e.g. state); also exposed as aria-description. */
+  detail?: string;
 }
 
 export function IconButton({
@@ -30,6 +35,8 @@ export function IconButton({
   className,
   style,
   tooltip = true,
+  shortcut,
+  detail,
 }: IconButtonProps) {
   const dim = size === 'sm' ? 'var(--ctl-h-sm)' : 'var(--ctl-h-md)';
   const iconSize = size === 'sm' ? 12 : 14;
@@ -54,6 +61,8 @@ export function IconButton({
   const button = (
     <button
       aria-label={label}
+      aria-description={detail}
+      aria-keyshortcuts={shortcut ? ariaShortcut(shortcut) : undefined}
       aria-pressed={pressed}
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
@@ -63,5 +72,5 @@ export function IconButton({
       <Icon icon={Glyph} size={iconSize} />
     </button>
   );
-  return tooltip ? <Tooltip content={label} position="top">{button}</Tooltip> : button;
+  return tooltip ? <Tooltip content={label} detail={detail} shortcut={shortcut} position="top">{button}</Tooltip> : button;
 }

@@ -325,23 +325,24 @@ export function ChatComposer({ sessionId, status, onSubmit, onStop, stopping, pe
         {attachments.length > 0 && (
           <div className="argus-chat-attachments" aria-label="Attached files">
             {attachments.map((a) => (
-              <div
-                key={a.key}
-                className={`argus-chat-attachment${a.path ? '' : a.failed ? ' is-failed' : ' is-uploading'}`}
-                title={a.failed ? 'Upload failed — remove it and try again' : (a.path ?? 'Uploading…')}
-              >
-                {a.preview ? (
-                  <img src={a.preview} alt={a.name} />
-                ) : (
-                  <div className="argus-chat-attachment-file">
-                    <Icon icon={FileText} size="xl" aria-hidden />
-                    <span>{a.name}</span>
-                  </div>
-                )}
-                <button type="button" className="argus-chat-attachment-remove" aria-label={`Remove ${a.name}`} onClick={() => remove(a.key)}>
-                  <Icon icon={X} size="xs" aria-hidden />
-                </button>
-              </div>
+              <Tooltip key={a.key} content={a.failed ? 'Upload failed — remove it and try again' : (a.path ?? 'Uploading…')}>
+                <div
+                  key={a.key}
+                  className={`argus-chat-attachment${a.path ? '' : a.failed ? ' is-failed' : ' is-uploading'}`}
+                >
+                  {a.preview ? (
+                    <img src={a.preview} alt={a.name} />
+                  ) : (
+                    <div className="argus-chat-attachment-file">
+                      <Icon icon={FileText} size="xl" aria-hidden />
+                      <span>{a.name}</span>
+                    </div>
+                  )}
+                  <button type="button" className="argus-chat-attachment-remove" aria-label={`Remove ${a.name}`} onClick={() => remove(a.key)}>
+                    <Icon icon={X} size="xs" aria-hidden />
+                  </button>
+                </div>
+              </Tooltip>
             ))}
           </div>
         )}
@@ -480,28 +481,30 @@ export function ChatComposer({ sessionId, status, onSubmit, onStop, stopping, pe
       </div>
       <div className="argus-chat-composer-meta">
         {permissionMode && (
+          <Tooltip content="Permission mode">
+            <button
+              type="button"
+              className="argus-chat-meta-btn"
+              disabled={!atPrompt || !onSetMode || switchingMode}
+              onClick={(e) => openMenu('mode', e)}
+            >
+              {switchingMode ? 'Switching…' : permissionModeLabel(permissionMode)}
+              <Icon icon={ChevronDown} size="xs" aria-hidden />
+            </button>
+          </Tooltip>
+        )}
+        <div style={{ flex: 1 }} />
+        <Tooltip content="Model">
           <button
             type="button"
             className="argus-chat-meta-btn"
-            disabled={!atPrompt || !onSetMode || switchingMode}
-            title="Permission mode"
-            onClick={(e) => openMenu('mode', e)}
+            disabled={!atPrompt}
+            onClick={(e) => openMenu('model', e)}
           >
-            {switchingMode ? 'Switching…' : permissionModeLabel(permissionMode)}
+            {currentLabel ?? 'Model'}
             <Icon icon={ChevronDown} size="xs" aria-hidden />
           </button>
-        )}
-        <div style={{ flex: 1 }} />
-        <button
-          type="button"
-          className="argus-chat-meta-btn"
-          disabled={!atPrompt}
-          title="Model"
-          onClick={(e) => openMenu('model', e)}
-        >
-          {currentLabel ?? 'Model'}
-          <Icon icon={ChevronDown} size="xs" aria-hidden />
-        </button>
+        </Tooltip>
       </div>
       {menu && (
         <ContextMenu

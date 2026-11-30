@@ -3,10 +3,19 @@ import type { ReactElement, ReactNode, CSSProperties, MouseEvent as RMouseEvent,
 import { createPortal } from 'react-dom';
 import { SuppressWhileMounted } from '../../hooks/useOverlaySuppression.js';
 import { coversNativeOverlay } from '../../hooks/nativeOverlayRegistry.js';
+import { shortcutKeys } from '../../keyboard/combo.js';
 
 interface TooltipProps {
   /** Usually a string; a node for a structured breakdown (e.g. the usage chip). */
   content: ReactNode;
+  /** A muted second line under a plain-text label (state, or what a thing is). */
+  detail?: string;
+  /**
+   * Keyboard shortcut(s) shown as key chips on the right, already formatted
+   * (formatCombo: '⌘⇧D', 'Ctrl+Shift+D'). Pass the shortcut here rather than
+   * gluing it onto the label, so it never reads as part of the text.
+   */
+  shortcut?: string | readonly string[];
   children: ReactElement<{
     onMouseEnter?: (e: RMouseEvent) => void;
     onMouseLeave?: (e: RMouseEvent) => void;
@@ -28,6 +37,7 @@ interface Coords {
 }
 
 const VIEWPORT_PAD = 8;
+
 
 // Module-level singleton: only one tooltip is ever visible app-wide. A second
 // tooltip showing dismisses the first (covers nested triggers + focus/hover at
@@ -128,7 +138,9 @@ function clampToViewport(
   };
 }
 
-export function Tooltip({ content, children, position = 'top', delay = 400 }: TooltipProps) {
+export function Tooltip({ content, detail, shortcut, children, position = 'top', delay = 400 }: TooltipProps) {
+  const combos = shortcut === undefined ? [] : (typeof shortcut === 'string' ? [shortcut] : [...shortcut]).filter(Boolean);
+  const text = typeof content === 'string';
   const [visible, setVisible] = useState(false);
   const [coords, setCoords] = useState<Coords | null>(null);
   // Placement is settled before the bubble paints or suppresses anything.
@@ -161,6 +173,8 @@ export function Tooltip({ content, children, position = 'top', delay = 400 }: To
   const show = useCallback((el: Element) => {
     bindGlobalListeners();
     triggerRef.current = el;
+    // Hover and focus can both arrive (a click focuses the button): one timer only.
+    if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       const rect = el.getBoundingClientRect();
       setCoords(getCoords(rect, position));
@@ -194,20 +208,42 @@ export function Tooltip({ content, children, position = 'top', delay = 400 }: To
     const tt = tooltipRef.current.getBoundingClientRect();
     const size = { width: tt.width, height: tt.height };
     const anchor = triggerRef.current.getBoundingClientRect();
-    const candidates = placementOrder(position).map((p) => clampToViewport(getCoords(anchor, p), size));
+    // A side where the bubble fits as placed beats one it only fits after
+    // clamping — clamped, a bubble at the window's top edge slides onto its
+    // own trigger.
+    // Only the axis the side moves along counts: sliding sideways along the
+    // edge is fine, sliding back over the trigger is not.
+    const fitsAsPlaced = (p: Position) => {
+      const b = boxAt(getCoords(anchor, p), size);
+      return p === 'top' || p === 'bottom'
+        ? b.y >= VIEWPORT_PAD && b.y + b.height <= window.innerHeight - VIEWPORT_PAD
+        : b.x >= VIEWPORT_PAD && b.x + b.width <= window.innerWidth - VIEWPORT_PAD;
+    };
+    const order = placementOrder(position);
+    const ranked = [...order.filter(fitsAsPlaced), ...order.filter((p) => !fitsAsPlaced(p))];
+    const candidates = ranked.map((p) => clampToViewport(getCoords(anchor, p), size));
     const clear = candidates.find((c) => !coversNativeOverlay(boxAt(c, size)));
     if (!clear && typeof content === 'string') {
       const el = triggerRef.current;
       if (savedTitle.current === undefined) savedTitle.current = el.getAttribute('title');
-      el.setAttribute('title', content);
+      el.setAttribute('title', [content, detail, combos.join(' ')].filter(Boolean).join(' · '));
       setSystemTip(true);
     }
     setCoords(clear ?? candidates[0]);
     setPlaced(true);
-  }, [visible, placed, position, content]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- combos is derived from `shortcut`
+  }, [visible, placed, position, content, detail, shortcut]);
 
-  // eslint-disable-next-line react-hooks/refs -- cloneElement handler wiring; no hook ref is read during render (tooltipRef is only touched in effects)
-  const cloned = cloneElement(children, {
+  // Nothing to say (e.g. a conditional hint that is off): the trigger renders
+  // as-is, with no bubble and no handlers.
+  if (content === undefined || content === null || content === '' || content === false) return children;
+
+  // The hint is the trigger's accessible description (what a native title
+  // gave), unless it only repeats the trigger's aria-label. aria-description
+  // carries it as text, so no hidden node per trigger is needed.
+  const repeatsLabel = text && children.props['aria-label'] === content && !detail;
+  const description = text && !repeatsLabel ? [content, detail].filter(Boolean).join(', ') : undefined;
+  const handlers = {
     onMouseEnter: (e: RMouseEvent) => {
       show(e.currentTarget as Element);
       children.props.onMouseEnter?.(e);
@@ -215,6 +251,11 @@ export function Tooltip({ content, children, position = 'top', delay = 400 }: To
     onMouseLeave: (e: RMouseEvent) => {
       hide();
       children.props.onMouseLeave?.(e);
+    },
+    // A press means the hint was read: it must not sit over whatever opens.
+    onMouseDown: (e: RMouseEvent) => {
+      hide();
+      (children.props.onMouseDown as ((ev: RMouseEvent) => void) | undefined)?.(e);
     },
     onFocus: (e: RFocusEvent) => {
       show(e.currentTarget as Element);
@@ -224,8 +265,14 @@ export function Tooltip({ content, children, position = 'top', delay = 400 }: To
       hide();
       children.props.onBlur?.(e);
     },
-  });
+  };
+  // Disabled controls need no wrapper: Chromium (Electron) sends them
+  // mouseover/mouseenter, and React passes onMouseEnter through. A wrapper
+  // that came and went with `disabled` would remount the control and drop focus.
+  // eslint-disable-next-line react-hooks/refs -- cloneElement handler wiring; no hook ref is read during render (tooltipRef is only touched in effects)
+  const cloned = cloneElement(children, { 'aria-description': description, ...handlers });
 
+  // Look lives in `.argus-tip` (index.css); only placement and visibility are inline.
   const tooltipStyle: CSSProperties = coords
     ? {
         position: 'fixed',
@@ -233,29 +280,38 @@ export function Tooltip({ content, children, position = 'top', delay = 400 }: To
         left: coords.left,
         transform: `translate(${coords.translateX}, ${coords.translateY})`,
         transformOrigin: coords.transformOrigin,
-        zIndex: 'var(--z-tooltip)',
-        background: 'var(--bg-3)',
-        color: 'var(--fg-0)',
-        border: '1px solid var(--line-3)',
-        borderRadius: 'var(--r-2)',
-        padding: 'var(--s-1) var(--s-2)',
-        fontFamily: 'var(--font-mono)',
-        fontSize: 'var(--t-tiny)',
-        fontWeight: 500,
-        letterSpacing: '0.02em',
-        whiteSpace: 'nowrap',
-        boxShadow: 'var(--shadow-pop)',
-        pointerEvents: 'none',
         opacity: visible && placed && !systemTip ? 1 : 0,
-        transition: 'opacity var(--dur-fast) var(--ease)',
       }
     : { display: 'none' };
 
   return (
     <>
       {cloned}
-      {createPortal(
-        <div ref={tooltipRef} role="tooltip" style={tooltipStyle}>{content}</div>,
+      {/* The bubble mounts on first show and stays (hidden) after: a list of
+          a hundred rows doesn't carry a hundred idle portals. */}
+      {coords && createPortal(
+        <div
+          ref={tooltipRef}
+          role="tooltip"
+          className={['argus-tip', text && 'argus-tip--text', combos.length > 0 && 'argus-tip--keys'].filter(Boolean).join(' ')}
+          style={tooltipStyle}
+        >
+          {detail ? (
+            <span className="argus-tip-body">
+              <span>{content}</span>
+              <span className="argus-tip-detail">{detail}</span>
+            </span>
+          ) : content}
+          {combos.length > 0 && (
+            <span className="argus-tip-keys" aria-hidden>
+              {combos.map((c) => (
+                <span key={c} className="ds-kbd-combo">
+                  {shortcutKeys(c).map((k, i) => <kbd key={i} className="ds-kbd">{k}</kbd>)}
+                </span>
+              ))}
+            </span>
+          )}
+        </div>,
         document.body,
       )}
       {/* Tooltip wraps its trigger for that element's whole lifetime and never

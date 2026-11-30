@@ -317,9 +317,11 @@ function ChevronCell({ node }: { node: VisibleNode }) {
   if (node.error && !node.expanded) {
     // Same 12px cell as the chevron, so the row never changes size.
     return (
-      <span title="Couldn't load this folder — click to retry" style={{ display: 'inline-flex', flexShrink: 0 }}>
-        <Icon icon={AlertTriangle} size="sm" color="var(--danger)" />
-      </span>
+      <Tooltip content="Couldn't load this folder — click to retry">
+        <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+          <Icon icon={AlertTriangle} size="sm" color="var(--danger)" />
+        </span>
+      </Tooltip>
     );
   }
   const Glyph = node.expanded ? ChevronDown : ChevronRight;

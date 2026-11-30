@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { resetMenuBridgeForTests } from '../../commands/menuBridge.js';
 import { findConflicts, resolveShortcuts } from '../../keyboard/useShortcuts.js';
-import { formatCombo } from '../../keyboard/combo.js';
+import { formatCombo, shortcutKeys } from '../../keyboard/combo.js';
 import { ShortcutsSheet } from './ShortcutsSheet.js';
 
 declare global {
@@ -54,7 +54,7 @@ describe('ShortcutsSheet', () => {
     render();
     expect(labels()).toContain('Toggle Find & Jump');
     expect(labels()).toContain('Keyboard shortcuts');
-    expect(document.body.textContent).toContain(formatCombo('mod+k'));
+    expect(document.body.textContent).toContain(shortcutKeys(formatCombo('mod+k')).join(''));
   });
 
   it('adds the menu-only accelerators from the app menu', async () => {
@@ -79,7 +79,7 @@ describe('ShortcutsSheet', () => {
 
   it('marks a rebound shortcut as edited', () => {
     render({ 'new-session': 'mod+shift+n' });
-    expect(document.body.textContent).toContain(formatCombo('mod+shift+n'));
+    expect(document.body.textContent).toContain(shortcutKeys(formatCombo('mod+shift+n')).join(''));
     expect(document.body.textContent).toContain('edited');
   });
 

@@ -394,22 +394,23 @@ export function Sidebar({ active = 'sessions', counts = {}, onSelect, version, n
           as a flex sibling in ArgusApp, so the app shell's layout is untouched
           and the handle disappears with the sidebar when it collapses. */}
       {!collapsed && (
-        <div
-          data-sidebar-no-toggle
-          onDoubleClick={() => setWidth(null)}
-          title="Drag to resize · double-click to reset"
-          style={{
-            position: 'absolute',
-            top: 0,
-            bottom: 0,
-            right: 0,
-            display: 'flex',
-            justifyContent: 'flex-end',
-            zIndex: 1,
-          }}
-        >
-          <ResizeDivider isDragging={resizing} onMouseDown={onResizeStart} />
-        </div>
+        <Tooltip content="Drag to resize · double-click to reset" position="right">
+          <div
+            data-sidebar-no-toggle
+            onDoubleClick={() => setWidth(null)}
+            style={{
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              right: 0,
+              display: 'flex',
+              justifyContent: 'flex-end',
+              zIndex: 1,
+            }}
+          >
+            <ResizeDivider isDragging={resizing} onMouseDown={onResizeStart} />
+          </div>
+        </Tooltip>
       )}
     </aside>
   );

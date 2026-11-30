@@ -6,7 +6,7 @@ import { useLastSessionPrs } from '../../hooks/useSessionPrs.js';
 import { workRoot } from '../../utils/workRoot.js';
 import { openExternal } from '../../utils/openExternal.js';
 import { PR_STATE_ICON, PR_STATE_LABEL, PR_TONE_COLOR, prRef, prTone } from '../../utils/prFormat.js';
-import { ErrorState, Icon, IconButton, SkeletonRows, StaleNotice } from '../../components/primitives/index.js';
+import { ErrorState, Icon, IconButton, SkeletonRows, StaleNotice, Tooltip } from '../../components/primitives/index.js';
 import { useDelayedFlag } from '../../hooks/useDelayedFlag.js';
 import { ReadOnlyDiff } from './ReadOnlyDiff.js';
 
@@ -58,18 +58,18 @@ export function PrDiffView({ session, entry, onClose }: PrDiffViewProps) {
     <div className="argus-prdiff">
       <div className="argus-prdiff-head">
         <Icon icon={pr ? PR_STATE_ICON[pr.state] : GitPullRequest} size="md" color={pr ? PR_TONE_COLOR[prTone(pr)] : 'var(--fg-3)'} />
-        <div className="eyebrow argus-prdiff-eyebrow" style={{ color: 'var(--accent)' }}>ARGUS · PULL REQUEST</div>
-        <span className="argus-prdiff-title" title={pr?.title || ref}>{pr?.title || ref}</span>
+        <div className="eyebrow argus-prdiff-eyebrow" style={{ color: 'var(--accent)' }}>Argus · Pull request</div>
+        <Tooltip content={pr?.title || ref}><span className="argus-prdiff-title">{pr?.title || ref}</span></Tooltip>
         {pr?.title && <span className="argus-prdiff-ref">{ref}</span>}
         {pr && <span className="argus-inspector-pr-badge" data-tone={prTone(pr)}>{PR_STATE_LABEL[pr.state]}</span>}
         <div style={{ flex: 1 }} />
-        <span className="argus-prdiff-readonly" title="Changes as GitHub has them; nothing here edits the pull request">read-only</span>
+        <Tooltip content="Changes as GitHub has them; nothing here edits the pull request"><span className="argus-prdiff-readonly">read-only</span></Tooltip>
         <div className="argus-prdiff-mode" role="group" aria-label="Diff layout">
           <button type="button" aria-pressed={mode === 'split'} onClick={() => setMode('split')}>
-            <Icon icon={SplitSquareHorizontal} size="sm" /> SPLIT
+            <Icon icon={SplitSquareHorizontal} size="sm" /> Split
           </button>
           <button type="button" aria-pressed={mode === 'unified'} onClick={() => setMode('unified')}>
-            <Icon icon={AlignLeft} size="sm" /> UNIFIED
+            <Icon icon={AlignLeft} size="sm" /> Unified
           </button>
         </div>
         <IconButton icon={ExternalLink} label="Open on GitHub" size="sm" onClick={() => openExternal(entry.url)} />

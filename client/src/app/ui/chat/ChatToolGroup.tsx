@@ -2,7 +2,7 @@ import { memo, useContext, useReducer, useState } from 'react';
 import type { ChatToolBlock } from '@argus/shared';
 import type { LucideIcon } from 'lucide-react';
 import { Ban, Bot, ChevronRight, PanelRightOpen, CircleX, FilePen, FileText, Globe, ListTodo, LoaderCircle, Plug, Search, Sparkles, SquareTerminal, Wrench } from 'lucide-react';
-import { Icon } from '../../../components/primitives/index.js';
+import { Icon, Tooltip } from '../../../components/primitives/index.js';
 import { HighlightedCode } from '../../../syntax/HighlightedCode.js';
 import { langForPath } from '../../../syntax/highlighter.js';
 import { editLines, stepPrefix, toolSummary } from './toolSteps.js';
@@ -126,28 +126,31 @@ function Step({ step, store, group }: { step: ChatToolBlock; store: ToolOpenStat
   const agent = opener && step.id && AGENT_TOOLS.has(step.name) ? opener.agentFor(step.id) : undefined;
   const prefix = stepPrefix(step);
   const head = (
-    <button type="button" className="argus-chat-tool-head" aria-expanded={open} onClick={toggle} title={step.name}>
-      <Icon icon={ChevronRight} size="sm" className="argus-chat-tool-caret" aria-hidden />
-      <Icon icon={iconOf(step.name)} size="sm" className="argus-chat-tool-icon" aria-hidden />
-      {prefix && <span className="argus-chat-tool-verb">{prefix}</span>}
-      <span className="argus-chat-tool-label">{step.label}</span>
-      <StatusMark status={step.status} />
-    </button>
+    <Tooltip content={step.name}>
+      <button type="button" className="argus-chat-tool-head" aria-expanded={open} onClick={toggle}>
+        <Icon icon={ChevronRight} size="sm" className="argus-chat-tool-caret" aria-hidden />
+        <Icon icon={iconOf(step.name)} size="sm" className="argus-chat-tool-icon" aria-hidden />
+        {prefix && <span className="argus-chat-tool-verb">{prefix}</span>}
+        <span className="argus-chat-tool-label">{step.label}</span>
+        <StatusMark status={step.status} />
+      </button>
+    </Tooltip>
   );
   return (
     <div className={`argus-chat-tool-step${open ? ' is-open' : ''}`} data-testid="chat-tool-step" data-status={step.status}>
       {agent && opener ? (
         <div className="argus-chat-tool-line">
           {head}
-          <button
-            type="button"
-            className="argus-chat-tool-open"
-            onClick={() => opener.open(agent)}
-            title="Read what this agent is doing"
-            data-testid="chat-tool-open-agent"
-          >
-            <Icon icon={PanelRightOpen} size="sm" aria-hidden /> Open
-          </button>
+          <Tooltip content="Read what this agent is doing">
+            <button
+              type="button"
+              className="argus-chat-tool-open"
+              onClick={() => opener.open(agent)}
+              data-testid="chat-tool-open-agent"
+            >
+              <Icon icon={PanelRightOpen} size="sm" aria-hidden /> Open
+            </button>
+          </Tooltip>
         </div>
       ) : (
         head

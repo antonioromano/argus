@@ -102,7 +102,7 @@ export function ElectronToolbar({
 
         {onToggleInspector && (
           // A panel toggle like a sidebar button: the filled half is the side it docks on.
-          <Tooltip content={`${inspectorShown ? 'Hide' : 'Show'} Session Inspector${inspectorHint ? ` · ${inspectorHint}` : ''}`}>
+          <Tooltip content={`${inspectorShown ? 'Hide' : 'Show'} Session Inspector`} shortcut={inspectorHint}>
             <button
               onClick={onToggleInspector}
               style={iconBtn(inspectorShown)}

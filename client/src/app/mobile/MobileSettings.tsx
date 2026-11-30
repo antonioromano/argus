@@ -48,7 +48,7 @@ export function MobileSettings({ publicUrl, notify, onSetNotify, notifyDone, onS
           flexShrink: 0,
         }}
       >
-        <span className="eyebrow" style={{ fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>SETTINGS</span>
+        <span className="eyebrow" style={{ fontSize: 'var(--t-sm)', color: 'var(--fg-0)' }}>Settings</span>
       </Row>
 
       <div style={{ flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch' as React.CSSProperties['WebkitOverflowScrolling'] }}>

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { AgentsChip } from './AgentsChip.js';
+import { tooltipText } from '../../components/primitives/tooltipText.js';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -23,7 +24,7 @@ describe('AgentsChip', () => {
   it('reads "1 agent" and "3 agents"', () => {
     act(() => { root.render(<AgentsChip count={1} />); });
     expect(chip()?.textContent).toBe('1 agent');
-    expect(chip()?.getAttribute('title')).toBe('Running agents');
+    expect(tooltipText(chip())).toBe('Running agents');
     expect(chip()?.tagName).toBe('SPAN');
     act(() => { root.render(<AgentsChip count={3} />); });
     expect(chip()?.textContent).toBe('3 agents');

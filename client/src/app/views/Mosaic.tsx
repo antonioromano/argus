@@ -6,7 +6,7 @@ import { Square as SquareIcon, CircleX, Minus, Check, Maximize2, MoreHorizontal 
 import { AgentGlyph } from '../ui/AgentGlyph.js';
 import { ShellGitChip } from '../ui/ShellGitChip.js';
 import { UsageChip } from '../ui/UsageChip.js';
-import { SHED, shedInfo, shedKey, shedRows, usageOmit, useHeaderShed } from '../ui/headerShed.js';
+import { SHED, shedInfo, shedKey, shedRows, usageOmit, useHeaderShed, visibleQuickActions } from '../ui/headerShed.js';
 import { ShedTooltip } from '../ui/ShedTooltip.js';
 import { planFor, type UsageMeterState } from '../../utils/usageFormat.js';
 import { PrChip } from '../ui/PrChip.js';
@@ -25,7 +25,9 @@ import { useFullScreenSuppressed } from '../../hooks/useFullScreenSuppressed.js'
 import { useOverlayHidden } from '../../hooks/useOverlayHidden.js';
 import { StatusDot, EmptyState, ErrorState, IconButton, Tooltip, Icon, Button } from '../../components/primitives/index.js';
 import { STATUS_LABELS } from '../../constants/status.js';
-import { DEFAULT_TILE_QUICK_ACTION, tileActionMeta } from '../../constants/tileActions.js';
+import { DEFAULT_TILE_QUICK_ACTIONS, tileActionMeta } from '../../constants/tileActions.js';
+import { TerminalBadge } from '../ui/TerminalBadge.js';
+import { kindOf } from '../ui/terminalKind.js';
 import { Landing, type LandingPromo } from './Landing.js';
 import { ErrorBoundary } from '../../components/ErrorBoundary.js';
 import { filterSessions } from '../../utils/sessionFilter.js';
@@ -120,8 +122,11 @@ interface MosaicProps {
   notifiedTileId?: string | null;
   /** Visual treatment for a waiting-for-input tile (default: breathing). */
   waitingStyle?: MosaicWaitingStyle;
-  /** The one configurable action pinned in each tile header (default: diff). */
-  quickAction?: TileQuickAction;
+  /** Actions pinned in each tile header, left to right (default: diff). Must be
+   *  a stable reference (it is a memoized tile prop). */
+  quickActions?: readonly TileQuickAction[];
+  /** Universal / Advanced / Native pill by the name (default: shown). */
+  showTerminalBadge?: boolean;
   /** Progress hairline under the header while running (default: hairline). */
   runningIndicator?: TileRunningIndicator;
   /** App-wide fallback when a session has no stored engine preference. */
@@ -146,7 +151,7 @@ const MAX_TILES = 12;
 // distinguishes tear-off from sloppy edge-adjacent in-grid drops.
 const TEAR_OFF_MARGIN = 40;
 
-export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilterIds, activeGroupId, groupColorOf, toggleMinimize, restoreFromFilter, restoreAll, isMinimized, isForeign, foreignLabel, onFocusForeign, onOpenSession, onTearOff, windowTargets, onMoveToWindow, onCreate, onKill, onRestart, onResume, onMarkDone, onMerge, chainCounts, onClone, onFocusDiff, onFocusExplorer, onFocusTerminal, mergingSessionId, onOpenDiff, shortcuts, searchSessionId, onRequestSearch, onCloseSearch, onActiveTerminalChange, notifiedTileId, waitingStyle = 'breathing', quickAction = DEFAULT_TILE_QUICK_ACTION, runningIndicator = 'hairline', orientation = 'horizontal', defaultTerminalEngine, usageMeter, customAgents, loadError, onRetryLoad, onClearFilter, landingPromo }: MosaicProps) {
+export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilterIds, activeGroupId, groupColorOf, toggleMinimize, restoreFromFilter, restoreAll, isMinimized, isForeign, foreignLabel, onFocusForeign, onOpenSession, onTearOff, windowTargets, onMoveToWindow, onCreate, onKill, onRestart, onResume, onMarkDone, onMerge, chainCounts, onClone, onFocusDiff, onFocusExplorer, onFocusTerminal, mergingSessionId, onOpenDiff, shortcuts, searchSessionId, onRequestSearch, onCloseSearch, onActiveTerminalChange, notifiedTileId, waitingStyle = 'breathing', quickActions = DEFAULT_TILE_QUICK_ACTIONS, showTerminalBadge = true, runningIndicator = 'hairline', orientation = 'horizontal', defaultTerminalEngine, usageMeter, customAgents, loadError, onRetryLoad, onClearFilter, landingPromo }: MosaicProps) {
   // Availability is resolved once here (not per-tile) so every tile agrees
   // while the async probe is in flight — a fresh per-tile hook call could
   // resolve availability at different times and momentarily disagree across
@@ -554,7 +559,8 @@ export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilter
                   onOpenSearch={onRequestSearch ? handleTileOpenSearch : undefined}
                   onCloseSearch={onCloseSearch ? handleTileCloseSearch : undefined}
                   isNotified={notifiedTileId === s.id}
-                  quickAction={quickAction}
+                  quickActions={quickActions}
+                  showTerminalBadge={showTerminalBadge}
                   runningIndicator={runningIndicator}
                   usageMeter={usageMeter}
                   nativeEngine={resolveTerminalEngine(s.terminalEngine, defaultTerminalEngine, nativeAvailable)}
@@ -644,8 +650,9 @@ type MosaicTileSharedProps = {
   onCloseSearch?: () => void;
   /** True while this tile is the notification-click target; triggers glow + terminal focus. */
   isNotified?: boolean;
-  /** Pinned header action + running-progress treatment, both from config. */
-  quickAction: TileQuickAction;
+  /** Pinned header actions, terminal badge and running-progress treatment, all from config. */
+  quickActions: readonly TileQuickAction[];
+  showTerminalBadge: boolean;
   runningIndicator: TileRunningIndicator;
   /** Usage chip in the header; null/absent when the meter is off. */
   usageMeter?: UsageMeterState | null;
@@ -784,7 +791,8 @@ function MosaicTileInner({
   searchOpen,
   onOpenSearch,
   onCloseSearch,
-  quickAction,
+  quickActions,
+  showTerminalBadge,
   runningIndicator,
   usageMeter,
   nativeEngine,
@@ -814,10 +822,11 @@ function MosaicTileInner({
   const infoRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLSpanElement>(null);
   const renaming = sessionMenu.isRenaming(session.id, 'tile');
-  const headerInfo = shedInfo(session, { usageMeter, chainCount });
+  const terminalKind = showTerminalBadge ? kindOf(session.runMode, nativeEngine ? 'native' : 'web') : undefined;
+  const headerInfo = shedInfo(session, { usageMeter, chainCount, terminalKind });
   const shed = useHeaderShed(infoRef, nameRef, [
-    shellLabel(session), !!groupColor, session.hasGitChanges, renaming, shedKey(headerInfo),
-  ].join('|'));
+    shellLabel(session), !!groupColor, session.hasGitChanges, renaming, shedKey(headerInfo), quickActions.join(','),
+  ].join('|'), quickActions.length);
   const showPills = shed < SHED.pills;
   const nameHint = 'Click to copy path · right-click for actions';
   // Capture autoFocus at mount: true means this tile is being restored from the
@@ -849,10 +858,9 @@ function MosaicTileInner({
   const comboLabel = (id: ShortcutActionId): string | undefined =>
     shortcuts ? formatCombo(shortcuts[id]) : undefined;
 
-  // The one configurable pinned action. 'none' collapses the slot; the action
-  // itself never disappears — it is always in the ⋯ menu above.
-  const quickMeta = quickAction === 'none' ? null : tileActionMeta(quickAction);
-  const quickHandlers: Record<Exclude<TileQuickAction, 'none'>, { run: () => void; available: boolean }> = {
+  // The pinned actions, left to right. A narrow tile sheds them last-first
+  // (headerShed); every one is always in the ⋯ menu as well.
+  const quickHandlers: Record<TileQuickAction, { run: () => void; available: boolean }> = {
     diff:    { run: () => { if (onFocusDiff) onFocusDiff(session.id); else onOpenDiff?.(session.id); }, available: !!(onFocusDiff || onOpenDiff) },
     files:   { run: () => onFocusExplorer?.(session.id), available: !!onFocusExplorer },
     shell:   { run: () => onFocusTerminal?.(session.id), available: !!onFocusTerminal },
@@ -861,8 +869,7 @@ function MosaicTileInner({
     done:    { run: () => onMarkDone?.(session),         available: !!onMarkDone && !!canMarkDone },
     apply:   { run: () => onMerge?.(session),            available: !!onMerge && !!canMerge },
   };
-  const quick = quickMeta ? quickHandlers[quickMeta.id as Exclude<TileQuickAction, 'none'>] : null;
-  const quickCombo = quickMeta?.shortcutId ? comboLabel(quickMeta.shortcutId) : undefined;
+  const shownQuickActions = quickActions.slice(0, visibleQuickActions(shed, quickActions.length));
 
   const tileClass = [
     'argus-tile',
@@ -936,11 +943,7 @@ function MosaicTileInner({
           )}
           {showPills && <StaleChip staleDays={session.worktreeStaleDays} />}
           {showPills && <AgentsChip count={session.agentsRunning ?? 0} />}
-          {showPills && session.runMode === 'direct' && (
-            <Tooltip content="Native terminal — stops when Argus quits">
-              <span className="argus-tile-branch">Native</span>
-            </Tooltip>
-          )}
+          {shed < SHED.badge && showTerminalBadge && <TerminalBadge runMode={session.runMode} nativeEngine={nativeEngine} />}
           {/* A Shell with integration reports git for wherever it cd'd to; that
               replaces the start-folder dirty dot, which would describe another repo. */}
           {session.shellGit !== undefined ? (
@@ -964,38 +967,42 @@ function MosaicTileInner({
           )}
         </div>
 
-        {/* [action] ┃ [minimize] [expand] [close] ┃ [⋯] — a rule per group: the
-            pinned action, the window controls, the menu. ⋯ sits last so its popup
+        {/* [actions…] ┃ [minimize] [expand] [close] ┃ [⋯] — a rule per group: the
+            pinned actions, the window controls, the menu. ⋯ sits last so its popup
             lines up with the tile's right edge instead of hanging inside it. The
-            leading rule is dropped with the action it separates ('none'). Close
+            leading rule is dropped when no action is pinned (or all are shed). Close
             is the third window control, as in a real title bar; it carries no
             standing red — `hover-danger` colors it only on hover, so a benign
             header has no permanent alarm in it. */}
         <div className="argus-tile-actions">
-          {quickMeta && quick && (
-            <>
+          {shownQuickActions.map((id) => {
+            const meta = tileActionMeta(id);
+            const handler = quickHandlers[id];
+            const combo = meta.shortcutId ? comboLabel(meta.shortcutId) : undefined;
+            const dirtyDiff = id === 'diff' && session.hasGitChanges;
+            return (
               <IconButton
-                icon={quickMeta.icon}
-                label={quickMeta.id === 'diff' && session.hasGitChanges
-                  ? 'Diff — has changes'
-                  : `${quickMeta.label}${quickCombo ? `  ${quickCombo}` : ''}`}
+                key={id}
+                icon={meta.icon}
+                label={meta.label}
+                detail={dirtyDiff ? 'Uncommitted changes' : undefined}
+                shortcut={combo}
                 size="sm"
-                style={quickMeta.id === 'diff'
-                  ? { color: session.hasGitChanges ? 'var(--dirty)' : undefined }
-                  : undefined}
-                disabled={!quick.available}
-                onClick={(e) => { e.stopPropagation(); quick.run(); }}
+                style={dirtyDiff ? { color: 'var(--dirty)' } : undefined}
+                disabled={!handler.available}
+                onClick={(e) => { e.stopPropagation(); handler.run(); }}
               />
-              <span className="argus-tile-winsep" aria-hidden />
-            </>
-          )}
-          <IconButton icon={Minus} label="Minimize to chip row" size="sm"
+            );
+          })}
+          {shownQuickActions.length > 0 && <span className="argus-tile-winsep" aria-hidden />}
+          <IconButton icon={Minus} label="Minimize" size="sm"
             onClick={(e) => { e.stopPropagation(); onToggleMinimize(session.id); }} />
-          <IconButton icon={Maximize2} label="Expand to focus view" size="sm"
+          <IconButton icon={Maximize2} label="Expand" size="sm"
             onClick={(e) => { e.stopPropagation(); onOpen(session.id); }} />
           <IconButton
             icon={CircleX}
-            label={`Close session${comboLabel('close-shell') ? `  ${comboLabel('close-shell')}` : ''}`}
+            label="Close session"
+            shortcut={comboLabel('close-shell')}
             size="sm"
             className="hover-danger"
             onClick={(e) => { e.stopPropagation(); onKill(session); }}

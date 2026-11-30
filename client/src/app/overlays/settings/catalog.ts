@@ -138,11 +138,17 @@ const BASE: readonly SettingDescriptor[] = [
 
   // ── Shell header ──────────────────────────────────────────────────────────
   {
-    id: 'tileQuickAction', pane: 'shell-header', section: 'Header content',
-    label: 'Quick action',
-    hint: 'One action pinned beside the window controls in every session header. Everything else stays in the ⋯ menu.',
-    keywords: ['quick action', 'tile', 'header', 'pinned'],
-    keys: ['tileQuickAction'], kind: 'custom',
+    id: 'showTerminalBadge', pane: 'shell-header', section: 'Header content',
+    label: 'Terminal badge', hint: 'Shows Universal, Advanced or Native next to the session name',
+    keywords: ['terminal', 'badge', 'label', 'universal', 'advanced', 'native', 'kind', 'show', 'hide'],
+    keys: ['showTerminalBadge'], kind: 'toggle', palette: 'toggle',
+  },
+  {
+    id: 'tileQuickActions', pane: 'shell-header', section: 'Header content',
+    label: 'Quick actions',
+    hint: 'Buttons pinned beside the window controls in every session header, left to right. Up to 4; drag to reorder. Everything stays in the ⋯ menu too.',
+    keywords: ['quick action', 'quick actions', 'tile', 'header', 'pinned', 'diff', 'files', 'shell', 'clone', 'restart', 'reorder'],
+    keys: ['tileQuickActions'], kind: 'custom',
   },
   {
     id: 'tileRunningIndicator', pane: 'shell-header', section: 'Header content',

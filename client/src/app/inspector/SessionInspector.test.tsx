@@ -15,6 +15,7 @@ declare global {
 
 import { ApiError } from '../../services/api.js';
 import { registerErrorActionHost } from '../../errors/errorActions.js';
+import { tooltipText } from '../../components/primitives/tooltipText.js';
 const getGitSummary = vi.fn();
 const getSessionPrs = vi.fn();
 const setSessionPrReady = vi.fn();
@@ -319,7 +320,7 @@ describe('GitHub section', () => {
     // Compact `repo #n`; the full owner/repo#n is its tooltip.
     const refEl = rows[0].querySelector('.argus-inspector-pr-ref')!;
     expect(refEl.textContent).toBe('r #9');
-    expect(refEl.getAttribute('title')).toBe('o/r#9');
+    expect(tooltipText(refEl)).toBe('o/r#9');
     // The state is the glyph (named for screen readers), not a label.
     expect(rows.map((r) => r.querySelector('.argus-inspector-pr-glyph')!.getAttribute('aria-label'))).toEqual(['Open pull request', 'Open pull request', 'Merged pull request', 'Pull request']);
     expect(rows[0].textContent).not.toContain('Open');
@@ -487,7 +488,7 @@ describe('GitHub section', () => {
     await render({ ctx: ctx({ onOpenPrDiff }) });
     const buttons = Array.from(sectionEl('github').querySelectorAll<HTMLButtonElement>('.argus-inspector-pr-files'));
     expect(buttons[0].textContent).toBe('+4,024−1,310');
-    expect(buttons[0].getAttribute('title')).toBe('Open changes');
+    expect(tooltipText(buttons[0])).toBe('Open changes');
     expect(buttons[0].querySelector('.argus-inspector-pr-add')!.textContent).toBe('+4,024');
     expect(buttons[0].querySelector('.argus-inspector-pr-del')!.textContent).toBe('−1,310');
     // gh didn't report the counts: the button still opens the changes.
@@ -506,8 +507,8 @@ describe('GitHub section', () => {
     await render();
     const rows = Array.from(sectionEl('github').querySelectorAll<HTMLElement>('.argus-inspector-prrow'));
     const dot = rows[0].querySelector<HTMLButtonElement>('.argus-inspector-ci-btn')!;
-    expect(dot.getAttribute('title')).toBe('CI: 2 failed, 1 pending');
-    expect(rows[1].querySelector('.argus-inspector-ci-btn')!.getAttribute('title')).toBe('CI: all checks passed');
+    expect(dot.getAttribute('aria-label')).toBe('CI: 2 failed, 1 pending');
+    expect(rows[1].querySelector('.argus-inspector-ci-btn')!.getAttribute('aria-label')).toBe('CI: all checks passed');
     // Merged: its checks no longer matter, no dot.
     expect(rows[2].querySelector('.argus-inspector-ci-btn')).toBeNull();
 
@@ -579,14 +580,14 @@ describe('GitHub section', () => {
     ] });
     await render({ collapsed: [], session: session({ pr: FOLDER }) });
     await render({ collapsed: ['github'], session: session({ pr: FOLDER }) });
-    const glance = sectionEl('github').querySelector<HTMLElement>('.argus-inspector-section-summary [title]')!;
+    const glance = sectionEl('github').querySelector<HTMLElement>('.argus-inspector-section-summary [aria-description]')!;
     expect(glance.textContent).toContain('3 PRs');
     expect(glance.querySelector('.argus-pr-ci')!.getAttribute('data-ci')).toBe('failure');
-    expect(glance.getAttribute('title')).toBe('2 open, 1 merged · checks failing');
+    expect(tooltipText(glance)).toBe('2 open, 1 merged · checks failing');
 
     // The chip's live answer wins over the remembered reading while collapsed.
     await render({ collapsed: ['github'], session: session({ pr: { ...FAILING, ci: 'success' } }) });
-    const live = sectionEl('github').querySelector<HTMLElement>('.argus-inspector-section-summary [title]')!;
+    const live = sectionEl('github').querySelector<HTMLElement>('.argus-inspector-section-summary [aria-description]')!;
     expect(live.textContent).toContain('3 PRs');
     expect(live.querySelector('.argus-pr-ci')!.getAttribute('data-ci')).toBe('success');
     expect(getSessionPrs).toHaveBeenCalledTimes(1);

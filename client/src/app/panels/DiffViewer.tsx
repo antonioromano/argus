@@ -76,7 +76,7 @@ export function DiffViewer({
           gap={2}
           style={{ color: 'var(--accent)', marginBottom: 'var(--s-3)' }}
         >
-          {editStatus.saving && <span style={{ color: 'var(--dirty)' }}>SAVING…</span>}
+          {editStatus.saving && <span style={{ color: 'var(--dirty)' }}>Saving…</span>}
           {editStatus.error && <Text tone="danger">· {editStatus.error}</Text>}
         </Row>
       )}

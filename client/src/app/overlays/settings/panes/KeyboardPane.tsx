@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
-import { Section, SettingRow, Icon, Row, Text } from '../../../../components/primitives/index.js';
+import { Section, SettingRow, Icon, Row, Text, Tooltip } from '../../../../components/primitives/index.js';
 import { SHORTCUTS, CATEGORY_ORDER, type ShortcutActionId } from '../../../../keyboard/registry.js';
 import { resolveShortcuts, findConflicts } from '../../../../keyboard/useShortcuts.js';
 import { eventToCombo, formatCombo, isLoneModifier } from '../../../../keyboard/combo.js';
@@ -102,14 +102,16 @@ export function KeyboardPane({ config, onSave }: PaneProps) {
                         >
                           {isRecording ? 'Cancel' : 'Record'}
                         </button>
-                        <button
-                          style={{ ...actionBtn, opacity: overridden ? 1 : 0.35, cursor: overridden ? 'pointer' : 'default', display: 'flex', alignItems: 'center', gap: 'var(--s-1)' }}
-                          disabled={!overridden}
-                          title="Reset to default"
-                          onClick={() => overridden && resetOne(a.id)}
-                        >
-                          <Icon icon={RotateCcw} size="md" />
-                        </button>
+                        <Tooltip content="Reset to default">
+                          <button
+                            aria-label="Reset to default"
+                            style={{ ...actionBtn, opacity: overridden ? 1 : 0.35, cursor: overridden ? 'pointer' : 'default', display: 'flex', alignItems: 'center', gap: 'var(--s-1)' }}
+                            disabled={!overridden}
+                            onClick={() => overridden && resetOne(a.id)}
+                          >
+                            <Icon icon={RotateCcw} size="md" />
+                          </button>
+                        </Tooltip>
                       </>
                     )}
                   </Row>

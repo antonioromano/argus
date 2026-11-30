@@ -26,7 +26,7 @@ import { resolveGroupColor } from '../constants/groupColors.js';
 import { WifiOff, Plus } from 'lucide-react';
 import { LaunchCardStack } from './ui/LaunchCardStack.js';
 import { focusPendingLaunch, hasPendingLaunch } from './ui/launchFocus.js';
-import { AlertSheet, Button, ToastProvider, pushToast, Tooltip, Icon, Spinner, Row } from '../components/primitives/index.js';
+import { AlertSheet, Button, ToastProvider, pushToast, Icon, Spinner, Row } from '../components/primitives/index.js';
 import { registerErrorActionHost } from '../errors/errorActions.js';
 import { toastError } from '../errors/toastError.js';
 import { deferUndoable, offerUndo } from '../utils/undoable.js';
@@ -78,7 +78,7 @@ import type { TipAction } from './discovery/tips.js';
 import { GettingStarted } from './discovery/GettingStarted.js';
 import type { ChecklistId } from './discovery/checklist.js';
 import { HIDE_ALL_PROMOS, promosFor, runBetaPromo, templatesPromoVisible, type BetaPromo } from './discovery/betaPromos.js';
-import { DEFAULT_TILE_QUICK_ACTION } from '../constants/tileActions.js';
+import { pinnedQuickActions } from '../constants/tileActions.js';
 import { SettingsOverlay } from './overlays/SettingsOverlay.js';
 import { MergePreviewSheet } from './overlays/MergePreviewSheet.js';
 import { FinishWorktreeHost } from './overlays/FinishWorktreeSheet.js';
@@ -240,6 +240,9 @@ function DesktopInner() {
     () => (meterView ? { ...meterView, plans: planUsage } : null),
     [meterView, planUsage],
   );
+  // Pinned header actions: one stable array for every tile (tiles are memoized).
+  const storedQuickActions = config?.tileQuickActions;
+  const quickActions = useMemo(() => pinnedQuickActions(storedQuickActions), [storedQuickActions]);
   // Session Inspector (usage, git, GitHub of the shown shell). Visibility,
   // side, width and collapsed sections are AppConfig, so they survive restarts.
   const inspectorVisible = config?.inspectorVisible !== false;
@@ -1114,11 +1117,16 @@ function DesktopInner() {
         updateVersion={updateStatus?.latestVersion ?? undefined}
         onOpenUpdate={() => app.openOverlay({ kind: 'update' })}
       />
-      <Tooltip content="⌘N">
-        <Button variant="primary" icon={Plus} size="md" onClick={() => app.openOverlay({ kind: 'create' })}>
-          New
-        </Button>
-      </Tooltip>
+      <Button
+        variant="primary"
+        icon={Plus}
+        size="md"
+        title="New session"
+        shortcut={formatCombo(shortcuts.resolved['new-session'])}
+        onClick={() => app.openOverlay({ kind: 'create' })}
+      >
+        New
+      </Button>
       <ProfileAvatar
         state={profile.state}
         onSetup={profile.onSetup}
@@ -1238,7 +1246,7 @@ function DesktopInner() {
       onRename={(id, name) => void renameSession(id, name)}
     >
     <WindowChrome
-      title="ARGUS"
+      title="Argus"
       windowLabel={windowsApi.loaded && windowsApi.windows.length > 1 ? windowsApi.labelOf(windowsApi.myWindowId) : undefined}
       onRenameWindow={(label) => { void windowsApi.renameWindow(windowsApi.myWindowId, label).catch(console.error); }}
       leading={headerLeading}
@@ -1262,7 +1270,7 @@ function DesktopInner() {
           }}
         >
           <Icon icon={WifiOff} size="md" />
-          CONNECTION LOST — RECONNECTING…
+          Connection lost — reconnecting…
         </Row>
       )}
 
@@ -1366,7 +1374,8 @@ function DesktopInner() {
               onActiveTerminalChange={setMosaicFocusedId}
               notifiedTileId={notifiedTileId}
               waitingStyle={config?.mosaicWaitingStyle ?? 'breathing'}
-              quickAction={config?.tileQuickAction ?? DEFAULT_TILE_QUICK_ACTION}
+              quickActions={quickActions}
+              showTerminalBadge={config?.showTerminalBadge !== false}
               runningIndicator={config?.tileRunningIndicator ?? 'hairline'}
               orientation={config?.mosaicOrientation ?? 'horizontal'}
               defaultTerminalEngine={config?.defaultTerminalEngine}
@@ -1393,6 +1402,7 @@ function DesktopInner() {
               customAgents={config?.customAgents}
               runningIndicator={config?.tileRunningIndicator ?? 'hairline'}
               usageMeter={usageMeter}
+              showTerminalBadge={config?.showTerminalBadge !== false}
               orientation={config?.mosaicOrientation ?? 'horizontal'}
               inspectorColumn={inspectorColumn}
               inspectorShown={inspectorShown}

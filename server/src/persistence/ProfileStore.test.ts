@@ -30,3 +30,14 @@ test('an unparseable file loads empty and is backed up first', async (t) => {
   assert.deepEqual((await new ProfileStore(file).load()).profiles, []);
   assert.ok(existsSync(`${file}.bak`));
 });
+
+test('sanitizeSettings: tileQuickActions is validated, and a legacy tileQuickAction migrates', async () => {
+  const { sanitizeSettings } = await import('../services/profiles.js');
+  assert.deepEqual(sanitizeSettings({ tileQuickActions: ['shell', 'diff'] }).tileQuickActions, ['shell', 'diff']);
+  assert.equal(sanitizeSettings({ tileQuickActions: ['diff', 'diff'] }).tileQuickActions, undefined);
+  assert.deepEqual(sanitizeSettings({ tileQuickAction: 'files' }).tileQuickActions, ['files']);
+  assert.deepEqual(sanitizeSettings({ tileQuickAction: 'none' }).tileQuickActions, []);
+  assert.deepEqual(sanitizeSettings({ tileQuickAction: 'files', tileQuickActions: ['clone'] }).tileQuickActions, ['clone']);
+  assert.equal('tileQuickAction' in sanitizeSettings({ tileQuickAction: 'files' }), false);
+  assert.equal(sanitizeSettings({ showTerminalBadge: false }).showTerminalBadge, false);
+});

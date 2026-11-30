@@ -71,16 +71,16 @@ export function RemotePane({ ngrokStatus, ngrokLoading, ngrokError, onNgrokStart
           <>
             <StatusDot status="running" size={8} />
             <Icon icon={Wifi} size="md" color="var(--accent)" />
-            <span className="eyebrow" style={{ color: 'var(--accent)' }}>ACTIVE</span>
+            <span className="eyebrow" style={{ color: 'var(--accent)' }}>Active</span>
           </>
         ) : (
           <>
             <Icon icon={WifiOff} size="md" color="var(--fg-3)" />
-            <span className="eyebrow">OFFLINE</span>
+            <span className="eyebrow">Offline</span>
           </>
         )}
         {ngrokStatus && !ngrokStatus.installed && (
-          <span className="eyebrow" style={{ color: 'var(--warn)' }}>NGROK NOT INSTALLED</span>
+          <span className="eyebrow" style={{ color: 'var(--warn)' }}>ngrok not installed</span>
         )}
         {connected && (
           <>
@@ -128,7 +128,7 @@ export function RemotePane({ ngrokStatus, ngrokLoading, ngrokError, onNgrokStart
                 className="eyebrow"
                 style={{ color: 'var(--accent)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 'var(--s-1)' }}
               >
-                <Icon icon={ExternalLink} size="sm" /> OPEN
+                <Icon icon={ExternalLink} size="sm" /> Open
               </a>
             </Row>
           </SettingRow>

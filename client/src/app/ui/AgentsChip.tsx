@@ -1,5 +1,5 @@
 import { Bot } from 'lucide-react';
-import { Icon } from '../../components/primitives/index.js';
+import { Icon, Tooltip } from '../../components/primitives/index.js';
 
 /**
  * "N agents": how many helpers a Claude session is running right now. Renders
@@ -16,16 +16,17 @@ export function AgentsChip({ count, onClick }: { count: number; onClick?: () => 
   );
   if (onClick) {
     return (
-      <button
-        type="button"
-        className="argus-agents-chip"
-        data-testid="agents-chip"
-        title="Running agents"
-        onClick={(e) => { e.stopPropagation(); onClick(); }}
-      >
-        {body}
-      </button>
+      <Tooltip content="Running agents">
+        <button
+          type="button"
+          className="argus-agents-chip"
+          data-testid="agents-chip"
+          onClick={(e) => { e.stopPropagation(); onClick(); }}
+        >
+          {body}
+        </button>
+      </Tooltip>
     );
   }
-  return <span className="argus-agents-chip" data-testid="agents-chip" title="Running agents">{body}</span>;
+  return <Tooltip content="Running agents"><span className="argus-agents-chip" data-testid="agents-chip">{body}</span></Tooltip>;
 }

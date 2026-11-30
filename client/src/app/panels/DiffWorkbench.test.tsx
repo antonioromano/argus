@@ -108,7 +108,7 @@ describe('DiffWorkbench revert', () => {
     undoDiscard.mockResolvedValue({ success: true });
     await render();
 
-    act(() => { byText('ROLLBACK')!.click(); });
+    act(() => { byText('Rollback')!.click(); });
     await flush();
 
     expect(discardPatch).toHaveBeenCalledTimes(1);
@@ -126,7 +126,7 @@ describe('DiffWorkbench revert', () => {
   it('keeps the Undo offer for 10 seconds', async () => {
     discardPatch.mockResolvedValue({ success: true, undoId: 'u-2' });
     await render();
-    act(() => { byText('ROLLBACK')!.click(); });
+    act(() => { byText('Rollback')!.click(); });
     await flush();
 
     await advance(9000);
@@ -139,7 +139,7 @@ describe('DiffWorkbench revert', () => {
   it('a failed discard shows an inline error and offers no Undo', async () => {
     discardPatch.mockRejectedValue(new ApiError(400, 'patch does not apply'));
     await render();
-    act(() => { byText('ROLLBACK')!.click(); });
+    act(() => { byText('Rollback')!.click(); });
     await flush();
 
     const alert = container.querySelector('[role="alert"]');
@@ -151,7 +151,7 @@ describe('DiffWorkbench revert', () => {
     discardPatch.mockResolvedValue({ success: true, undoId: 'u-3' });
     undoDiscard.mockRejectedValue(new ApiError(404, 'Undo window expired or not found'));
     await render();
-    act(() => { byText('ROLLBACK')!.click(); });
+    act(() => { byText('Rollback')!.click(); });
     await flush();
     act(() => { byText('Undo')!.click(); });
     await flush();

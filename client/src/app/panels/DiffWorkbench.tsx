@@ -321,7 +321,7 @@ export function DiffWorkbench({ session, onClose, initialFile, onOpenInEditor }:
         }}
       >
         <Icon icon={GitBranch} size="md" color="var(--dirty)" />
-        <div className="eyebrow" style={{ color: 'var(--accent)' }}>ARGUS · DIFF</div>
+        <div className="eyebrow" style={{ color: 'var(--accent)' }}>Argus · Diff</div>
         <Text mono size="body" tone="default">
           {session.name}
         </Text>
@@ -332,13 +332,13 @@ export function DiffWorkbench({ session, onClose, initialFile, onOpenInEditor }:
             onClick={() => setViewMode('split')}
             style={modeBtn(viewMode === 'split')}
           >
-            <Icon icon={SplitSquareHorizontal} size="sm" /> SPLIT
+            <Icon icon={SplitSquareHorizontal} size="sm" /> Split
           </button>
           <button
             onClick={() => setViewMode('unified')}
             style={modeBtn(viewMode === 'unified')}
           >
-            <Icon icon={AlignLeft} size="sm" /> UNIFIED
+            <Icon icon={AlignLeft} size="sm" /> Unified
           </button>
         </div>
         <IconButton icon={RefreshCw} label="Refresh" size="sm" onClick={refresh} />
@@ -418,7 +418,7 @@ export function DiffWorkbench({ session, onClose, initialFile, onOpenInEditor }:
             return (
               <div key={src}>
                 <div className="eyebrow" style={{ padding: 'var(--s-3) var(--s-4) var(--s-1)', color: 'var(--fg-3)' }}>
-                  {src.toUpperCase()} · {grp.length}
+                  {src[0].toUpperCase() + src.slice(1)} · {grp.length}
                 </div>
                 {grp.map((f) => {
                   const id = f.id;
@@ -476,9 +476,9 @@ export function DiffWorkbench({ session, onClose, initialFile, onOpenInEditor }:
                         <Text mono size="caption" tone={sel ? 'accent' : 'default'} truncate style={{ flex: 1 }}>
                           {f.path}
                         </Text>
-                        {f.source === 'untracked' && <span className="eyebrow" style={{ color: 'var(--accent)' }}>UNTRACKED</span>}
-                        {f.source !== 'untracked' && f.isNew && <span className="eyebrow" style={{ color: 'var(--accent)' }}>NEW</span>}
-                        {f.isDeleted && <span className="eyebrow" style={{ color: 'var(--danger)' }}>DEL</span>}
+                        {f.source === 'untracked' && <span className="eyebrow" style={{ color: 'var(--accent)' }}>Untracked</span>}
+                        {f.source !== 'untracked' && f.isNew && <span className="eyebrow" style={{ color: 'var(--accent)' }}>New</span>}
+                        {f.isDeleted && <span className="eyebrow" style={{ color: 'var(--danger)' }}>Deleted</span>}
                         {f.source !== 'untracked' && !isHovered && (
                           <>
                             <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--t-micro)', color: 'var(--ok)' }}>+{f.add}</span>
@@ -487,7 +487,7 @@ export function DiffWorkbench({ session, onClose, initialFile, onOpenInEditor }:
                         )}
                         {f.source === 'unstaged' && isHovered && (
                           <SidebarChipButton
-                            label={isReverting ? 'REVERTING…' : 'REVERT'}
+                            label={isReverting ? 'Reverting…' : 'Revert'}
                             icon={RotateCcw}
                             tone="danger"
                             busy={isReverting}
@@ -498,7 +498,7 @@ export function DiffWorkbench({ session, onClose, initialFile, onOpenInEditor }:
                         {f.source === 'untracked' && isHovered && (
                           <>
                             <SidebarChipButton
-                              label={stagingPath === f.path ? 'STAGING…' : 'STAGE'}
+                              label={stagingPath === f.path ? 'Staging…' : 'Stage'}
                               icon={Plus}
                               tone="accent"
                               busy={stagingPath === f.path}
@@ -506,7 +506,7 @@ export function DiffWorkbench({ session, onClose, initialFile, onOpenInEditor }:
                               onActivate={() => stageUntracked(f.path)}
                             />
                             <SidebarChipButton
-                              label={ignoringPath === f.path ? 'IGNORING…' : 'IGNORE'}
+                              label={ignoringPath === f.path ? 'Ignoring…' : 'Ignore'}
                               icon={EyeOff}
                               tone="muted"
                               busy={ignoringPath === f.path}
@@ -517,7 +517,7 @@ export function DiffWorkbench({ session, onClose, initialFile, onOpenInEditor }:
                         )}
                         {f.source === 'staged' && (
                           <SidebarChipButton
-                            label={unstagingPath === f.path ? 'UNSTAGING…' : 'UNSTAGE'}
+                            label={unstagingPath === f.path ? 'Unstaging…' : 'Unstage'}
                             icon={Minus}
                             tone="muted"
                             busy={unstagingPath === f.path}
@@ -750,7 +750,7 @@ function CommitPopover({ message, onMessageChange, onCancel, onSubmit, onSubmitA
       }}
     >
       <div className="eyebrow" style={{ color: 'var(--accent)' }}>
-        COMMIT · {blockCount} BLOCK{blockCount === 1 ? '' : 'S'} IN {fileCount} FILE{fileCount === 1 ? '' : 'S'}
+        Commit · {blockCount} block{blockCount === 1 ? '' : 's'} in {fileCount} file{fileCount === 1 ? '' : 's'}
       </div>
       <textarea
         autoFocus

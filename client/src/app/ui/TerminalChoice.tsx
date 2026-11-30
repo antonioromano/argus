@@ -56,7 +56,6 @@ export function TerminalChoice({
                     padding: '0 var(--s-1)',
                     fontSize: 'var(--t-eyebrow)',
                     fontWeight: 500,
-                    textTransform: 'uppercase',
                     border: '1px solid currentColor',
                     borderRadius: 'var(--r-2)',
                     opacity: 0.65,

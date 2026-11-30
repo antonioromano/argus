@@ -4,14 +4,14 @@ import { DEFAULT_CONFIG, type AppConfig, type Profile } from '@argus/shared';
 import { Button, Icon, Section, Segmented, SettingRow, Sheet, TextInput, Toggle } from '../../components/primitives/index.js';
 import { useTheme } from '../../context/theme-context.js';
 import { ColorThemePicker } from '../overlays/settings/panes/ColorThemePicker.js';
-import { QuickActionPreview } from '../overlays/QuickActionSheet.js';
-import { QuickActionPicker } from '../ui/QuickActionPicker.js';
+import { QuickActionPreview } from '../overlays/QuickActionPreview.js';
+import { QuickActionsPicker } from '../ui/QuickActionsPicker.js';
 import { WaitingStylePreview } from '../ui/WaitingStylePreview.js';
 import { UsageChip } from '../ui/UsageChip.js';
 import { ThresholdSteppers, UsagePartPills } from '../overlays/settings/panes/ShellHeaderPane.js';
 import { previewData } from '../overlays/settings/panes/usageMeterSettings.js';
 import { DEFAULT_WARN_CONTEXT, DEFAULT_WARN_PLAN, normalizeParts, usageMeterView } from '../../utils/usageFormat.js';
-import { DEFAULT_TILE_QUICK_ACTION, tileActionMeta } from '../../constants/tileActions.js';
+import { pinnedQuickActions, tileActionMeta } from '../../constants/tileActions.js';
 import {
   CODE_FONT_PRESETS, DEFAULT_CODE_FONT_PX, DEFAULT_UI_FONT_PX, DENSITY_OPTIONS, INDICATOR_OPTIONS,
   LAYOUT_OPTIONS, THEME_OPTIONS, UI_FONT_PRESETS, VIEW_OPTIONS, WAITING_OPTIONS, fontPreset,
@@ -98,7 +98,7 @@ export function ProfileSheet({ mode, profile, fromUpgrade, config, onConfig, onI
 
   return (
     <Sheet
-      eyebrow={guided ? 'SET UP YOUR PROFILE' : 'YOUR PROFILE'}
+      eyebrow={guided ? 'Set up your profile' : 'Your profile'}
       title={profile.name}
       width={920}
       onClose={guided ? onCancel : onDone}
@@ -188,11 +188,18 @@ function StepBody({ id, profile, fromUpgrade, config, onConfig, onIdentity }: {
         <Card>
           <SettingRow label="Live preview" hint="Updates as you choose">
             <div style={{ width: 380 }}>
-              <QuickActionPreview action={v('tileQuickAction')} runningIndicator={v('tileRunningIndicator')} />
+              <QuickActionPreview
+                actions={pinnedQuickActions(config.tileQuickActions)}
+                terminalKind={v('showTerminalBadge') ? 'universal' : undefined}
+                runningIndicator={v('tileRunningIndicator')}
+              />
             </div>
           </SettingRow>
-          <SettingRow label="Quick action" hint="One button pinned in every session header">
-            <QuickActionPicker value={v('tileQuickAction')} defaultAction={DEFAULT_TILE_QUICK_ACTION} onChange={(tileQuickAction) => onConfig({ tileQuickAction })} />
+          <SettingRow label="Terminal badge" hint="Universal, Advanced or Native by the session name">
+            <Toggle checked={v('showTerminalBadge')} onChange={(showTerminalBadge) => onConfig({ showTerminalBadge })} />
+          </SettingRow>
+          <SettingRow label="Quick actions" hint="Up to 4, pinned in every session header. Drag to reorder">
+            <QuickActionsPicker value={pinnedQuickActions(config.tileQuickActions)} onChange={(tileQuickActions) => onConfig({ tileQuickActions })} />
           </SettingRow>
           <SettingRow label="Running indicator" hint="A hairline while an agent works">
             <Segmented label="Running indicator" value={v('tileRunningIndicator')} options={INDICATOR_OPTIONS} onChange={(tileRunningIndicator) => onConfig({ tileRunningIndicator })} />
@@ -248,7 +255,7 @@ function StepBody({ id, profile, fromUpgrade, config, onConfig, onIdentity }: {
           <p className="argus-profile-purpose">Your profile is saved; other windows follow it. Add more profiles from your avatar.</p>
           <Card>
             <SettingRow label="Theme"><span className="argus-profile-summary">{paletteModeName(palette, theme)}</span></SettingRow>
-            <SettingRow label="Quick action"><span className="argus-profile-summary">{tileActionMeta(v('tileQuickAction')).label}</span></SettingRow>
+            <SettingRow label="Quick actions"><span className="argus-profile-summary">{pinnedQuickActions(config.tileQuickActions).map((id) => tileActionMeta(id).label).join(', ') || 'None'}</span></SettingRow>
             <SettingRow label="Sessions open in"><span className="argus-profile-summary">{v('defaultSessionView') === 'chat' ? 'Chat' : 'Terminal'}</span></SettingRow>
           </Card>
         </>
@@ -268,13 +275,13 @@ function UsageStep({ config, onConfig }: { config: AppConfig; onConfig: (patch: 
   const on = config.showUsageMeter !== false;
   const view = usageMeterView(config);
   const sample = previewData('claude', ctx, plan, now);
-  const action = config.tileQuickAction ?? DEFAULT_TILE_QUICK_ACTION;
   return (
     <Card>
       <SettingRow label="Live preview" hint="Drag the sliders to try the warning colors">
         <div className="argus-profile-usage-preview">
           <QuickActionPreview
-            action={action}
+            actions={pinnedQuickActions(config.tileQuickActions)}
+            terminalKind={config.showTerminalBadge !== false ? 'universal' : undefined}
             runningIndicator={config.tileRunningIndicator ?? 'hairline'}
             chip={view && <UsageChip agentType="claude" usage={sample.usage} plan={sample.plan} view={view} now={now} />}
           />
