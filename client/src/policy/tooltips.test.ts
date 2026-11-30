@@ -65,4 +65,44 @@ describe('tooltip and dropdown policy', () => {
     );
     expect(hits).toEqual([]);
   });
+
+  it('an icon-only button under a <Tooltip> still has an accessible name', () => {
+    // A tooltip only describes; a button with no text needs aria-label too.
+    const onlyJsx = (e: ts.Expression): boolean =>
+      ts.isJsxElement(e) || ts.isJsxSelfClosingElement(e) || ts.isJsxFragment(e)
+      || (ts.isParenthesizedExpression(e) && onlyJsx(e.expression))
+      || (ts.isConditionalExpression(e) && onlyJsx(e.whenTrue) && onlyJsx(e.whenFalse))
+      || (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && onlyJsx(e.right));
+    const hasText = (el: ts.JsxElement): boolean => {
+      let found = false;
+      const v = (n: ts.Node) => {
+        if (found) return;
+        if (ts.isJsxText(n) && n.text.trim()) found = true;
+        else if (ts.isJsxExpression(n) && n.expression && !onlyJsx(n.expression)) found = true;
+        else ts.forEachChild(n, v);
+      };
+      el.children.forEach(v);
+      return found;
+    };
+    const hits: string[] = [];
+    for (const path of sourceFiles(CLIENT_SRC)) {
+      const src = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const visit = (n: ts.Node) => {
+        if (ts.isJsxElement(n) && n.openingElement.tagName.getText(src) === 'Tooltip') {
+          for (const c of n.children) {
+            const o = ts.isJsxElement(c) ? c.openingElement : ts.isJsxSelfClosingElement(c) ? c : null;
+            if (!o || o.tagName.getText(src) !== 'button') continue;
+            const names = o.attributes.properties.map((a) => (ts.isJsxAttribute(a) ? a.name.getText(src) : ''));
+            if (names.includes('aria-label') || names.includes('aria-labelledby')) continue;
+            if (ts.isJsxElement(c) && hasText(c)) continue;
+            hits.push(`${relative(CLIENT_SRC, path)}:${src.getLineAndCharacterOfPosition(o.getStart(src)).line + 1}`);
+          }
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(src);
+    }
+    expect(hits).toEqual([]);
+  });
 });
+

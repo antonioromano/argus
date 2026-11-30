@@ -197,7 +197,7 @@ function shown(region: Element) {
     plan: !!region.querySelector('[data-part="plan"]'),
     ctx: !!region.querySelector('[data-part="ctx"]'),
     pills: !!region.querySelector('[data-testid="pr-chip"]'),
-    status: (region.textContent ?? '').includes('WAITING'),
+    status: (region.textContent ?? '').includes('Waiting'),
     badge: !!region.querySelector('[data-testid="terminal-badge"]'),
   };
 }
@@ -300,7 +300,7 @@ describe('Mosaic tile header (F12)', () => {
     }
     const tip = document.querySelector('[data-testid="shed-tooltip"]');
     expect(tip).not.toBeNull();
-    expect(tip!.textContent).toContain('WAITING');
+    expect(tip!.textContent).toContain('Waiting');
     expect(tip!.textContent).toContain('#74');
     expect(tip!.textContent).toContain('argus/f10-argus-header-overflow');
     expect(tip!.textContent).toContain('52%');

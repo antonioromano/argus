@@ -91,7 +91,7 @@ export function ElectronToolbar({
 
         {mosaicOrientation && onToggleMosaicOrientation && (
           <Tooltip content={mosaicOrientation === 'vertical' ? 'Arrange sessions side by side' : 'Stack sessions vertically'}>
-            <button onClick={onToggleMosaicOrientation} style={iconBtn()}>
+            <button onClick={onToggleMosaicOrientation} style={iconBtn()} aria-label={mosaicOrientation === 'vertical' ? 'Arrange sessions side by side' : 'Stack sessions vertically'}>
               {/* The icon shows the layout you switch TO, like the theme toggle. */}
               {mosaicOrientation === 'vertical'
                 ? <Icon icon={Columns2} size="md" />
@@ -116,13 +116,13 @@ export function ElectronToolbar({
         )}
 
         <Tooltip content={isDark ? 'Switch to light mode' : 'Switch to dark mode'}>
-          <button onClick={onToggleTheme} style={iconBtn()}>
+          <button onClick={onToggleTheme} style={iconBtn()} aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}>
             {isDark ? <Icon icon={Sun} size="md" /> : <Icon icon={Moon} size="md" />}
           </button>
         </Tooltip>
 
         <Tooltip content="Settings">
-          <button onClick={onOpenSettings} style={iconBtn()}>
+          <button onClick={onOpenSettings} style={iconBtn()} aria-label="Settings">
             <Icon icon={Settings} size="md" />
           </button>
         </Tooltip>
