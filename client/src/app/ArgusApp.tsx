@@ -1156,6 +1156,12 @@ function DesktopInner() {
 
   const sessionMenuActions = {
     onOpen: openSessionGuarded,
+    onCopyPath: (s: SessionInfo) => {
+      navigator.clipboard.writeText(s.folderPath).then(
+        () => pushToast('Path copied', 'ok'),
+        () => pushToast('Couldn’t copy to the clipboard', 'warn'),
+      );
+    },
     onKill: requestKill,
     onRestart: setPendingRestart,
     onResume: resumeSession,

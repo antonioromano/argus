@@ -53,6 +53,18 @@ describe('buildSessionMenuItems', () => {
     expect(onEditIdentity).toHaveBeenCalledWith(session);
   });
 
+  it('offers Copy Path right after rename, only when the surface wires it', () => {
+    expect(ids(buildSessionMenuItems(session, actions()))).not.toContain('copy-path');
+    const onCopyPath = vi.fn();
+    const entries = buildSessionMenuItems(session, actions({ onCopyPath }));
+    const order = ids(entries);
+    expect(order[order.indexOf('rename') + 1]).toBe('copy-path');
+    const item = entries.find((e) => 'id' in e && e.id === 'copy-path') as { label: string; onClick: () => void };
+    expect(item.label).toBe('Copy Path');
+    item.onClick();
+    expect(onCopyPath).toHaveBeenCalledWith(session);
+  });
+
   it('omits minimize on surfaces that cannot minimize', () => {
     expect(ids(buildSessionMenuItems(session, actions()))).not.toContain('minimize');
     expect(ids(buildSessionMenuItems(session, actions({ onToggleMinimize: vi.fn() })))).toContain('minimize');

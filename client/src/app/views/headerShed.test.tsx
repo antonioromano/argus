@@ -32,7 +32,7 @@ const QUICK_PX = 24;
 const WINDOW_BUTTONS = 4;
 const PX_PER_CHAR = 7;
 const isRegion = (el: Element) => el.getAttribute('data-testid') === 'tile-info' || el.getAttribute('data-testid') === 'focus-info';
-const isName = (el: Element) => el.getAttribute('aria-label')?.startsWith('Copy path') ?? false;
+const isName = (el: Element) => el.getAttribute('aria-label')?.startsWith('Rename') ?? false;
 const pieceWidth = (el: Element) => (el.textContent ?? '').length * PX_PER_CHAR + 12 + 8;
 const fixedWidth = (region: Element) =>
   [...region.children].filter((c) => !isName(c)).reduce((sum, c) => sum + pieceWidth(c), 0);

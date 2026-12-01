@@ -50,7 +50,7 @@ function allActions(): SessionMenuActions {
   return {
     onRename: vi.fn(), onOpen: vi.fn(), onKill: vi.fn(), onRestart: vi.fn(),
     onFocusDiff: vi.fn(), onFocusExplorer: vi.fn(), onFocusTerminal: vi.fn(),
-    onEditIdentity: vi.fn(), onToggleMinimize: vi.fn(), onMoveToNewWindow: vi.fn(),
+    onCopyPath: vi.fn(), onEditIdentity: vi.fn(), onToggleMinimize: vi.fn(), onMoveToNewWindow: vi.fn(),
     onMergeAllHere: vi.fn(), canMergeAllHere: true, onClone: vi.fn(),
     onMerge: vi.fn(), canMerge: yes, onHandoff: vi.fn(), onChain: vi.fn(),
     onFinish: vi.fn(), canFinish: yes, onMarkDone: vi.fn(), canMarkDone: yes,

@@ -183,7 +183,6 @@ export function Focus({
   onOpenSearch,
   onCloseSearch,
 }: FocusProps) {
-  const [copied, setCopied] = useState(false);
   const sessionMenu = useSessionMenu();
   const [terminalFocused, setTerminalFocused] = useState(false);
   const [sidePanelWidth, setSidePanelWidth] = useState<number>(readStoredWidth);
@@ -358,24 +357,18 @@ export function Focus({
                   style={{ flex: '0 1 260px', fontSize: 'var(--t-sm)' }}
                 />
               ) : (
-              <Tooltip content={<ShedTooltip hint="Click to copy path · right-click for actions" rows={shedRows(headerInfo, shed)} />}>
+              <Tooltip content={<ShedTooltip hint="Click to rename · right-click for actions" rows={shedRows(headerInfo, shed)} />}>
                 <span
                   ref={nameRef}
                   role="button"
                   tabIndex={0}
-                  aria-label={copied ? 'Path copied' : `Copy path ${active.folderPath}`}
+                  aria-label={`Rename ${shellLabel(active)}`}
                   onContextMenu={(e) => sessionMenu.openMenu(active, e, 'focus')}
-                  onClick={() => {
-                    void navigator.clipboard.writeText(active.folderPath);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1200);
-                  }}
+                  onClick={() => sessionMenu.beginRename(active.id, 'focus')}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      void navigator.clipboard.writeText(active.folderPath);
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 1200);
+                      sessionMenu.beginRename(active.id, 'focus');
                     }
                   }}
                   style={{
@@ -386,11 +379,11 @@ export function Focus({
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                     cursor: 'pointer',
-                    color: copied ? 'var(--accent)' : 'var(--fg-0)',
+                    color: 'var(--fg-0)',
                     minWidth: 0,
                   }}
                 >
-                  {copied ? 'Copied path' : shellLabel(active)}
+                  {shellLabel(active)}
                 </span>
               </Tooltip>
               )}

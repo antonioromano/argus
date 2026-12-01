@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import type { SessionInfo, MosaicWaitingStyle, MosaicOrientation, TileQuickAction, TileRunningIndicator, TerminalEngine, AgentDefinition } from '@argus/shared';
 import type { Socket } from 'socket.io-client';
 import type { ClientToServerEvents, ServerToClientEvents } from '@argus/shared';
-import { Square as SquareIcon, CircleX, Minus, Check, Maximize2, MoreHorizontal } from 'lucide-react';
+import { Square as SquareIcon, CircleX, Minus, Maximize2, MoreHorizontal } from 'lucide-react';
 import { AgentGlyph } from '../ui/AgentGlyph.js';
 import { ShellGitChip } from '../ui/ShellGitChip.js';
 import { UsageChip } from '../ui/UsageChip.js';
@@ -23,7 +23,7 @@ import { resolveAgentDef } from '../../constants/builtinAgents.js';
 import { ModalPlaceholder } from '../ui/ModalPlaceholder.js';
 import { useFullScreenSuppressed } from '../../hooks/useFullScreenSuppressed.js';
 import { useOverlayHidden } from '../../hooks/useOverlayHidden.js';
-import { StatusDot, EmptyState, ErrorState, IconButton, Tooltip, Icon, Button } from '../../components/primitives/index.js';
+import { StatusDot, EmptyState, ErrorState, IconButton, Tooltip, Button } from '../../components/primitives/index.js';
 import { STATUS_LABELS } from '../../constants/status.js';
 import { DEFAULT_TILE_QUICK_ACTIONS, tileActionMeta } from '../../constants/tileActions.js';
 import { TerminalBadge } from '../ui/TerminalBadge.js';
@@ -800,7 +800,6 @@ function MosaicTileInner({
   dragHandleListeners?: ReturnType<typeof useSortable>['listeners'];
   dragHandleAttributes?: ReturnType<typeof useSortable>['attributes'];
 }) {
-  const [copied, setCopied] = useState(false);
   const sessionMenu = useSessionMenu();
   const modalOpen = useFullScreenSuppressed();
   // A partial surface (popover, launch card) hides this tile's native overlay
@@ -828,7 +827,7 @@ function MosaicTileInner({
     shellLabel(session), !!groupColor, session.hasGitChanges, renaming, shedKey(headerInfo), quickActions.join(','),
   ].join('|'), quickActions.length);
   const showPills = shed < SHED.pills;
-  const nameHint = 'Click to copy path · right-click for actions';
+  const nameHint = 'Click to rename · right-click for actions';
   // Capture autoFocus at mount: true means this tile is being restored from the
   // minimized row and should skip the staggered entrance animation (which would
   // make it a ghost for up to idx*40ms due to the `backwards` fill mode delay).
@@ -846,12 +845,7 @@ function MosaicTileInner({
     }
     prevNotified.current = !!isNotified;
   }, [isNotified]);
-  const doCopy = () => {
-    void navigator.clipboard.writeText(session.folderPath);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1200);
-  };
-  const copyPath = (e: React.MouseEvent) => { e.stopPropagation(); doCopy(); };
+  const startRename = () => sessionMenu.beginRename(session.id, 'tile');
 
   // Menu and tooltip labels come from the live binding, so a rebind in settings
   // cannot leave the ⋯ menu advertising a key that no longer does anything.
@@ -924,14 +918,13 @@ function MosaicTileInner({
                 role="button"
                 tabIndex={0}
                 className="argus-tile-name"
-                aria-label={copied ? 'Path copied' : `Copy path ${session.folderPath}`}
-                onClick={copyPath}
+                aria-label={`Rename ${shellLabel(session)}`}
+                onClick={(e) => { e.stopPropagation(); startRename(); }}
                 onContextMenu={(e) => sessionMenu.openMenu(session, e, 'tile')}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); doCopy(); } }}
-                style={{ color: copied ? 'var(--accent)' : 'var(--fg-0)' }}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); startRename(); } }}
+                style={{ color: 'var(--fg-0)' }}
               >
-                {copied && <Icon icon={Check} size="sm" strokeWidth={2} style={{ flexShrink: 0 }} />}
-                {copied ? 'Copied path' : shellLabel(session)}
+                {shellLabel(session)}
               </span>
             </Tooltip>
           )}

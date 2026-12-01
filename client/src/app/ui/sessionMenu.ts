@@ -1,4 +1,4 @@
-import { CircleX, History, Minus, Maximize2, ArrowDownToLine, Copy, GitBranch, FolderOpen, SquareTerminal, RotateCcw, CheckCircle2, Bug, Pencil, AppWindow, Combine, Flag, Forward, Link2, EyeOff, Palette, type LucideIcon } from 'lucide-react';
+import { CircleX, History, Minus, Maximize2, ArrowDownToLine, Copy, GitBranch, FolderOpen, SquareTerminal, RotateCcw, CheckCircle2, Bug, Pencil, AppWindow, Combine, Flag, Forward, Link2, EyeOff, Palette, ClipboardCopy, type LucideIcon } from 'lucide-react';
 import type { SessionInfo } from '@argus/shared';
 import type { ContextMenuEntry } from '../../components/primitives/index.js';
 import type { ShortcutActionId } from '../../keyboard/registry.js';
@@ -16,6 +16,8 @@ export interface SessionMenuActions {
   onRename: (session: SessionInfo) => void;
   /** "Color & emoji…": opens the identity editor. Absent → no entry (mobile). */
   onEditIdentity?: (session: SessionInfo) => void;
+  /** "Copy Path": puts the session's folder on the clipboard. Absent → no entry. */
+  onCopyPath?: (session: SessionInfo) => void;
   onOpen: (id: string) => void;
   onKill: (session: SessionInfo) => void;
   onRestart: (session: SessionInfo) => void;
@@ -93,6 +95,7 @@ export function buildSessionMenuItems(
     { separator: true },
     { header: 'Session' },
     { id: 'rename', label: 'Rename Session…', icon: Pencil, onClick: () => a.onRename(session) },
+    ...(a.onCopyPath ? [{ id: 'copy-path', label: 'Copy Path', icon: ClipboardCopy, onClick: () => a.onCopyPath!(session) }] : []),
     ...(a.onEditIdentity ? [{ id: 'identity', label: 'Color & Emoji…', icon: Palette, onClick: () => a.onEditIdentity!(session) }] : []),
     ...(a.onToggleMinimize ? [{ id: 'minimize', label: 'Minimize', icon: Minus, onClick: () => a.onToggleMinimize!(session.id) }] : []),
     ...(a.onMoveToNewWindow ? [{ id: 'move-new-window', label: 'Move to New Window', icon: AppWindow, onClick: () => a.onMoveToNewWindow!(session) }] : []),
