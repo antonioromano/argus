@@ -894,7 +894,10 @@ body {
 /* ── Stable collapsed ── */
 .argus-sidebar[data-collapsed="true"] {
   width: var(--w-rail);
-  padding-bottom: 9px; /* 3px less than default 12px lets settings land at exact vbox position */
+  padding-inline: 0;
+  border-right-width: 0;
+  /* Nothing left on screen to reach: keep its contents out of the tab order. */
+  visibility: hidden;
 }
 .argus-sidebar[data-collapsed="true"] .argus-sidebar-row { justify-content: center; gap: 0; }
 .argus-sidebar[data-collapsed="true"] .argus-sidebar-row > .argus-sidebar-label,
@@ -971,7 +974,9 @@ body {
 /* ── Collapse phase 2: sidebar shrinks; tree + vbox heights via inline JS ── */
 .argus-sidebar[data-animating="collapsing-2"] {
   width: var(--w-rail);
-  transition: width var(--motion-sidebar-collapse) var(--ease-sidebar-collapse);
+  padding-inline: 0;
+  transition: width var(--motion-sidebar-collapse) var(--ease-sidebar-collapse),
+              padding-inline var(--motion-sidebar-collapse) var(--ease-sidebar-collapse);
 }
 .argus-sidebar[data-animating="collapsing-2"] .argus-sidebar-row > .argus-sidebar-label,
 .argus-sidebar[data-animating="collapsing-2"] .argus-sidebar-row > .argus-sidebar-count,

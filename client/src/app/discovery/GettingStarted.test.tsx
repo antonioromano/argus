@@ -97,16 +97,15 @@ describe('GettingStarted', () => {
     expect(disc.discovery.checklistDismissed).toBe(false);
   });
 
-  it('collapsed: shows a rail row with the count that expands the sidebar', () => {
-    const onExpand = vi.fn();
-    render({ disc: fakeDisc({ ...started, checklistDone: ['inbox'] }), collapsed: true, onExpand });
-    expect(container.querySelector('.argus-checklist')).toBeNull();
-    act(() => button('Getting started · 1 of 4').click());
-    expect(onExpand).toHaveBeenCalledOnce();
+  it('collapsed: renders nothing (the sidebar takes no space)', () => {
+    render({ disc: fakeDisc({ ...started, checklistDone: ['inbox'] }), collapsed: true });
+    expect(container.innerHTML).toBe('');
   });
 
-  it('collapsed: no rail row once dismissed', () => {
-    render({ disc: fakeDisc({ ...started, checklistDismissed: true }), collapsed: true });
-    expect(container.querySelector('.argus-checklist-rail')).toBeNull();
+  it('openChecklist also expands a collapsed sidebar, so the checklist can show', () => {
+    const onExpand = vi.fn();
+    render({ disc: fakeDisc({ ...EMPTY_DISCOVERY }), collapsed: true, onExpand });
+    act(() => openChecklist());
+    expect(onExpand).toHaveBeenCalledOnce();
   });
 });

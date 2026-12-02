@@ -94,10 +94,12 @@ export function Sidebar({ version, ngrokConnected, sessionTree, inspector, check
 
   const doCollapse = () => {
     clearTimers();
+    // Stored up front, not when the animation settles: the write is what tells
+    // the other windows (a `storage` event) to collapse theirs, in step.
+    try { localStorage.setItem(COLLAPSE_KEY, '1'); } catch { /* ignore */ }
     // Reduce motion: no choreography, so no phase timers to wait out.
     if (prefersReducedMotion()) {
       setCollapsed(true);
-      try { localStorage.setItem(COLLAPSE_KEY, '1'); } catch { /* ignore */ }
       return;
     }
     const fade = motionMs('--motion-sidebar-fade', 420);
@@ -149,16 +151,15 @@ export function Sidebar({ version, ngrokConnected, sessionTree, inspector, check
       if (treeRef.current) treeRef.current.style.cssText = '';
       clearVboxAnim();
       setCollapsed(true);
-      try { localStorage.setItem(COLLAPSE_KEY, '1'); } catch { /* ignore */ }
       setAnimating(null);
     }, fade + shrink));
   };
 
   const doExpand = () => {
     clearTimers();
+    try { localStorage.setItem(COLLAPSE_KEY, '0'); } catch { /* ignore */ }
     if (prefersReducedMotion()) {
       setCollapsed(false);
-      try { localStorage.setItem(COLLAPSE_KEY, '0'); } catch { /* ignore */ }
       return;
     }
     const grow = motionMs('--motion-sidebar-expand', 450);
@@ -183,7 +184,6 @@ export function Sidebar({ version, ngrokConnected, sessionTree, inspector, check
     }
 
     setCollapsed(false);
-    try { localStorage.setItem(COLLAPSE_KEY, '0'); } catch { /* ignore */ }
     setAnimating('expanding');
 
     // setTimeout(0): let browser paint the pinned-at-0 state, then start transitions.
@@ -298,6 +298,33 @@ export function Sidebar({ version, ngrokConnected, sessionTree, inspector, check
   useEffect(() => {
     if (toggleRequest) toggleRef.current?.();
   }, [toggleRequest]);
+
+  // Every window follows a collapse or expand made in any of them. All windows
+  // share one origin, so the other windows' writes of COLLAPSE_KEY arrive as
+  // `storage` events (never for this window's own writes, so no echo). A change
+  // that lands mid-animation waits for the animation to settle.
+  const pendingRemote = useRef<boolean | null>(null);
+  const followRef = useRef<((want: boolean) => void) | null>(null);
+  useEffect(() => {
+    followRef.current = (want) => {
+      if (animating !== null) { pendingRemote.current = want; return; }
+      pendingRemote.current = null;
+      if (want === collapsed) return;
+      if (want) doCollapse();
+      else doExpand();
+    };
+  });
+  useEffect(() => {
+    if (animating === null && pendingRemote.current !== null) followRef.current?.(pendingRemote.current);
+  }, [animating]);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== COLLAPSE_KEY || e.newValue === null) return;
+      followRef.current?.(e.newValue === '1');
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   return (
     <aside

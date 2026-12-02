@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Circle, ListChecks, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, Circle, X } from 'lucide-react';
 import type { NgrokStatus } from '@argus/shared';
-import { Icon, Tooltip } from '../../components/primitives/index.js';
+import { Icon } from '../../components/primitives/index.js';
 import { CHECKLIST_ITEMS, allDone, autoDone, checklistVisible, newlyDone, openChecklistState, type ChecklistId } from './checklist.js';
 import { registerDiscoveryCommands } from './discoveryCommands.js';
 import type { DiscoveryApi } from './useDiscovery.js';
@@ -74,23 +74,10 @@ export interface GettingStartedProps {
   notificationsEnabled: boolean;
   tunnelStatus: NgrokStatus['tunnelStatus'] | undefined;
   onAction: (id: ChecklistId) => void;
-  /** The sidebar is collapsed: show a rail button instead of the card. */
+  /** The sidebar is collapsed (zero width): render nothing. */
   collapsed?: boolean;
   /** Expands the sidebar; the rail button calls it. */
   onExpand?: () => void;
-}
-
-/** Collapsed-sidebar stand-in for the card: one rail row that expands the sidebar. */
-export function GettingStartedRail({ done, onExpand }: { done: readonly string[]; onExpand?: () => void }) {
-  const count = CHECKLIST_ITEMS.filter((i) => done.includes(i.id)).length;
-  const label = `Getting started · ${count} of ${CHECKLIST_ITEMS.length}`;
-  return (
-    <Tooltip content={label}>
-      <button type="button" className="argus-sidebar-row argus-checklist-rail" aria-label={label} onClick={onExpand}>
-        <Icon icon={ListChecks} size="xl" />
-      </button>
-    </Tooltip>
-  );
 }
 
 /**
@@ -112,9 +99,16 @@ export function GettingStarted({ disc, isMainWindow, liveCount, notificationsEna
   }, [disc, d, isMainWindow, visible, liveCount, notificationsEnabled, tunnelStatus]);
 
   const { patch } = disc;
+  // Opening the checklist also opens a collapsed sidebar: collapsed, the
+  // sidebar takes no space, so the checklist would have nowhere to show.
+  const expandRef = useRef(onExpand);
+  useEffect(() => { expandRef.current = onExpand; });
   useEffect(() => {
     if (!isMainWindow) return;
-    return registerDiscoveryCommands({ openChecklist: () => { void patch((cur) => openChecklistState(cur, Date.now())); } });
+    return registerDiscoveryCommands({ openChecklist: () => {
+      void patch((cur) => openChecklistState(cur, Date.now()));
+      expandRef.current?.();
+    } });
   }, [patch, isMainWindow]);
 
   // "You're set": the render that sees the last tick starts a short linger.
@@ -134,7 +128,8 @@ export function GettingStarted({ disc, isMainWindow, liveCount, notificationsEna
   if (!isMainWindow || (!visible && !lingering)) return null;
   // Collapsed: no room for the card, so keep a rail row that leads back to it.
   // "You're set" has nothing to act on, so it doesn't earn a rail row.
-  if (collapsed) return visible ? <GettingStartedRail done={d.checklistDone} onExpand={onExpand} /> : null;
+  // A collapsed sidebar takes no space, so there is nothing to show here.
+  if (collapsed) return null;
   return (
     <GettingStartedCard
       done={d.checklistDone}

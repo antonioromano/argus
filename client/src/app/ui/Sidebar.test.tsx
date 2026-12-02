@@ -145,6 +145,53 @@ describe('Sidebar — click on the background toggles it', () => {
     }
   });
 
+  const fromOtherWindow = (value: '0' | '1') => act(() => {
+    localStorage.setItem('argus-sidebar-collapsed', value);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'argus-sidebar-collapsed', newValue: value }));
+  });
+
+  it('follows a collapse, then an expand, made in another window', () => {
+    vi.useFakeTimers();
+    try {
+      renderWith();
+      fromOtherWindow('1');
+      act(() => { vi.runAllTimers(); });
+      expect(isCollapsed()).toBe(true);
+      fromOtherWindow('0');
+      act(() => { vi.runAllTimers(); });
+      expect(isCollapsed()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a change from another window during its own animation lands when the animation settles', () => {
+    vi.useFakeTimers();
+    try {
+      renderWith(undefined, 0);
+      renderWith(undefined, 1); // starts collapsing here
+      fromOtherWindow('0');     // other window expanded meanwhile
+      act(() => { vi.runAllTimers(); });
+      act(() => { vi.runAllTimers(); });
+      expect(isCollapsed()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stores the new state as the toggle starts, so other windows follow at once', () => {
+    vi.useFakeTimers();
+    try {
+      renderWith(undefined, 0);
+      renderWith(undefined, 1);
+      expect(localStorage.getItem('argus-sidebar-collapsed')).toBe('1');
+      expect(isCollapsed()).toBe(false); // still animating here
+      act(() => { vi.runAllTimers(); });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('has no collapse button or Settings row of its own', () => {
     renderWith();
     expect(container.querySelector('[aria-label="Collapse sidebar"]')).toBeNull();

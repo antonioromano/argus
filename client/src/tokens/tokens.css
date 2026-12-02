@@ -347,8 +347,8 @@
   --w-sidebar:    220px;  /* sidebar width until dragged */
   --tree-indent:  28px;   /* session-tree leaf indent: lines leaves up under the group label */
 
-  /* Collapsed sidebar rail — wide enough for a scaled icon plus its row padding. */
-  --w-rail: calc(56px * var(--ui-scale));
+  /* Collapsed sidebar: gone entirely. The title bar's View control brings it back. */
+  --w-rail: 0px;
 
   /* Font weights */
   --fw-normal:   400;
