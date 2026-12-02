@@ -1173,6 +1173,7 @@ body {
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .argus-window-target[data-new] { flex: 0 0 180px; }
+.argus-window-shelf[data-alone] .argus-window-target[data-new] { flex: 1 1 0; justify-content: center; }
 .argus-window-target[data-over] {
   border-style: solid;
   border-color: var(--accent);
