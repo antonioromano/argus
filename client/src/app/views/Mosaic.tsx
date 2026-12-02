@@ -47,6 +47,7 @@ import {
   closestCenter,
 } from '@dnd-kit/core';
 import { WindowDropShelf } from './WindowDropShelf.js';
+import { MAX_TILES } from './mosaicTiles.js';
 import { parseWindowDrop, tileCollision, type WindowDropTarget } from './windowDrop.js';
 import type { DragStartEvent, DragEndEvent } from '@dnd-kit/core';
 import {
@@ -148,7 +149,6 @@ interface MosaicProps {
   landingPromo?: LandingPromo;
 }
 
-const MAX_TILES = 12;
 // px beyond the window edge required to count as a deliberate drag-out —
 // distinguishes tear-off from sloppy edge-adjacent in-grid drops.
 const TEAR_OFF_MARGIN = 40;

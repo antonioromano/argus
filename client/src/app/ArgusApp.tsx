@@ -48,7 +48,7 @@ import { SessionMenuProvider } from './ui/SessionMenuProvider.js';
 import { TopToolbar } from './ui/TopToolbar.js';
 import { ViewControl } from './ui/ViewControl.js';
 import { useMinRowHidden } from './views/minRowState.js';
-import { filterSessions } from '../utils/sessionFilter.js';
+import { minimizedRowCount } from './views/mosaicTiles.js';
 import { Mosaic } from './views/Mosaic.js';
 import { Focus } from './views/Focus.js';
 import { Overlay } from './overlays/Overlay.js';
@@ -1078,9 +1078,8 @@ function DesktopInner() {
     await updateConfig({ agentFlags: { ...config.agentFlags, [agentId]: updated } });
   };
 
-  // Same sessions and filter Mosaic sees, so the count matches the chips.
   const minimizedCount = app.view === 'dashboard'
-    ? filterSessions(mosaicSessions, filter).filter((s) => mosaicVis.isMinimized(s.id, groupFilterIds, activeGroupId)).length
+    ? minimizedRowCount(mosaicSessions, filter, mosaicVis.isMinimized, groupFilterIds, activeGroupId)
     : 0;
 
   const headerLeading = (
