@@ -1,30 +1,25 @@
-import { useRef } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { AppWindow, SquarePlus } from 'lucide-react';
 import { Icon } from '../../components/primitives/index.js';
-import { useOverlaySuppression } from '../../hooks/useOverlaySuppression.js';
 import { NEW_WINDOW_DROP_ID, SHELF_DROP_ID, windowDropId, type WindowDropTarget } from './windowDrop.js';
 
 /**
  * "Move to" shelf shown across the top of the Mosaic while a tile is dragged:
  * New window first, then one box per other window.
  *
- * It floats over the top of the grid rather than pushing it down. Pushing would
- * resize every terminal on drag start and again on drop, and each resize is a
- * SIGWINCH that makes agents repaint. A native terminal under it is hidden while
- * the shelf is up (a child NSWindow paints above web content).
+ * It takes its own row and pushes the grid down rather than covering the top
+ * tiles. The cost: every terminal refits once when the drag starts and once on
+ * drop (one SIGWINCH each, so agents repaint). Nothing sits under it, so no
+ * native terminal needs hiding.
  */
 export function WindowDropShelf({ targets }: { targets: WindowDropTarget[] }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useOverlaySuppression(() => ref.current?.getBoundingClientRect() ?? null, { live: true, observe: ref });
   // The row is a droppable too, only so tileCollision knows the pointer is on
   // the shelf (see SHELF_DROP_ID); dropping on its gaps does nothing.
   const { setNodeRef: setRowRef } = useDroppable({ id: SHELF_DROP_ID });
-  const setRefs = (el: HTMLDivElement | null) => { ref.current = el; setRowRef(el); };
   return (
     <div className="argus-window-shelf-anchor">
       <div
-        ref={setRefs}
+        ref={setRowRef}
         className="argus-window-shelf"
         role="group"
         aria-label="Move to window"

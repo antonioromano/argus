@@ -1145,18 +1145,16 @@ body {
   gap: 0;
   padding: 0;
 }
-/* "Move to" shelf over the top of the Mosaic while a tile is dragged
-   (WindowDropShelf). A zero-height sticky anchor, so it never resizes the
-   grid (that would SIGWINCH every terminal) and stays visible when scrolled. */
+/* "Move to" shelf at the top of the Mosaic while a tile is dragged
+   (WindowDropShelf). It takes its own row and the grid shrinks below it, so it
+   never covers a tile; sticky keeps it visible when the Mosaic is scrolled. */
 .argus-window-shelf-anchor {
   position: sticky;
   top: 0;
-  height: 0;
+  flex-shrink: 0;
   z-index: var(--z-sticky);
 }
 .argus-window-shelf {
-  position: absolute;
-  inset: 0 0 auto 0;
   display: flex;
   align-items: stretch;
   gap: var(--s-2);
@@ -1164,7 +1162,6 @@ body {
   padding: var(--s-2);
   background: var(--bg-1);
   border-bottom: 1px solid var(--line-2);
-  box-shadow: var(--shadow-pop);
   animation: argus-fade-in var(--dur-fast) var(--ease);
 }
 .argus-window-shelf-label {
@@ -1190,8 +1187,8 @@ body {
   color: var(--fg-2);
   transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
-.argus-window-target[data-new] { flex: 0 0 180px; }
-.argus-window-shelf[data-alone] .argus-window-target[data-new] { flex: 1 1 0; justify-content: center; }
+/* Every target, New window included, takes an equal share of the row. */
+.argus-window-shelf[data-alone] .argus-window-target[data-new] { justify-content: center; }
 .argus-window-target[data-over] {
   border-style: solid;
   border-color: var(--accent);

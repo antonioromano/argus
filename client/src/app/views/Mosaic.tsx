@@ -40,6 +40,7 @@ import { mosaicLayout } from '../../utils/mosaicLayout.js';
 import {
   DndContext,
   DragOverlay,
+  MeasuringStrategy,
   PointerSensor,
   KeyboardSensor,
   useSensor,
@@ -152,6 +153,7 @@ interface MosaicProps {
 // px beyond the window edge required to count as a deliberate drag-out —
 // distinguishes tear-off from sloppy edge-adjacent in-grid drops.
 const TEAR_OFF_MARGIN = 40;
+const TILE_MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
 
 export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilterIds, activeGroupId, groupColorOf, toggleMinimize, restoreFromFilter, restoreAll, isMinimized, minRowHidden = false, isForeign, foreignLabel, onFocusForeign, onOpenSession, onTearOff, windowTargets, onMoveToWindow, onCreate, onKill, onRestart, onResume, onMarkDone, onMerge, chainCounts, onClone, onFocusDiff, onFocusExplorer, onFocusTerminal, mergingSessionId, onOpenDiff, shortcuts, searchSessionId, onRequestSearch, onCloseSearch, onActiveTerminalChange, notifiedTileId, waitingStyle = 'breathing', quickActions = DEFAULT_TILE_QUICK_ACTIONS, showTerminalBadge = true, runningIndicator = 'hairline', orientation = 'horizontal', defaultTerminalEngine, usageMeter, customAgents, loadError, onRetryLoad, onClearFilter, landingPromo }: MosaicProps) {
   // Availability is resolved once here (not per-tile) so every tile agrees
@@ -515,6 +517,10 @@ export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilter
         <DndContext
           sensors={sensors}
           collisionDetection={tileCollision}
+          // The shelf opens in the flow and pushes the grid down once the drag
+          // has started, so the tiles' drop rects measured at drag start go
+          // stale. Keep measuring while dragging.
+          measuring={TILE_MEASURING}
           onDragStart={handleTileDragStart}
           onDragEnd={handleTileDragEnd}
           onDragCancel={endTileDrag}
