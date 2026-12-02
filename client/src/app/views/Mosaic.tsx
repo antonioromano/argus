@@ -84,6 +84,8 @@ interface MosaicProps {
   isMinimized: (id: string, groupFilterIds: Set<string> | null | undefined, activeGroupId: string | null | undefined) => boolean;
   /** True when a session is owned by a different window (multi-window). */
   isForeign: (id: string) => boolean;
+  /** The minimized row is hidden from the title bar's View control: no chips render. */
+  minRowHidden?: boolean;
   /** Label of the window that owns a foreign session, for the chip badge. */
   foreignLabel: (id: string) => string;
   /** Jump to (focus) the window that owns a foreign session. */
@@ -151,7 +153,7 @@ const MAX_TILES = 12;
 // distinguishes tear-off from sloppy edge-adjacent in-grid drops.
 const TEAR_OFF_MARGIN = 40;
 
-export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilterIds, activeGroupId, groupColorOf, toggleMinimize, restoreFromFilter, restoreAll, isMinimized, isForeign, foreignLabel, onFocusForeign, onOpenSession, onTearOff, windowTargets, onMoveToWindow, onCreate, onKill, onRestart, onResume, onMarkDone, onMerge, chainCounts, onClone, onFocusDiff, onFocusExplorer, onFocusTerminal, mergingSessionId, onOpenDiff, shortcuts, searchSessionId, onRequestSearch, onCloseSearch, onActiveTerminalChange, notifiedTileId, waitingStyle = 'breathing', quickActions = DEFAULT_TILE_QUICK_ACTIONS, showTerminalBadge = true, runningIndicator = 'hairline', orientation = 'horizontal', defaultTerminalEngine, usageMeter, customAgents, loadError, onRetryLoad, onClearFilter, landingPromo }: MosaicProps) {
+export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilterIds, activeGroupId, groupColorOf, toggleMinimize, restoreFromFilter, restoreAll, isMinimized, minRowHidden = false, isForeign, foreignLabel, onFocusForeign, onOpenSession, onTearOff, windowTargets, onMoveToWindow, onCreate, onKill, onRestart, onResume, onMarkDone, onMerge, chainCounts, onClone, onFocusDiff, onFocusExplorer, onFocusTerminal, mergingSessionId, onOpenDiff, shortcuts, searchSessionId, onRequestSearch, onCloseSearch, onActiveTerminalChange, notifiedTileId, waitingStyle = 'breathing', quickActions = DEFAULT_TILE_QUICK_ACTIONS, showTerminalBadge = true, runningIndicator = 'hairline', orientation = 'horizontal', defaultTerminalEngine, usageMeter, customAgents, loadError, onRetryLoad, onClearFilter, landingPromo }: MosaicProps) {
   // Availability is resolved once here (not per-tile) so every tile agrees
   // while the async probe is in flight — a fresh per-tile hook call could
   // resolve availability at different times and momentarily disagree across
@@ -472,6 +474,12 @@ export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilter
   return (
     <div className="grid-bg" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: overflow ? 'auto' : 'hidden' }}>
       {minTiles.length > 0 && (
+        // Stays mounted while hidden so hiding and showing can slide: the
+        // height animates (grid rows 1fr ↔ 0fr) and terminals refit once when
+        // it settles, since their fit is debounced past the last resize.
+        // inert keeps hidden chips out of the tab order.
+        <div className="argus-mosaic-minwrap" data-hidden={minRowHidden || undefined} inert={minRowHidden}>
+        <div className="argus-mosaic-minwrap-inner">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}
@@ -500,6 +508,8 @@ export function Mosaic({ sessions, onReorder, filter, socket, theme, groupFilter
             {draggingChip ? <ChipDragPreview session={draggingChip} /> : null}
           </DragOverlay>
         </DndContext>
+        </div>
+        </div>
       )}
       {activeTiles.length > 0 && (
         <DndContext

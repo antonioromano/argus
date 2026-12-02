@@ -44,7 +44,14 @@ describe('agents display state', () => {
   });
 
   it('the toolbar bar announces the label its colour shows', () => {
-    act(() => root.render(<TopToolbar sessions={[session({ agentsRunning: 1 })]} />));
+    act(() => root.render(<TopToolbar filter="api" sessions={[session({ agentsRunning: 1 })]} />));
     expect(container.querySelector('button[aria-label]')!.getAttribute('aria-label')).toBe('api · Agents');
+  });
+
+  it('the toolbar shows no session squares until a filter is typed', () => {
+    act(() => root.render(<TopToolbar filter="" sessions={[session({})]} />));
+    expect(container.querySelector('button[aria-label]')).toBeNull();
+    act(() => root.render(<TopToolbar filter="nomatch" sessions={[session({})]} />));
+    expect(container.querySelector('button[aria-label]')).toBeNull();
   });
 });

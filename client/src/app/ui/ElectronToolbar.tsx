@@ -1,4 +1,4 @@
-import { Sun, Moon, Settings, ArrowUp, Columns2, Rows2 } from 'lucide-react';
+import { Settings, ArrowUp, Columns2, Rows2 } from 'lucide-react';
 import type { InspectorSide } from '@argus/shared';
 import { PanelSideGlyph } from './PanelSideGlyph.js';
 import type { MosaicOrientation } from '@argus/shared';
@@ -6,7 +6,6 @@ import { Tooltip, Icon } from '../../components/primitives/index.js';
 
 interface ElectronToolbarProps {
   onOpenSettings: () => void;
-  onToggleTheme: () => void;
   /** Current mosaic arrangement; the button flips it. Omit to hide the button. */
   mosaicOrientation?: MosaicOrientation;
   onToggleMosaicOrientation?: () => void;
@@ -16,7 +15,6 @@ interface ElectronToolbarProps {
   onToggleInspector?: () => void;
   /** Shortcut label for the tooltip, e.g. "⌘I". */
   inspectorHint?: string;
-  isDark: boolean;
   /** The update notice. Passed only while the status bar is hidden — the bar
    *  carries it otherwise (plan 009: clock, keep-awake and remote moved there). */
   updateAvailable?: boolean;
@@ -42,14 +40,12 @@ const iconBtn = (active = false): React.CSSProperties => ({
 
 export function ElectronToolbar({
   onOpenSettings,
-  onToggleTheme,
   mosaicOrientation,
   onToggleMosaicOrientation,
   inspectorSide = 'left',
   inspectorShown = false,
   onToggleInspector,
   inspectorHint,
-  isDark,
   updateAvailable,
   updateVersion,
   onOpenUpdate,
@@ -115,11 +111,6 @@ export function ElectronToolbar({
           </Tooltip>
         )}
 
-        <Tooltip content={isDark ? 'Switch to light mode' : 'Switch to dark mode'}>
-          <button onClick={onToggleTheme} style={iconBtn()} aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}>
-            {isDark ? <Icon icon={Sun} size="md" /> : <Icon icon={Moon} size="md" />}
-          </button>
-        </Tooltip>
 
         <Tooltip content="Settings">
           <button onClick={onOpenSettings} style={iconBtn()} aria-label="Settings">

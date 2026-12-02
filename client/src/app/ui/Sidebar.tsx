@@ -1,9 +1,6 @@
-import { useState, useRef, useEffect, useCallback, Fragment } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import type { ReactNode, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
-import type { LucideIcon } from 'lucide-react';
-import { SquareTerminal, Settings, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import type { SidebarKey, SessionCounts } from '../types.js';
-import { Kbd, StatusDot, Tooltip, Icon, Spacer } from '../../components/primitives/index.js';
+import { StatusDot, Tooltip, Spacer } from '../../components/primitives/index.js';
 import { ResizeDivider } from '../../components/ResizeDivider.js';
 import { SIDEBAR_COLLAPSE_KEY as COLLAPSE_KEY, readSidebarCollapsed } from './sidebarState.js';
 import { useDensity } from '../../context/density-context.js';
@@ -48,33 +45,23 @@ function prefersReducedMotion(): boolean {
 }
 
 interface SidebarProps {
-  active?: SidebarKey;
-  counts?: Partial<SessionCounts>;
-  onSelect: (key: SidebarKey) => void;
   version?: string;
   ngrokConnected?: boolean;
-  /** Group tree rendered under the Sessions item (hidden when the sidebar is collapsed). */
+  /** Group tree at the top of the sidebar (hidden when the sidebar is collapsed). */
   sessionTree?: ReactNode;
-  /** Session Inspector (stacked layout): fills the space between Pilot and System. Hidden while collapsed. */
+  /** Session Inspector (stacked layout): fills the space below the tree. Hidden while collapsed. */
   inspector?: ReactNode;
-  /** Getting-started checklist: top of the slot between Pilot and System. Rendered collapsed too (it shows a rail row then). */
+  /** Getting-started checklist: top of the slot below the tree. Rendered collapsed too (it shows a rail row then). */
   checklist?: ReactNode;
   /** Reports the collapsed state, so the app knows whether `inspector` is actually on screen. */
   onCollapsedChange?: (collapsed: boolean) => void;
   /** Bump to expand a collapsed sidebar (e.g. to reveal the inspector it holds). */
   expandRequest?: number;
+  /** Bump to toggle it (the title bar's View control owns the button). */
+  toggleRequest?: number;
 }
 
-interface Item {
-  id: SidebarKey;
-  icon: LucideIcon;
-  label: string;
-  count?: number;
-  kbd?: string;
-  highlight?: boolean;
-}
-
-export function Sidebar({ active = 'sessions', counts = {}, onSelect, version, ngrokConnected, sessionTree, inspector, checklist, onCollapsedChange, expandRequest }: SidebarProps) {
+export function Sidebar({ version, ngrokConnected, sessionTree, inspector, checklist, onCollapsedChange, expandRequest, toggleRequest }: SidebarProps) {
   const [collapsed, setCollapsed] = useState<boolean>(readSidebarCollapsed);
   const [animating, setAnimating] = useState<'collapsing' | 'collapsing-2' | 'expanding' | 'expanding-2' | null>(null);
   const { sidebarW } = useDensity();
@@ -238,7 +225,7 @@ export function Sidebar({ active = 'sessions', counts = {}, onSelect, version, n
 
   // Clicking the sidebar's own background toggles it, like the collapse
   // button. Anything that does something on click keeps its click: session
-  // rows, section headers (they stop propagation themselves), nav rows,
+  // rows, section headers (they stop propagation themselves),
   // controls, and the panels hosted inside (inspector, checklist), whose
   // blank areas are content, not chrome.
   // A click fires on the common ancestor of press and release, so a drag that
@@ -306,14 +293,11 @@ export function Sidebar({ active = 'sessions', counts = {}, onSelect, version, n
   useEffect(() => {
     if (expandRequest) expandRef.current?.();
   }, [expandRequest]);
-
-  const pilot: Item[] = [
-    { id: 'sessions', icon: SquareTerminal, label: 'Sessions', count: counts.total, highlight: !!counts.waiting },
-  ];
-
-  const tools: Item[] = [
-    { id: 'settings', icon: Settings, label: 'Settings' },
-  ];
+  const toggleRef = useRef<(() => void) | null>(null);
+  useEffect(() => { toggleRef.current = toggleCollapsed; });
+  useEffect(() => {
+    if (toggleRequest) toggleRef.current?.();
+  }, [toggleRequest]);
 
   return (
     <aside
@@ -328,41 +312,21 @@ export function Sidebar({ active = 'sessions', counts = {}, onSelect, version, n
       onPointerDownCapture={onAsidePointerDown}
       onClick={onAsideClick}
     >
-      <Tooltip content={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} position="right">
-        <button
-          type="button"
-          className="argus-sidebar-collapse-btn"
-          onClick={toggleCollapsed}
-          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        >
-          {collapsed ? <Icon icon={PanelLeftOpen} size="xl" /> : <Icon icon={PanelLeftClose} size="xl" />}
-        </button>
-      </Tooltip>
 
-      <div className="eyebrow" style={{ padding: '0 var(--s-2)', marginBottom: 'var(--s-2)' }}>Pilot</div>
-      {pilot.map((it) => (
-        <Fragment key={it.id}>
-          <Row item={it} active={active === it.id} collapsed={collapsed} onClick={() => onSelect(it.id)} />
-          {it.id === 'sessions' && sessionTree && (
-            <div
-              ref={treeRef}
-              className={`argus-sidebar-tree${(collapsed && !animating) ? ' argus-sidebar-tree--collapsed' : ''}`}
-            >
-              {sessionTree}
-            </div>
-          )}
-        </Fragment>
-      ))}
+      {sessionTree && (
+        <div
+          ref={treeRef}
+          className={`argus-sidebar-tree${(collapsed && !animating) ? ' argus-sidebar-tree--collapsed' : ''}`}
+        >
+          {sessionTree}
+        </div>
+      )}
 
       {checklist && <div data-sidebar-no-toggle style={{ display: 'contents' }}>{checklist}</div>}
       {inspector && !collapsed
         ? <div className="argus-sidebar-inspector">{inspector}</div>
         : <Spacer />}
 
-      <div className="eyebrow" style={{ padding: '0 var(--s-2)', margin: 'var(--s-4) 0 var(--s-2)' }}>System</div>
-      {tools.map((it) => (
-        <Row key={it.id} item={it} active={active === it.id} collapsed={collapsed} onClick={() => onSelect(it.id)} />
-      ))}
 
       {version && (
         // Outer div is always stable so vboxRef never goes null during animation.
@@ -422,28 +386,3 @@ const NO_TOGGLE_SELECTOR = [
   '[role="button"]', '[role="menuitem"]', '[role="option"]', '[role="tab"]',
   '.argus-sidebar-inspector', '[data-sidebar-no-toggle]',
 ].join(', ');
-
-function Row({ item, active, collapsed, onClick }: { item: Item; active: boolean; collapsed: boolean; onClick: () => void }) {
-  const Glyph = item.icon;
-  const btn = (
-    <button
-      type="button"
-      className="argus-sidebar-row"
-      data-active={active || undefined}
-      data-highlight={item.highlight || undefined}
-      onClick={onClick}
-    >
-      <Icon icon={Glyph} size="xl" color={item.highlight ? 'var(--accent)' : 'currentColor'} />
-      <span className="argus-sidebar-label">{item.label}</span>
-      {item.count !== undefined && item.count > 0 && (
-        <span className="argus-sidebar-count">{item.count}</span>
-      )}
-      {item.kbd && (
-        <span className="argus-sidebar-kbd">
-          <Kbd>{item.kbd}</Kbd>
-        </span>
-      )}
-    </button>
-  );
-  return collapsed ? <Tooltip content={item.label}>{btn}</Tooltip> : btn;
-}

@@ -14,7 +14,10 @@ interface TopToolbarProps {
 }
 
 export function TopToolbar({ filter, onFilter, sessions, activeSessionId, onSelectSession }: TopToolbarProps) {
-  const matches = filterSessions(sessions ?? [], filter ?? '');
+  // The squares are match results: with no query they would just repeat the
+  // whole session list (the sidebar tree already shows it), so they only show
+  // while filtering.
+  const matches = (filter ?? '').trim() ? filterSessions(sessions ?? [], filter ?? '') : [];
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && matches.length > 0) {

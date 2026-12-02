@@ -46,6 +46,9 @@ import type { InspectorContext } from './inspector/types.js';
 import { SessionTree } from './ui/SessionTree.js';
 import { SessionMenuProvider } from './ui/SessionMenuProvider.js';
 import { TopToolbar } from './ui/TopToolbar.js';
+import { ViewControl } from './ui/ViewControl.js';
+import { useMinRowHidden } from './views/minRowState.js';
+import { filterSessions } from '../utils/sessionFilter.js';
 import { Mosaic } from './views/Mosaic.js';
 import { Focus } from './views/Focus.js';
 import { Overlay } from './overlays/Overlay.js';
@@ -94,7 +97,6 @@ import { useWindows } from '../hooks/useWindows.js';
 import { windowTitle } from '../utils/windowTitle.js';
 import { insertBefore } from '../utils/reorder.js';
 import { deriveCounts } from './types.js';
-import type { SidebarKey } from './types.js';
 import { setSuppressionTransport } from '../hooks/nativeOverlayRegistry.js';
 import { canResume } from '../utils/resume.js';
 
@@ -261,6 +263,8 @@ function DesktopInner() {
   // sidebar's own stored state so the first render already agrees with it.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
   const [sidebarExpandRequest, setSidebarExpandRequest] = useState(0);
+  const [sidebarToggleRequest, setSidebarToggleRequest] = useState(0);
+  const [minRowHidden, toggleMinRow] = useMinRowHidden();
   const switchInspectorSide = useCallback(() => {
     const side: InspectorSide = inspectorIntent.current.side === 'left' ? 'right' : 'left';
     inspectorIntent.current = { ...inspectorIntent.current, side };
@@ -1074,24 +1078,18 @@ function DesktopInner() {
     await updateConfig({ agentFlags: { ...config.agentFlags, [agentId]: updated } });
   };
 
-  const handleSidebar = (key: SidebarKey) => {
-    switch (key) {
-      case 'sessions':
-        setFilter('');
-        app.exitFocus();
-        return;
-      case 'settings':
-        app.openOverlay({ kind: 'settings' });
-        return;
-    }
-  };
-
-  const sidebarActive: SidebarKey =
-    app.overlay?.kind === 'settings'
-      ? 'settings'
-      : 'sessions';
+  // Same sessions and filter Mosaic sees, so the count matches the chips.
+  const minimizedCount = app.view === 'dashboard'
+    ? filterSessions(mosaicSessions, filter).filter((s) => mosaicVis.isMinimized(s.id, groupFilterIds, activeGroupId)).length
+    : 0;
 
   const headerLeading = (
+    <>
+    <ViewControl
+      sidebarShown={!sidebarCollapsed}
+      onToggleSidebar={() => setSidebarToggleRequest((n) => n + 1)}
+      minimized={app.view === 'dashboard' ? { count: minimizedCount, shown: !minRowHidden, onToggle: toggleMinRow } : undefined}
+    />
     <TopToolbar
       filter={filter}
       onFilter={setFilter}
@@ -1099,13 +1097,13 @@ function DesktopInner() {
       activeSessionId={app.activeSessionId ?? undefined}
       onSelectSession={openSessionGuarded}
     />
+    </>
   );
 
   const headerToolbar = (
     <>
       <ElectronToolbar
         onOpenSettings={() => app.openOverlay({ kind: 'settings' })}
-        onToggleTheme={toggleTheme}
         mosaicOrientation={app.view === 'dashboard' ? (config?.mosaicOrientation ?? 'horizontal') : undefined}
         onToggleMosaicOrientation={() => void updateConfig({
           mosaicOrientation: config?.mosaicOrientation === 'vertical' ? 'horizontal' : 'vertical',
@@ -1114,7 +1112,6 @@ function DesktopInner() {
         inspectorShown={inspectorShown}
         onToggleInspector={toggleInspector}
         inspectorHint={formatCombo(shortcuts.resolved['toggle-inspector'])}
-        isDark={isDark}
         updateAvailable={!showStatusBar && updateStatus?.hasUpdate}
         updateVersion={updateStatus?.latestVersion ?? undefined}
         onOpenUpdate={() => app.openOverlay({ kind: 'update' })}
@@ -1284,9 +1281,6 @@ function DesktopInner() {
 
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         <Sidebar
-          active={sidebarActive}
-          counts={counts}
-          onSelect={handleSidebar}
           version={showStatusBar ? undefined : updateStatus?.currentVersion}
           ngrokConnected={ngrok.status?.tunnelStatus === 'connected'}
           inspector={inspectorVisible && inspectorSide === 'left' ? renderInspector('sidebar') : undefined}
@@ -1304,6 +1298,7 @@ function DesktopInner() {
           )}
           onCollapsedChange={setSidebarCollapsed}
           expandRequest={sidebarExpandRequest}
+          toggleRequest={sidebarToggleRequest}
           sessionTree={
             <SessionTree
               grouped={grouped}
@@ -1355,6 +1350,7 @@ function DesktopInner() {
               restoreFromFilter={mosaicVis.restoreFromFilter}
               restoreAll={mosaicVis.restoreAll}
               isMinimized={mosaicVis.isMinimized}
+              minRowHidden={minRowHidden}
               isForeign={windowsApi.isForeign}
               foreignLabel={foreignLabel}
               onFocusForeign={onFocusForeign}

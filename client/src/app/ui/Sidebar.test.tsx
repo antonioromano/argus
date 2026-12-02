@@ -31,7 +31,6 @@ const inspector = <div data-testid="inspector-stub">inspector</div>;
 function render(collapsedChanges: boolean[] = [], expandRequest = 0) {
   act(() => root.render(
     <Sidebar
-      onSelect={() => {}}
       expandRequest={expandRequest}
       sessionTree={<div data-testid="tree" />}
       inspector={inspector}
@@ -41,14 +40,14 @@ function render(collapsedChanges: boolean[] = [], expandRequest = 0) {
 }
 
 describe('Sidebar — Session Inspector (stacked layout)', () => {
-  it('sits between the Pilot rows (shells) and System', () => {
+  it('sits below the session tree', () => {
     render();
     const aside = container.querySelector('aside')!;
     const order = Array.from(aside.querySelectorAll('[data-testid="tree"], .argus-sidebar-row, .argus-sidebar-inspector, .eyebrow'))
       .filter((el) => !el.closest('.argus-sidebar-inspector') || el.classList.contains('argus-sidebar-inspector'))
       .map((el) => el.classList.contains('argus-sidebar-inspector') ? 'inspector'
         : el.getAttribute('data-testid') ?? el.textContent);
-    expect(order).toEqual(['Pilot', 'Sessions', 'tree', 'inspector', 'System', 'Settings']);
+    expect(order).toEqual(['tree', 'inspector']);
   });
 
   it('is not rendered while the sidebar is collapsed, and reports the state', () => {
@@ -72,7 +71,7 @@ describe('Sidebar — Session Inspector (stacked layout)', () => {
 describe('Sidebar — width and density', () => {
   const renderAt = (density: string) => act(() => root.render(
     <DensityProvider density={density}>
-      <Sidebar onSelect={() => {}} sessionTree={<div />} />
+      <Sidebar sessionTree={<div />} />
     </DensityProvider>,
   ));
   const width = () => container.querySelector<HTMLElement>('aside')!.style.width;
@@ -99,17 +98,15 @@ describe('Sidebar — width and density', () => {
 });
 
 describe('Sidebar — click on the background toggles it', () => {
-  function renderWith(sessionTree = <div data-testid="tree" />) {
-    const selected: string[] = [];
+  function renderWith(sessionTree = <div data-testid="tree" />, toggleRequest = 0) {
     act(() => root.render(
       <Sidebar
-        onSelect={(k) => selected.push(k)}
+        toggleRequest={toggleRequest}
         sessionTree={sessionTree}
         inspector={inspector}
         checklist={<div data-testid="checklist">checklist</div>}
       />,
     ));
-    return selected;
   }
   const click = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
   const isCollapsed = () => container.querySelector('aside')!.hasAttribute('data-collapsed');
@@ -121,11 +118,11 @@ describe('Sidebar — click on the background toggles it', () => {
     expect(isCollapsed()).toBe(false);
   });
 
-  it('collapses an expanded sidebar when an eyebrow label is clicked', () => {
+  it('collapses an expanded sidebar when its blank area is clicked', () => {
     vi.useFakeTimers();
     try {
       renderWith();
-      click([...container.querySelectorAll('.eyebrow')].find((e) => e.textContent === 'System')!);
+      click(container.querySelector('aside')!);
       act(() => { vi.runAllTimers(); });
       expect(isCollapsed()).toBe(true);
     } finally {
@@ -133,12 +130,25 @@ describe('Sidebar — click on the background toggles it', () => {
     }
   });
 
-  it('a nav row selects without toggling', () => {
-    const selected = renderWith();
-    click([...container.querySelectorAll('.argus-sidebar-row')].find((b) => b.textContent?.includes('Settings'))!);
-    expect(selected).toEqual(['settings']);
-    expect(isCollapsed()).toBe(false);
-    expect(container.querySelector('aside')!.getAttribute('data-animating')).toBeNull();
+  it('a toggle request (the title bar View control) collapses, then expands it', () => {
+    vi.useFakeTimers();
+    try {
+      renderWith(undefined, 0);
+      renderWith(undefined, 1);
+      act(() => { vi.runAllTimers(); });
+      expect(isCollapsed()).toBe(true);
+      renderWith(undefined, 2);
+      act(() => { vi.runAllTimers(); });
+      expect(isCollapsed()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('has no collapse button or Settings row of its own', () => {
+    renderWith();
+    expect(container.querySelector('[aria-label="Collapse sidebar"]')).toBeNull();
+    expect(container.textContent).not.toContain('Settings');
   });
 
   it('a session row opens without toggling', () => {
