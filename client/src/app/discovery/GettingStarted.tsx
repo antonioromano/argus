@@ -76,7 +76,7 @@ export interface GettingStartedProps {
   onAction: (id: ChecklistId) => void;
   /** The sidebar is collapsed (zero width): render nothing. */
   collapsed?: boolean;
-  /** Expands the sidebar; the rail button calls it. */
+  /** Expands the sidebar; Open checklist (palette) calls it. */
   onExpand?: () => void;
 }
 
@@ -126,8 +126,6 @@ export function GettingStarted({ disc, isMainWindow, liveCount, notificationsEna
   }, [lingering]);
 
   if (!isMainWindow || (!visible && !lingering)) return null;
-  // Collapsed: no room for the card, so keep a rail row that leads back to it.
-  // "You're set" has nothing to act on, so it doesn't earn a rail row.
   // A collapsed sidebar takes no space, so there is nothing to show here.
   if (collapsed) return null;
   return (
