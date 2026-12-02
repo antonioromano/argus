@@ -91,6 +91,7 @@ import { useAppView } from './state/useAppView.js';
 import { consumeFreshLaunch, loadGroupFilter, persistGroupFilter } from './state/windowUiState.js';
 import { useMosaicVisibility } from './state/useMosaicVisibility.js';
 import { useWindows } from '../hooks/useWindows.js';
+import { windowTitle } from '../utils/windowTitle.js';
 import { insertBefore } from '../utils/reorder.js';
 import { deriveCounts } from './types.js';
 import type { SidebarKey } from './types.js';
@@ -785,11 +786,12 @@ function DesktopInner() {
     return () => window.removeEventListener('focus', ack);
   }, [app.view, app.activeSessionId, sessions, socket]);
 
-  // Tab title with waiting count
+  // Window title: waiting count, plus this window's label once there are several.
+  const myWindowLabel = windowsApi.windows.find((w) => w.id === windowsApi.myWindowId)?.label;
+  const windowCount = windowsApi.windows.length;
   useEffect(() => {
-    const waiting = counts.waiting;
-    document.title = waiting > 0 ? `(${waiting}) Argus` : 'Argus';
-  }, [counts.waiting]);
+    document.title = windowTitle({ waiting: counts.waiting, windowCount, label: myWindowLabel });
+  }, [counts.waiting, windowCount, myWindowLabel]);
 
   // Favicon flip: green while a finished run awaits acknowledgement
   useEffect(() => {
