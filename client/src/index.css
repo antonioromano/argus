@@ -1031,12 +1031,14 @@ body {
   /* Height follows the density; the left inset clears the traffic lights and
      is pushed by main from the same function that places them
      (electron/src/titlebarMetrics.ts). */
-  height: var(--h-titlebar, 44px);
+  height: var(--h-titlebar, 60px);
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: var(--s-3);
-  padding: 0 var(--s-3) 0 var(--titlebar-inset, 82px);
+  /* The block padding is part of every density's titlebarH (density.ts), so
+     the traffic lights, centred on that height, stay centred on the content. */
+  padding: var(--s-2) var(--s-3) var(--s-2) var(--titlebar-inset, 82px);
   background: var(--material-toolbar);
   border-bottom: var(--hairline) solid var(--line-2);
 }

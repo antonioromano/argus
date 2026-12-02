@@ -42,7 +42,7 @@ export interface SystemAppearanceOptions {
  */
 export function useSystemAppearance(
   theme: Theme,
-  { titlebarH = 44 }: SystemAppearanceOptions = {},
+  { titlebarH = 60 }: SystemAppearanceOptions = {},
 ): void {
   const { palette } = useTheme();
   const [snap, setSnap] = useState<AppearanceSnapshot | null>(() => {

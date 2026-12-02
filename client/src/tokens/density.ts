@@ -31,15 +31,15 @@ export interface DensityMetrics {
 export const DENSITY_METRICS: Record<Density, DensityMetrics> = {
   compact: {
     rowPadY: 4, leafPadY: 2, groupH: 22, headerPadY: 2,
-    titlebarH: 38, statusbarH: 20, sidebarW: 200, treeRowH: 20, csvRowH: 24,
+    titlebarH: 54, statusbarH: 20, sidebarW: 200, treeRowH: 20, csvRowH: 24,
   },
   default: {
     rowPadY: 6, leafPadY: 4, groupH: 26, headerPadY: 4,
-    titlebarH: 44, statusbarH: 22, sidebarW: 220, treeRowH: 22, csvRowH: 28,
+    titlebarH: 60, statusbarH: 22, sidebarW: 220, treeRowH: 22, csvRowH: 28,
   },
   comfortable: {
     rowPadY: 8, leafPadY: 6, groupH: 30, headerPadY: 6,
-    titlebarH: 52, statusbarH: 26, sidebarW: 220, treeRowH: 26, csvRowH: 32,
+    titlebarH: 68, statusbarH: 26, sidebarW: 220, treeRowH: 26, csvRowH: 32,
   },
 };
 

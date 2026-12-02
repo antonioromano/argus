@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { trafficLights, DEFAULT_TITLEBAR_H, clampTitlebarHeight } from './titlebarMetrics.js';
 
-test('traffic lights are vertically centred on the default 44px toolbar', () => {
-  assert.deepEqual(trafficLights(44), { x: 16, y: 15, inset: 82 });
-  assert.equal(DEFAULT_TITLEBAR_H, 44);
+test('traffic lights are vertically centred on the default 60px toolbar', () => {
+  assert.deepEqual(trafficLights(60), { x: 16, y: 23, inset: 82 });
+  assert.equal(DEFAULT_TITLEBAR_H, 60);
 });
 
 test('a taller toolbar moves the buttons down; the left inset does not change', () => {

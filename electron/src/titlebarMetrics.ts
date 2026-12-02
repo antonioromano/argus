@@ -6,8 +6,8 @@
  * same function instead of a magic number. Pure, so node:test pins it.
  */
 
-/** Default toolbar height (px): AppKit's regular toolbar. */
-export const DEFAULT_TITLEBAR_H = 44;
+/** Default toolbar height (px): AppKit's regular toolbar (44) plus 8px above and below. */
+export const DEFAULT_TITLEBAR_H = 60;
 
 const BUTTON = 14;    // traffic-light button frame
 const GAP = 6;        // between buttons

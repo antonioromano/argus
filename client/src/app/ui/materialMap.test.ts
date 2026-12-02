@@ -79,7 +79,7 @@ describe('density and state rules never reflow rows (hover-no-reflow)', () => {
     expect(rule('.argus-sidebar-row')).toMatch(/padding:\s*var\(--row-pad-y\) var\(--s-2\);/);
     expect(rule('.argus-tile-header')).toMatch(/padding:\s*var\(--header-pad-y\) var\(--s-3\);/);
     expect(rule('.argus-sidebar')).toMatch(/width:\s*var\(--w-sidebar\);/);
-    expect(rule('.argus-titlebar')).toMatch(/height:\s*var\(--h-titlebar, 44px\);/);
+    expect(rule('.argus-titlebar')).toMatch(/height:\s*var\(--h-titlebar, 60px\);/);
     const tree = read('./SessionTree.tsx');
     // Both leaf styles (hovered or not) share the one density padding.
     expect(tree.match(/padding: 'var\(--leaf-pad-y\) var\(--s-2\) var\(--leaf-pad-y\) var\(--tree-indent\)'/g)).toHaveLength(2);

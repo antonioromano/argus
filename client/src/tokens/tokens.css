@@ -342,7 +342,7 @@
   --leaf-pad-y:   4px;    /* session-tree leaves */
   --group-h:      26px;   /* session-tree group header */
   --header-pad-y: 4px;    /* shell tile header */
-  --h-titlebar:   44px;   /* toolbar; the traffic lights centre on it */
+  --h-titlebar:   60px;   /* toolbar; the traffic lights centre on it */
   --h-statusbar:  22px;   /* app status bar (plan 009); toasts sit above it */
   --w-sidebar:    220px;  /* sidebar width until dragged */
   --tree-indent:  28px;   /* session-tree leaf indent: lines leaves up under the group label */

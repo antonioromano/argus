@@ -52,7 +52,7 @@ describe('DensityProvider', () => {
   it('Compact narrows the sidebar and lowers the toolbar', () => {
     render('compact');
     expect(seen[seen.length - 1].sidebarW).toBe(200);
-    expect(seen[seen.length - 1].titlebarH).toBe(38);
+    expect(seen[seen.length - 1].titlebarH).toBe(54);
   });
 
   it('treats an unknown value as Default', () => {
