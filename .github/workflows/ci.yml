@@ -19,9 +19,9 @@ jobs:
     # node-pty ships a darwin prebuild and the tests assume a macOS shell.
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -55,9 +55,9 @@ jobs:
       run:
         working-directory: daemon
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.sum
@@ -77,15 +77,15 @@ jobs:
     # shim's XCTest suite never ran at all.
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
 
       - name: Cache SwiftPM
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: native/ArgusTerminal/.build
           key: spm-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('native/ArgusTerminal/Package.resolved') }}

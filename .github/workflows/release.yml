@@ -19,7 +19,7 @@ jobs:
     runs-on: macos-15
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           # Full history + tags so the changelog step can find the previous tag
@@ -27,7 +27,7 @@ jobs:
           # PREV_TAG empty and the notes collapse to just the bump commit).
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -35,13 +35,13 @@ jobs:
       # node-pty is a native module; electron-builder's install-app-deps
       # rebuilds it via node-gyp, which needs distutils. Python 3.12+ removed
       # distutils from the stdlib, so pin 3.11 (ships distutils) on the runner.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
       # Go builds the argusd daemon binaries bundled into the DMG (package:mac
       # runs `make -C daemon build`).
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.sum
@@ -285,7 +285,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/*.dmg
           fail_on_unmatched_files: true
