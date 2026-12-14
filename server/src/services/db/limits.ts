@@ -9,7 +9,14 @@ export const CONSOLE_TIMEOUT_MS = 60000;
 /** An idle console / table-tab session is closed after this long. */
 export const SESSION_IDLE_MS = 600000;
 export const MAX_STATEMENTS_PER_RUN = 100;
-export const CONSOLE_TEXT_MAX_CHARS = 262144;
+/** Console text, in UTF-8 bytes. */
+export const CONSOLE_TEXT_MAX_BYTES = 262144;
+/**
+ * A run's statements, as the bytes of their JSON (what the socket carries: a control character
+ * is 6). Under socket.io's maxHttpBufferSize (1e6 bytes, the default), with room for the rest of
+ * the message: one message over it drops the whole window socket, terminals included.
+ */
+export const RUN_STATEMENTS_MAX_BYTES = 786432;
 /** "Show full value" refuses a cell larger than this. */
 export const FULL_VALUE_MAX_BYTES = 16777216;
 export const KILL_TIMEOUT_MS = 5000;

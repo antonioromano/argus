@@ -18,7 +18,16 @@
 
 /** Same values as server/src/services/db/limits.ts (scripts/check-dep-sync.mjs keeps them in sync). */
 export const MAX_STATEMENTS_PER_RUN = 100;
-export const CONSOLE_TEXT_MAX_CHARS = 262144;
+/** Console text, in UTF-8 bytes. */
+export const CONSOLE_TEXT_MAX_BYTES = 262144;
+/** A run's statements, as the UTF-8 bytes of their JSON (under the socket's 1 MB message cap). */
+export const RUN_STATEMENTS_MAX_BYTES = 786432;
+
+const encoder = new TextEncoder();
+/** UTF-8 length, as the server's `Buffer.byteLength` counts it. */
+export function utf8Bytes(text: string): number {
+  return encoder.encode(text).length;
+}
 
 /** A statement: offsets into the text, `sql === text.slice(start, end)`, trimmed, no trailing `;`. */
 export interface SqlSpan { start: number; end: number; sql: string }
@@ -125,10 +134,8 @@ export function statementAt(text: string, offset: number): SqlSpan | null {
 /** The server's refusal for a run past its limits, word for word, or null when it fits. */
 export function runLimitError(statements: readonly string[]): string | null {
   if (statements.length > MAX_STATEMENTS_PER_RUN) return `A run can hold at most ${MAX_STATEMENTS_PER_RUN} statements.`;
-  let chars = 0;
-  for (const s of statements) chars += s.length;
-  if (chars > CONSOLE_TEXT_MAX_CHARS) {
-    return `The statements are too long to run. A run can hold at most ${CONSOLE_TEXT_MAX_CHARS} characters.`;
+  if (utf8Bytes(JSON.stringify(statements)) > RUN_STATEMENTS_MAX_BYTES) {
+    return 'This script is too long to run in one go. Split it into smaller runs.';
   }
   return null;
 }

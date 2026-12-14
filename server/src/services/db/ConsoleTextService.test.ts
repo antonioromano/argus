@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import { ConsoleTextService, CONSOLE_TEXT_MESSAGES } from './ConsoleTextService.js';
-import { CONSOLE_TEXT_MAX_CHARS } from './limits.js';
+import { CONSOLE_TEXT_MAX_BYTES } from './limits.js';
 
 function setup(initial: Record<string, string> = {}) {
   let disk: Record<string, string> = { ...initial };
@@ -71,14 +71,14 @@ test('console text: a claim made while a save waits wins (ownership checked insi
   assert.equal(h.svc.get('t1').text, 'a');
 });
 
-test('console text: 413 at CONSOLE_TEXT_MAX_CHARS + 1, and no claim', async () => {
+test('console text: 413 at CONSOLE_TEXT_MAX_BYTES + 1, and no claim', async () => {
   const h = setup();
-  assert.deepEqual(await h.svc.save('t1', 'w1', 'x'.repeat(CONSOLE_TEXT_MAX_CHARS + 1)),
+  assert.deepEqual(await h.svc.save('t1', 'w1', 'x'.repeat(CONSOLE_TEXT_MAX_BYTES + 1)),
     { ok: false, status: 413, error: CONSOLE_TEXT_MESSAGES.tooLong });
   assert.equal(CONSOLE_TEXT_MESSAGES.tooLong, 'This console is too long to save (256 KB at most).');
   assert.equal(h.svc.ownerOf('t1'), undefined);
   assert.equal(h.saves.length, 0);
-  assert.deepEqual(await h.svc.save('t1', 'w1', 'x'.repeat(CONSOLE_TEXT_MAX_CHARS)), { ok: true });
+  assert.deepEqual(await h.svc.save('t1', 'w1', 'x'.repeat(CONSOLE_TEXT_MAX_BYTES)), { ok: true });
 });
 
 test('console text: writes are serialized in call order', async () => {
@@ -117,4 +117,11 @@ test('console text: owners() is a copy', async () => {
   const o = h.svc.owners();
   o.t1 = 'evil';
   assert.equal(h.svc.ownerOf('t1'), 'w1');
+});
+
+test('console text: the cap counts UTF-8 bytes, not characters', async () => {
+  const h = setup();
+  const third = Math.floor(CONSOLE_TEXT_MAX_BYTES / 3);
+  assert.deepEqual(await h.svc.save('t1', 'w1', '€'.repeat(third + 1)), { ok: false, status: 413, error: CONSOLE_TEXT_MESSAGES.tooLong });
+  assert.deepEqual(await h.svc.save('t1', 'w1', '€'.repeat(third)), { ok: true });
 });

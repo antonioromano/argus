@@ -13,7 +13,7 @@ import { connectOptionsFor } from '../services/db/connectOptions.js';
 import type { DbConnectOptions, DbPool } from '../services/db/drivers/types.js';
 import { ConsoleTextService } from '../services/db/ConsoleTextService.js';
 import type { DbConsoleStore } from '../persistence/DbConsoleStore.js';
-import { CONSOLE_TEXT_MAX_CHARS, FULL_VALUE_MAX_BYTES } from '../services/db/limits.js';
+import { CONSOLE_TEXT_MAX_BYTES, FULL_VALUE_MAX_BYTES } from '../services/db/limits.js';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
@@ -585,7 +585,7 @@ test('PUT /consoles/:tabId saves, claims, and reports 409 / 413 / 400 / 404', as
   assert.equal(other.status, 409);
   assert.deepEqual(await other.json(), { error: 'This console is open in another window.' });
 
-  const big = await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text: 'x'.repeat(CONSOLE_TEXT_MAX_CHARS + 1) });
+  const big = await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text: 'x'.repeat(CONSOLE_TEXT_MAX_BYTES + 1) });
   assert.equal(big.status, 413);
   assert.deepEqual(await big.json(), { error: 'This console is too long to save (256 KB at most).' });
 
@@ -596,12 +596,13 @@ test('PUT /consoles/:tabId saves, claims, and reports 409 / 413 / 400 / 404', as
   assert.equal(consoleDisk[c.id], 'SELECT 1');
 });
 
-test('a full console of 3-byte characters fits the app body limit', async () => {
+test('a full console of 3-byte characters fits; one more character is past the byte cap', async () => {
   saved();
   const c = await openConsole();
-  const text = '語'.repeat(CONSOLE_TEXT_MAX_CHARS);
+  const text = '語'.repeat(Math.floor(CONSOLE_TEXT_MAX_BYTES / 3));
   assert.equal((await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text })).status, 204);
   assert.equal(consoleDisk[c.id], text);
+  assert.equal((await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text: `${text}語` })).status, 413);
 });
 
 test('POST /consoles/:tabId/claim moves ownership (last window wins); 400 / 404', async () => {

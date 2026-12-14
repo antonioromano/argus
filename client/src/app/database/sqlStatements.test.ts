@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  splitSql, statementAt, runLimitError, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_CHARS,
+  splitSql, statementAt, runLimitError, utf8Bytes, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_BYTES, RUN_STATEMENTS_MAX_BYTES,
 } from './sqlStatements.js';
 
 const sqls = (text: string) => splitSql(text).map((s) => s.sql);
@@ -134,17 +134,24 @@ describe('statementAt picks the statement before the cursor', () => {
 });
 
 describe('runLimitError matches the server limits', () => {
+  const tooLong = 'This script is too long to run in one go. Split it into smaller runs.';
   it('uses the server values', () => {
     expect(MAX_STATEMENTS_PER_RUN).toBe(100);
-    expect(CONSOLE_TEXT_MAX_CHARS).toBe(262144);
+    expect(CONSOLE_TEXT_MAX_BYTES).toBe(262144);
+    expect(RUN_STATEMENTS_MAX_BYTES).toBe(786432);
   });
 
   it('allows up to the limits and refuses past them with the server messages', () => {
     expect(runLimitError(Array(100).fill('SELECT 1'))).toBeNull();
     expect(runLimitError(Array(101).fill('SELECT 1'))).toBe('A run can hold at most 100 statements.');
-    expect(runLimitError(['x'.repeat(CONSOLE_TEXT_MAX_CHARS)])).toBeNull();
-    expect(runLimitError(['x'.repeat(CONSOLE_TEXT_MAX_CHARS - 1), 'xx'])).toBe(
-      'The statements are too long to run. A run can hold at most 262144 characters.',
-    );
+    // JSON `["…"]` adds 4 bytes around one statement.
+    expect(runLimitError(['x'.repeat(RUN_STATEMENTS_MAX_BYTES - 4)])).toBeNull();
+    expect(runLimitError(['x'.repeat(RUN_STATEMENTS_MAX_BYTES - 3)])).toBe(tooLong);
+  });
+
+  it('counts the JSON bytes the socket sends: control characters and multi-byte text', () => {
+    expect(runLimitError(['\u0001'.repeat(200000)])).toBe(tooLong);
+    expect(runLimitError(['€'.repeat(RUN_STATEMENTS_MAX_BYTES / 3)])).toBe(tooLong);
+    expect(utf8Bytes('a€🙂')).toBe(8);
   });
 });

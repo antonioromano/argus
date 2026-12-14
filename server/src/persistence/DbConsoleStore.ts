@@ -1,11 +1,13 @@
 import { readFile, copyFile } from 'fs/promises';
 import { atomicWrite } from '../utils/atomicWrite.js';
-import { CONSOLE_TEXT_MAX_CHARS } from '../services/db/limits.js';
+import { CONSOLE_TEXT_MAX_BYTES } from '../services/db/limits.js';
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 
+// Counted in characters on load, a looser bound than the byte cap saves enforce: text saved
+// when the cap still counted characters loads (and shows "too long to save") instead of vanishing.
 const validEntry = ([id, text]: [string, unknown]): boolean =>
-  ID_RE.test(id) && typeof text === 'string' && text.length <= CONSOLE_TEXT_MAX_CHARS;
+  ID_RE.test(id) && typeof text === 'string' && text.length <= CONSOLE_TEXT_MAX_BYTES;
 
 /** Console text by console tab id (`dbconsoles.json`). Only SQL text lives here, never secrets. */
 export class DbConsoleStore {

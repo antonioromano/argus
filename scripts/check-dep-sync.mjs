@@ -130,7 +130,8 @@ const DUPLICATED_CONSTS = [
   { name: 'DOCS_URL', shared: 'client/src/constants/docs.ts', server: 'electron/src/helpLinks.ts' },
   // Databases console: the renderer refuses a run past the server's limits with the server's words.
   { name: 'MAX_STATEMENTS_PER_RUN', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
-  { name: 'CONSOLE_TEXT_MAX_CHARS', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
+  { name: 'CONSOLE_TEXT_MAX_BYTES', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
+  { name: 'RUN_STATEMENTS_MAX_BYTES', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
 ];
 
 /** Read `[export ]const NAME = /…/flags;` out of a TS source file, as its literal text. */

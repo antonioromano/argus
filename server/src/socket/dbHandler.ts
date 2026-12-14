@@ -3,7 +3,7 @@ import type {
   ClientToServerEvents, DbFetchMoreRequest, DbRunAck, DbRunRequest, DbSimpleAck, ServerToClientEvents,
 } from '@argus/shared';
 import { MESSAGES, type ConsoleService, type DbResultSink } from '../services/db/ConsoleService.js';
-import { CONSOLE_TEXT_MAX_CHARS, MAX_STATEMENTS_PER_RUN } from '../services/db/limits.js';
+import { MAX_STATEMENTS_PER_RUN, RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
 
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
 
@@ -14,8 +14,9 @@ export interface DbSocketDeps {
 }
 
 export const BETA_OFF = 'Databases are a beta feature that is switched off.';
-const INVALID = 'Invalid request.';
-const TOO_LONG = `The statements are too long to run. A run can hold at most ${CONSOLE_TEXT_MAX_CHARS} characters.`;
+const INVALID = 'Couldn’t read the request. Reload the window and try again.';
+/** Same words as the renderer's runLimitError (client/src/app/database/sqlStatements.ts). */
+const TOO_LONG = 'This script is too long to run in one go. Split it into smaller runs.';
 const RUN_FAILED = 'Couldn’t run the statements. Try again.';
 const MORE_FAILED = 'Couldn’t load more rows. Try again.';
 
@@ -35,12 +36,8 @@ function parseRun(p: unknown): Parsed<DbRunRequest> {
   if (p.statements !== undefined) {
     if (!Array.isArray(p.statements)) return { ok: false, error: INVALID };
     if (p.statements.length > MAX_STATEMENTS_PER_RUN) return { ok: false, error: MESSAGES.tooMany };
-    let chars = 0;
-    for (const s of p.statements) {
-      if (typeof s !== 'string') return { ok: false, error: INVALID };
-      chars += s.length;
-    }
-    if (chars > CONSOLE_TEXT_MAX_CHARS) return { ok: false, error: TOO_LONG };
+    for (const s of p.statements) if (typeof s !== 'string') return { ok: false, error: INVALID };
+    if (Buffer.byteLength(JSON.stringify(p.statements), 'utf8') > RUN_STATEMENTS_MAX_BYTES) return { ok: false, error: TOO_LONG };
     statements = [...(p.statements as string[])];
   }
   // A fresh object: nothing the client added beyond the protocol reaches the service. The prod

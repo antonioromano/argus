@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Socket } from 'socket.io';
 import type { ClientToServerEvents, DbFetchMoreRequest, DbResultEvent, DbRunRequest, ServerToClientEvents } from '@argus/shared';
+import { RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
 import { attachDbSocketHandlers, BETA_OFF, type DbSocketDeps } from './dbHandler.js';
 import type { DbResultSink } from '../services/db/ConsoleService.js';
 
@@ -96,7 +97,7 @@ test('db: malformed payloads never throw and never call the service', async () =
     { ...okRun, tabId: 7 }, { ...okRun, tabId: '../x' }, { ...okRun, tabId: 'a'.repeat(65) },
     { ...okRun, windowId: null }, { ...okRun, windowId: 'w 1' }, { ...okRun, runId: {} },
     { ...okRun, statements: 'SELECT 1' }, { ...okRun, statements: [1] }, { ...okRun, statements: ['SELECT 1', null] },
-    { ...okRun, statements: Array(101).fill('SELECT 1') }, { ...okRun, statements: ['x'.repeat(262145)] },
+    { ...okRun, statements: Array(101).fill('SELECT 1') }, { ...okRun, statements: ['x'.repeat(RUN_STATEMENTS_MAX_BYTES)] },
     { ...okRun, confirmed: 'yes' },
   ];
   for (const p of badRuns) {
@@ -161,4 +162,20 @@ test("db: disconnect drops the socket's runs", async () => {
   await b.trigger('disconnect');
   assert.equal(calls.dropSink.length, 2);
   assert.notEqual(calls.dropSink[1], calls.dropSink[0]);
+});
+
+test('db: run size is capped in JSON bytes, under the socket buffer, with fixed copy', async () => {
+  const s = fakeSocket();
+  const { consoles, calls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles });
+  const tooLong = 'This script is too long to run in one go. Split it into smaller runs.';
+  // 200 000 control characters: few chars, but each is 6 bytes once JSON-encoded (\u0001).
+  assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...okRun, statements: ['\u0001'.repeat(200000)] }), { ok: false, error: tooLong });
+  assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...okRun, statements: ['€'.repeat(RUN_STATEMENTS_MAX_BYTES / 3)] }), { ok: false, error: tooLong });
+  // Exactly at the cap (JSON `["…"]` adds 4 bytes) still runs.
+  await ackOf(s.trigger, 'db:run', { ...okRun, statements: ['x'.repeat(RUN_STATEMENTS_MAX_BYTES - 4)] });
+  assert.equal(calls.run.length, 1);
+  assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...okRun, tabId: 7 }), { ok: false, error: 'Couldn’t read the request. Reload the window and try again.' });
+  // socket.io drops a message over maxHttpBufferSize (default 1e6 bytes) with the whole socket.
+  assert.ok(RUN_STATEMENTS_MAX_BYTES + 128 * 1024 <= 1e6);
 });

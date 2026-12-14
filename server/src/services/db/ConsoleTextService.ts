@@ -1,6 +1,6 @@
 import type { DbConsoleState } from '@argus/shared';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
-import { CONSOLE_TEXT_MAX_CHARS } from './limits.js';
+import { CONSOLE_TEXT_MAX_BYTES } from './limits.js';
 
 export const CONSOLE_TEXT_MESSAGES = {
   otherWindow: 'This console is open in another window.',
@@ -63,7 +63,7 @@ export class ConsoleTextService {
       // Checked in the queue: a claim made while this save waited wins.
       const current = this.owner.get(tabId);
       if (current !== undefined && current !== windowId) return { ok: false, status: 409, error: CONSOLE_TEXT_MESSAGES.otherWindow } as const;
-      if (text.length > CONSOLE_TEXT_MAX_CHARS) return { ok: false, status: 413, error: CONSOLE_TEXT_MESSAGES.tooLong } as const;
+      if (Buffer.byteLength(text, 'utf8') > CONSOLE_TEXT_MAX_BYTES) return { ok: false, status: 413, error: CONSOLE_TEXT_MESSAGES.tooLong } as const;
       const next = { ...this.texts, [tabId]: text };
       await this.store.save(next);
       this.texts = next;

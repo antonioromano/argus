@@ -128,6 +128,16 @@ describe('useConsoleText', () => {
     expect(box.cur.tooLong).toBe(false);
   });
 
+  it('the cap counts UTF-8 bytes: 3-byte characters past 256 KB are not sent', async () => {
+    render('w1');
+    await flush();
+    act(() => box.cur.setText('€'.repeat(90000)));
+    act(() => { vi.advanceTimersByTime(1000); });
+    await flush();
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(box.cur.tooLong).toBe(true);
+  });
+
   it('an owner that changes to another window is ownedElsewhere; claim takes it back and reloads', async () => {
     render('w1');
     await flush();

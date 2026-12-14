@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../services/api.js';
 import { toastError } from '../../errors/toastError.js';
-import { CONSOLE_TEXT_MAX_CHARS } from './sqlStatements.js';
+import { CONSOLE_TEXT_MAX_BYTES, utf8Bytes } from './sqlStatements.js';
 
 /** Edits are saved this long after the last keystroke. */
 export const CONSOLE_SAVE_DEBOUNCE_MS = 500;
@@ -61,7 +61,7 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
       } else {
         setError(null);
         setTextState(next.text);
-        setTooLong(next.text.length > CONSOLE_TEXT_MAX_CHARS);
+        setTooLong(utf8Bytes(next.text) > CONSOLE_TEXT_MAX_BYTES);
       }
       setLoading(false);
     };
@@ -97,7 +97,7 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
 
   const setText = useCallback((t: string) => {
     setTextState(t);
-    if (t.length > CONSOLE_TEXT_MAX_CHARS) {
+    if (utf8Bytes(t) > CONSOLE_TEXT_MAX_BYTES) {
       // The server would refuse it (413): keep the last saved text there and say why.
       setTooLong(true);
       pending.current = null;
