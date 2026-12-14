@@ -275,7 +275,7 @@ test('shape: composite key and a backtick in a column name', () => {
   assert.deepEqual(s, {
     change: 0, op: 'update',
     sql: 'UPDATE `s`.`t` SET `we``ird` = ? WHERE `a` = ? AND `b` = ? AND `we``ird` <=> ?',
-    params: ['new', 1, 'k', 'orig'],
+    params: ['new', '1', 'k', 'orig'],
   });
 });
 
@@ -287,7 +287,7 @@ test('shape: no optimistic check for float, double, real or json', () => {
     original: { ts: null, j: '{}', r: 1, d: 2, f: 0.1 },
   }]), t));
   assert.equal(s.sql, 'UPDATE `s`.`t` SET `f` = ?, `d` = ?, `r` = ?, `j` = ?, `ts` = ? WHERE `id` = ? AND `ts` <=> ?');
-  assert.deepEqual(s.params, ['0.1', '2.5', '1.5', '{"a": 1}', '2024-01-02 03:04:05.123', 1, null]);
+  assert.deepEqual(s.params, ['0.1', '2.5', '1.5', '{"a": 1}', '2024-01-02 03:04:05.123', '1', null]);
 });
 
 test('shape: decimal, bigint and text keep the optimistic check; NULL original compares NULL-safe', () => {
@@ -300,7 +300,7 @@ test('shape: decimal, bigint and text keep the optimistic check; NULL original c
 test('shape: editing the primary key uses the old key in WHERE', () => {
   const [s] = ok(planChangeset(req([{ op: 'update', key: { id: 5 }, set: { id: '6', name: 'n' }, original: { id: 5, name: 'o' } }]), users));
   assert.equal(s.sql, 'UPDATE `s`.`t` SET `id` = ?, `name` = ? WHERE `id` = ? AND `name` <=> ?');
-  assert.deepEqual(s.params, ['6', 'n', 5, 'o']);
+  assert.deepEqual(s.params, ['6', 'n', '5', 'o']);
   // original id given as a string of the same key is fine
   ok(planChangeset(req([{ op: 'update', key: { id: 5 }, set: { id: '6' }, original: { id: '5' } }]), users));
 });
@@ -321,7 +321,7 @@ test('shape: inserts', () => {
 test('shape: delete by the whole key only', () => {
   const t = table([pk('b', 'varchar(3)'), col('x', 'text'), pk('a')]);
   const [s] = ok(planChangeset(req([{ op: 'delete', key: { a: 2, b: 'z' } }]), t));
-  assert.deepEqual(s, { change: 0, op: 'delete', sql: 'DELETE FROM `s`.`t` WHERE `b` = ? AND `a` = ?', params: ['z', 2] });
+  assert.deepEqual(s, { change: 0, op: 'delete', sql: 'DELETE FROM `s`.`t` WHERE `b` = ? AND `a` = ?', params: ['z', '2'] });
 });
 
 test('order: deletes, updates, inserts; change keeps the request index', () => {
@@ -350,8 +350,8 @@ test('literal strings reach params unchanged', () => {
 
 test('the string NULL is not NULL', () => {
   const [s] = ok(planChangeset(req([{ op: 'update', key: { id: 1 }, set: { name: 'NULL', bio: null }, original: { name: null, bio: 'NULL' } }]), users));
-  assert.deepEqual(s.params, ['NULL', null, 1, null, 'NULL']);
-  assert.equal(displaySql(s), "UPDATE `s`.`t` SET `name` = 'NULL', `bio` = NULL WHERE `id` = 1 AND `name` <=> NULL AND `bio` <=> 'NULL'");
+  assert.deepEqual(s.params, ['NULL', null, '1', null, 'NULL']);
+  assert.equal(displaySql(s), "UPDATE `s`.`t` SET `name` = 'NULL', `bio` = NULL WHERE `id` = '1' AND `name` <=> NULL AND `bio` <=> 'NULL'");
 });
 
 test('a huge value passes through as one param', () => {
@@ -400,7 +400,30 @@ test('displaySql is what mysql2 sends', () => {
   const [s] = ok(planChangeset(req([{ op: 'update', key: { id: 3 }, set: { name: "O'Brien", bio: 'C:\\path' }, original: { name: null, bio: "\\'" } }]), users));
   const shown = displaySql(s);
   assert.equal(shown, format(s.sql, s.params));
-  assert.equal(shown, "UPDATE `s`.`t` SET `name` = 'O\\'Brien', `bio` = 'C:\\\\path' WHERE `id` = 3 AND `name` <=> NULL AND `bio` <=> '\\\\\\''");
+  assert.equal(shown, "UPDATE `s`.`t` SET `name` = 'O\\'Brien', `bio` = 'C:\\\\path' WHERE `id` = '3' AND `name` <=> NULL AND `bio` <=> '\\\\\\''");
   const [ins] = ok(planChangeset(req([{ op: 'insert', values: {} }]), users));
   assert.equal(displaySql(ins), 'INSERT INTO `s`.`t` () VALUES ()');
+});
+
+test('numeric keys and originals bind as text, so a number never matches several rows', () => {
+  // VARCHAR PK: `id = 5` would match '5', '05', ' 5' and '5x'; `id = '5'` matches only '5'.
+  const t = table([pk('id', 'varchar(10)'), col('name', 'varchar(9)'), col('n', 'int')]);
+  const st = ok(planChangeset(req([
+    { op: 'delete', key: { id: 5 } },
+    { op: 'update', key: { id: 6 }, set: { name: 'x', n: '8' }, original: { name: 0, n: 7 } },
+    { op: 'update', key: { id: 0.5 }, set: { name: 'y' }, original: { name: -1.25 } },
+  ]), t));
+  for (const s of st) for (const p of s.params) assert.ok(p === null || typeof p === 'string', `${String(p)} is ${typeof p}`);
+  assert.deepEqual(st.map((s) => s.params), [['5'], ['x', '8', '6', '0', '7'], ['y', '0.5', '-1.25']]);
+  // the SQL mysql2 sends quotes them (a real format probe, not a string we built)
+  assert.equal(format(st[0].sql, st[0].params), "DELETE FROM `s`.`t` WHERE `id` = '5'");
+  assert.equal(format(st[1].sql, st[1].params), "UPDATE `s`.`t` SET `name` = 'x', `n` = '8' WHERE `id` = '6' AND `name` <=> '0' AND `n` <=> '7'");
+  assert.equal(format(st[2].sql, st[2].params), "UPDATE `s`.`t` SET `name` = 'y' WHERE `id` = '0.5' AND `name` <=> '-1.25'");
+  // a BIGINT key stays exact text, never through Number()
+  const big = table([pk('id', 'bigint unsigned'), col('v', 'text')]);
+  const [d] = ok(planChangeset(req([{ op: 'delete', key: { id: '18446744073709551615' } }]), big));
+  assert.equal(format(d.sql, d.params), "DELETE FROM `s`.`t` WHERE `id` = '18446744073709551615'");
+  // NULL originals stay NULL (not the text 'null')
+  const [u] = ok(planChangeset(req([{ op: 'update', key: { id: 1 }, set: { v: 'a' }, original: { v: null } }]), big));
+  assert.deepEqual(u.params, ['a', '1', null]);
 });

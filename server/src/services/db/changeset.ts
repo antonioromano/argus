@@ -151,7 +151,11 @@ export function planChangeset(req: DbChangesetRequest, detail: DbTableDetail): C
 
   const T = `${quoteIdent(req.schema)}.${quoteIdent(req.table)}`;
   const whereKey = pk.map((p) => `${quoteIdent(p.name)} = ?`).join(' AND ');
-  const keyParams = (key: Record<string, DbKeyValue>) => pk.map((p) => key[p.name]);
+  // Keys and originals bind as text, never as JS numbers: against a VARCHAR column `= 5` coerces
+  // loosely ('5', '05', ' 5', '5x' all match), so one DELETE / UPDATE could hit several rows.
+  // '5' still compares exactly against INT / DECIMAL / BIGINT columns. (`set` / `values` are
+  // already strings or NULL: parseChangeset admits nothing else.)
+  const keyParams = (key: Record<string, DbKeyValue>) => pk.map((p) => keyText(key[p.name]));
   // Columns in table order, never the request object's order.
   const pick = (o: Record<string, unknown>) => detail.columns.filter((col) => own(o, col.name));
 
@@ -168,7 +172,7 @@ export function planChangeset(req: DbChangesetRequest, detail: DbTableDetail): C
       const checked = cols.filter((col) => !col.primaryKey && comparable(col));
       const sql = `UPDATE ${T} SET ${cols.map((col) => `${quoteIdent(col.name)} = ?`).join(', ')} WHERE ${whereKey}`
         + checked.map((col) => ` AND ${quoteIdent(col.name)} <=> ?`).join('');
-      const params: DbKeyValue[] = [...cols.map((col) => c.set[col.name]), ...keyParams(c.key), ...checked.map((col) => c.original[col.name])];
+      const params: DbKeyValue[] = [...cols.map((col) => c.set[col.name]), ...keyParams(c.key), ...checked.map((col) => keyText(c.original[col.name]))];
       updates.push({ change, op: 'update', sql, params });
     } else {
       const cols = pick(c.values);
