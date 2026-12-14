@@ -78,7 +78,7 @@ import { createJsonBodyParser } from './middleware/bodyParsers.js';
 import { createDebugScrollRoute } from './routes/debugScroll.js';
 import { createAgentSignalRoutes } from './routes/agentSignals.js';
 import { getOrCreateSignalSecret } from './services/agentSignals/token.js';
-import { KeychainSecretStore, UnavailableSecretStore, type KeychainAddon, type SecretStore } from './services/db/secrets.js';
+import { KeychainSecretStore, UnavailableSecretStore, type KeychainAddon, type SecretStore } from './services/db/vault.js';
 import { resolveSignalBin } from './services/agentSignals/resolveBin.js';
 import { registerProcessHandlers } from './process/globalHandlers.js';
 import { scrubParentAgentEnv } from './utils/scrubParentAgentEnv.js';

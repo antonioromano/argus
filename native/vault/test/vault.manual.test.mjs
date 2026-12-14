@@ -1,7 +1,7 @@
 // Opt-in: writes to the real login Keychain (and may raise a system prompt),
 // so it runs only when ARGUS_TEST_KEYCHAIN=1. Build the addon first:
 //   npm run build:native -- --arch=$(node -p process.arch)
-//   ARGUS_TEST_KEYCHAIN=1 node --test native/keychain/test/keychain.manual.test.mjs
+//   ARGUS_TEST_KEYCHAIN=1 node --test native/vault/test/vault.manual.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const enabled = process.env.ARGUS_TEST_KEYCHAIN === '1';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const addonPath = path.join(repoRoot, 'electron/resources/native-keychain', process.arch, 'argus_keychain.node');
+const addonPath = path.join(repoRoot, 'electron/resources/native-vault', process.arch, 'argus_vault.node');
 
 const SERVICE = 'Argus Database Test';
 const ACCOUNT = `test-${process.pid}-${Date.now()}`;

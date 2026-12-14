@@ -104,13 +104,13 @@ module.exports = {
       filter: ['**/*'],
     },
     // Keychain addon for Databases secrets, built per-arch by the same
-    // `npm run build:native` into electron/resources/native-keychain/<arch>/.
+    // `npm run build:native` into electron/resources/native-vault/<arch>/.
     // extraResources for the same dlopen reason; resolved at runtime as
-    // resourcesPath/native-keychain/${process.arch}/argus_keychain.node
+    // resourcesPath/native-vault/${process.arch}/argus_vault.node
     // (see resolveKeychainAddonPath in electron/src/main.ts).
     {
-      from: 'electron/resources/native-keychain',
-      to: 'native-keychain',
+      from: 'electron/resources/native-vault',
+      to: 'native-vault',
       filter: ['**/*'],
     },
     // Layered macOS 26 app icon (Default / Dark / Tinted / Clear), compiled

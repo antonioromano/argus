@@ -1,7 +1,7 @@
 {
   "targets": [{
-    "target_name": "argus_keychain",
-    "sources": ["src/keychain.mm"],
+    "target_name": "argus_vault",
+    "sources": ["src/vault.mm"],
     "include_dirs": [
       "<!@(node -p \"require('node-addon-api').include\")"
     ],

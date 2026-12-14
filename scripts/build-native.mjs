@@ -24,8 +24,8 @@
 // rpath so the addon finds its dylib without any repo-relative path):
 //   electron/resources/native-terminal/<arch>/argus_native_terminal.node
 //   electron/resources/native-terminal/<arch>/libArgusTerminal.dylib
-//   electron/resources/native-keychain/<arch>/argus_keychain.node
-// (the Keychain addon, native/keychain, is plain node-gyp: no Swift dylib)
+//   electron/resources/native-vault/<arch>/argus_vault.node
+// (the Keychain addon, native/vault, is plain node-gyp: no Swift dylib)
 //
 // `<arch>` is Node's arch naming (arm64 / x64) — see resolveDaemonBin.ts and
 // PtyManager's tmux-<arch> resolution for the same convention.
@@ -39,9 +39,9 @@ const swiftPackagePath = path.join(repoRoot, 'native/ArgusTerminal');
 const addonDir = path.join(repoRoot, 'native/addon');
 const addonOutput = path.join(addonDir, 'build/Release/argus_native_terminal.node');
 const outRoot = path.join(repoRoot, 'electron/resources/native-terminal');
-const keychainDir = path.join(repoRoot, 'native/keychain');
-const keychainOutput = path.join(keychainDir, 'build/Release/argus_keychain.node');
-const keychainOutRoot = path.join(repoRoot, 'electron/resources/native-keychain');
+const keychainDir = path.join(repoRoot, 'native/vault');
+const keychainOutput = path.join(keychainDir, 'build/Release/argus_vault.node');
+const keychainOutRoot = path.join(repoRoot, 'electron/resources/native-vault');
 
 // Node arch name -> Swift's `--arch` value (differs only for x64/x86_64).
 const ALL_ARCHES = [
@@ -117,7 +117,7 @@ for (const { nodeArch, swiftArch } of ARCHES) {
   copyFileSync(swiftDylib, path.join(archOut, 'libArgusTerminal.dylib'));
   console.log(`[build-native] staged ${nodeArch} artifacts -> ${archOut}`);
 
-  console.log(`[build-native] node-gyp rebuild --arch=${nodeArch} (keychain)`);
+  console.log(`[build-native] node-gyp rebuild --arch=${nodeArch} (vault)`);
   nodeGypRebuild(keychainDir, nodeArch);
   if (!existsSync(keychainOutput)) {
     throw new Error(`[build-native] expected node-gyp output missing: ${keychainOutput}`);
@@ -125,8 +125,8 @@ for (const { nodeArch, swiftArch } of ARCHES) {
   const keychainArchOut = path.join(keychainOutRoot, nodeArch);
   rmSync(keychainArchOut, { recursive: true, force: true });
   mkdirSync(keychainArchOut, { recursive: true });
-  copyFileSync(keychainOutput, path.join(keychainArchOut, 'argus_keychain.node'));
-  console.log(`[build-native] staged ${nodeArch} keychain addon -> ${keychainArchOut}`);
+  copyFileSync(keychainOutput, path.join(keychainArchOut, 'argus_vault.node'));
+  console.log(`[build-native] staged ${nodeArch} vault addon -> ${keychainArchOut}`);
 }
 
 console.log('\n[build-native] done.');

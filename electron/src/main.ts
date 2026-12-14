@@ -310,7 +310,7 @@ function loadNativeTerminalAddon(): NativeTerminalAddon | null {
 }
 
 /**
- * The Keychain addon's surface (native/keychain). Structurally the same as the
+ * The Keychain addon's surface (native/vault). Structurally the same as the
  * server's KeychainAddon (server/src/services/db/secrets.ts); declared here
  * because electron/ cannot import from server/src (rootDir) and the server is
  * loaded dynamically as `any`.
@@ -323,18 +323,18 @@ interface KeychainAddon {
 
 /**
  * Resolve the bundled Keychain addon, same order as the native terminal one:
- *   1. the packaged .app (extraResources → native-keychain/<arch>/argus_keychain.node)
- *   2. repo-relative electron/resources/native-keychain/<arch> (staged by
+ *   1. the packaged .app (extraResources → native-vault/<arch>/argus_vault.node)
+ *   2. repo-relative electron/resources/native-vault/<arch> (staged by
  *      `npm run build:native`)
  */
 function resolveKeychainAddonPath(): string | null {
-  const name = 'argus_keychain.node';
+  const name = 'argus_vault.node';
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   if (resourcesPath) {
-    const bundled = join(resourcesPath, 'native-keychain', process.arch, name);
+    const bundled = join(resourcesPath, 'native-vault', process.arch, name);
     if (existsSync(bundled)) return bundled;
   }
-  const repo = join(__dirname, '../resources/native-keychain', process.arch, name);
+  const repo = join(__dirname, '../resources/native-vault', process.arch, name);
   return existsSync(repo) ? repo : null;
 }
 

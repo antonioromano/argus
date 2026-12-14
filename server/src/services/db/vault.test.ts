@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KeychainSecretStore, UnavailableSecretStore, MemorySecretStore, SecretStoreUnavailableError, type KeychainAddon } from './secrets.js';
+import { KeychainSecretStore, UnavailableSecretStore, MemorySecretStore, SecretStoreUnavailableError, type KeychainAddon } from './vault.js';
 
 function fakeAddon() {
   const calls: unknown[][] = [];

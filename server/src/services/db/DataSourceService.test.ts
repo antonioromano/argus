@@ -6,7 +6,7 @@ import { join } from 'path';
 import type { DataSourceInput } from '@argus/shared';
 import { DataSourceStore } from '../../persistence/DataSourceStore.js';
 import { DataSourceService } from './DataSourceService.js';
-import { MemorySecretStore, UnavailableSecretStore, type SecretStore } from './secrets.js';
+import { MemorySecretStore, UnavailableSecretStore, type SecretStore } from './vault.js';
 
 const base: DataSourceInput = {
   name: 'Local', engine: 'mysql', host: 'localhost', port: 3306, user: 'root',

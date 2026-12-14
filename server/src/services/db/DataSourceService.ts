@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { DataSource, DataSourceInput, DataSourceView } from '@argus/shared';
 import { DataSourceStore, validateDataSource } from '../../persistence/DataSourceStore.js';
-import type { SecretStore } from './secrets.js';
+import type { SecretStore } from './vault.js';
 
 export type DataSourceResult =
   | { ok: true; dataSource: DataSourceView }

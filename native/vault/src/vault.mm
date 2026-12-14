@@ -129,4 +129,4 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
 
 }  // namespace
 
-NODE_API_MODULE(argus_keychain, Init)
+NODE_API_MODULE(argus_vault, Init)

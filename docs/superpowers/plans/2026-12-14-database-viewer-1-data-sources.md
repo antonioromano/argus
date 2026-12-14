@@ -96,12 +96,12 @@ export interface DataSourceListResponse { dataSources: DataSourceView[] }
 ### Task 3: Keychain native addon
 
 **Files:**
-- Create: `native/keychain/binding.gyp` (target `argus_keychain`, source `src/keychain.mm`, links `Security.framework`, `MACOSX_DEPLOYMENT_TARGET 13.0`, ARC on, `NAPI_DISABLE_CPP_EXCEPTIONS`)
-- Create: `native/keychain/src/keychain.mm`
-- Modify: `scripts/build-native.mjs` (also `node-gyp rebuild --arch=<a>` in `native/keychain`, stage to `electron/resources/native-keychain/<arch>/argus_keychain.node`; honors `--arch=`)
-- Modify: `electron-builder.config.cjs` (extraResources `electron/resources/native-keychain` → `native-keychain`)
+- Create: `native/vault/binding.gyp` (target `argus_vault`, source `src/vault.mm`, links `Security.framework`, `MACOSX_DEPLOYMENT_TARGET 13.0`, ARC on, `NAPI_DISABLE_CPP_EXCEPTIONS`)
+- Create: `native/vault/src/vault.mm`
+- Modify: `scripts/build-native.mjs` (also `node-gyp rebuild --arch=<a>` in `native/vault`, stage to `electron/resources/native-vault/<arch>/argus_vault.node`; honors `--arch=`)
+- Modify: `electron-builder.config.cjs` (extraResources `electron/resources/native-vault` → `native-vault`)
 - Modify: `electron/src/main.ts` (`resolveKeychainAddonPath()` mirroring `resolveNativeTerminalAddonPath()` lines 272–283; load with `nativeRequire`, on failure warn and pass nothing; call `server.setSecretBackend(addon)` before `startServer()`)
-- Test: `native/keychain/test/keychain.manual.test.mjs` (opt-in, runs only when `ARGUS_TEST_KEYCHAIN=1`)
+- Test: `native/vault/test/vault.manual.test.mjs` (opt-in, runs only when `ARGUS_TEST_KEYCHAIN=1`)
 
 **Interfaces:**
 - Produces: addon exports, all synchronous, strings in/out:
@@ -109,7 +109,7 @@ export interface DataSourceListResponse { dataSources: DataSourceView[] }
 - Server-side type for it (used in Task 4): `interface KeychainAddon { get(s: string, a: string): string | null; set(s: string, a: string, v: string): void; remove(s: string, a: string): boolean }`.
 
 - [ ] **Step 1: Write the opt-in test**: set → get returns value; set again overwrites; remove → true then get → null; remove again → false. Uses service `Argus Database Test`.
-- [ ] **Step 2: Run** `npm run build:native -- --arch=$(node -p process.arch) && ARGUS_TEST_KEYCHAIN=1 node --test native/keychain/test/keychain.manual.test.mjs` → FAIL (addon missing).
+- [ ] **Step 2: Run** `npm run build:native -- --arch=$(node -p process.arch) && ARGUS_TEST_KEYCHAIN=1 node --test native/vault/test/vault.manual.test.mjs` → FAIL (addon missing).
 - [ ] **Step 3: Implement** with `kSecClassGenericPassword`, `kSecAttrService`, `kSecAttrAccount`: `set` = `SecItemUpdate`, falling back to `SecItemAdd` on `errSecItemNotFound`; `get` = `SecItemCopyMatching` with `kSecReturnData`; `remove` = `SecItemDelete`. No custom ACL: the item's default ACL trusts the creating app (Argus), which is the point.
 - [ ] **Step 4: Run** the opt-in test → PASS; `npm run build:electron` → compiles.
 - [ ] **Step 5: Commit** `feat(db): Keychain addon`.
