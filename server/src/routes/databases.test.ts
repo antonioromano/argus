@@ -80,6 +80,7 @@ const memStore = (): DbTabStore => {
 const newTabs = () => new DbTabService({ store: memStore(), newId: () => `tab-${++tabIds}` });
 let tabSvc = newTabs();
 let removedFor: string[] = [];
+let dsChanged = 0;
 
 let introspected: Array<{ fn: string; args: unknown[] }> = [];
 let tableDetail: unknown = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
@@ -119,6 +120,7 @@ before(async () => {
       removeForDataSource: async (id) => { removedFor.push(id); await tabSvc.removeForDataSource(id); },
     },
     introspect,
+    onDataSourcesChanged: () => { dsChanged++; },
   }));
   server = await new Promise<Server>((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/databases`;
@@ -128,7 +130,7 @@ beforeEach(async () => {
   enabled = true; items = []; tested = []; stored = {};
   await connections.closeAll();
   connections = newConnections(); connectError = null; opened = []; poolsClosed = 0; closedIds = [];
-  tabSvc = newTabs(); removedFor = []; introspected = [];
+  tabSvc = newTabs(); removedFor = []; introspected = []; dsChanged = 0;
   tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
 });
 
@@ -411,6 +413,27 @@ test('delete removes its tabs', async () => {
   const ws = await (await call('GET', '/workspace')).json();
   assert.deepEqual(ws.tabs.map((t: DbTab) => t.dataSourceId), ['other']);
   assert.deepEqual(ws.connections, []);
+});
+
+test('create, update and delete each signal a data source change; failures do not', async () => {
+  assert.equal((await call('POST', '/', input())).status, 201);
+  assert.equal(dsChanged, 1);
+  assert.equal((await call('PUT', '/new-id', input({ name: 'B' }))).status, 200);
+  assert.equal(dsChanged, 2);
+  assert.equal((await call('DELETE', '/new-id')).status, 204);
+  assert.equal(dsChanged, 3);
+  assert.equal((await call('PUT', '/missing', input())).status, 404);
+  assert.equal((await call('DELETE', '/missing')).status, 404);
+  assert.equal((await call('GET', '/')).status, 200);
+  assert.equal(dsChanged, 3);
+});
+
+test('flag off or exposed: CRUD never signals a change', async () => {
+  enabled = false;
+  await call('POST', '/', input());
+  enabled = true;
+  await call('POST', '/', input(), { 'x-forwarded-for': '1.2.3.4' });
+  assert.equal(dsChanged, 0);
 });
 
 test('GET /:id/schemas passes the offset; unknown id 404', async () => {

@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Database } from 'lucide-react';
-import type { DataSourceView } from '@argus/shared';
+import type { Socket } from 'socket.io-client';
+import type { ClientToServerEvents, DataSourceView, ServerToClientEvents } from '@argus/shared';
 import { useDataSources } from '../../hooks/useDataSources.js';
 import { useRegisterCommands } from '../../commands/registry.js';
 import type { Command } from '../../commands/types.js';
@@ -21,8 +22,11 @@ type SheetState = { initial?: DataSourceView; autoTest?: boolean; opening: numbe
  * confirmation and the ⌘K commands. While `enabled` is false nothing is
  * fetched, nothing renders and no command is registered.
  */
-export function useDatabasesUi(enabled: boolean): { section: ReactNode; overlays: ReactNode } {
-  const db = useDataSources(enabled);
+export function useDatabasesUi(
+  enabled: boolean,
+  socket: Socket<ServerToClientEvents, ClientToServerEvents>,
+): { section: ReactNode; overlays: ReactNode } {
+  const db = useDataSources(enabled, socket);
   const { dataSources, create, update, remove } = db;
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const [picking, setPicking] = useState(false);

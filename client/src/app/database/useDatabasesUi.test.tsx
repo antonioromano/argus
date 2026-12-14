@@ -18,8 +18,9 @@ const view = (id: string): DataSourceView => ({
   hasPassword: true, hasSshPassphrase: false,
 });
 
+const socket = { on: () => {}, off: () => {} };
 function Host({ enabled }: { enabled: boolean }) {
-  const { section, overlays } = useDatabasesUi(enabled);
+  const { section, overlays } = useDatabasesUi(enabled, socket as never);
   return <>{section}{overlays}</>;
 }
 

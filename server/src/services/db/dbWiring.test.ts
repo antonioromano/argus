@@ -56,3 +56,12 @@ test('turning the beta off closes every pool', async () => {
   assert.deepEqual(h.w.connections.state(), []);
   assert.equal(h.closed(), 1);
 });
+
+test('notifyChanged emits db:changed only while the beta is on', () => {
+  const h = harness();
+  h.w.notifyChanged();
+  assert.equal(h.emitted(), 1);
+  h.setEnabled(false);
+  h.w.notifyChanged();
+  assert.equal(h.emitted(), 1);
+});

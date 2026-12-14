@@ -591,6 +591,7 @@ app.use('/api/databases', createDatabaseRoutes({
   testConnection: (ds, s) => testConnection(ds, s, mysqlDriver),
   connections: dbWiring.connections,
   tabs: dbWiring.tabs,
+  onDataSourcesChanged: dbWiring.notifyChanged,
 }));
 // Pass the mutable options object directly so the filesystem route reads the current
 // pickFolder fn at request time — Electron sets it via setPickFolderFn() before the

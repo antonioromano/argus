@@ -15,7 +15,7 @@ export interface DbWiringDeps {
 
 /**
  * The server's database explorer state: pools and open tabs. Either changing
- * emits `db:changed`, but only while the beta is on. `applyBeta` runs on every
+ * (or a saved data source changing, via `notifyChanged`) emits `db:changed`, but only while the beta is on. `applyBeta` runs on every
  * config change: with the beta off, every pool is closed at once instead of
  * waiting for the idle timer.
  */
@@ -23,6 +23,8 @@ export function createDbWiring(deps: DbWiringDeps): {
   connections: ConnectionManager;
   tabs: DbTabService;
   applyBeta: () => Promise<void>;
+  /** `db:changed` for a data source create / update / delete; gated like the rest. */
+  notifyChanged: () => void;
 } {
   const changed = () => { if (deps.isEnabled()) deps.emitChanged(); };
   const connections = new ConnectionManager({ driver: deps.driver, resolve: deps.resolve, onChange: changed });
@@ -30,5 +32,5 @@ export function createDbWiring(deps: DbWiringDeps): {
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await connections.closeAll();
   };
-  return { connections, tabs, applyBeta };
+  return { connections, tabs, applyBeta, notifyChanged: changed };
 }

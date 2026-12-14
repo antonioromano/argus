@@ -1,62 +1,39 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { DataSourceInput, DataSourceView } from '@argus/shared';
+import { useCallback } from 'react';
+import type { Socket } from 'socket.io-client';
+import type { ClientToServerEvents, DataSourceInput, DataSourceView, ServerToClientEvents } from '@argus/shared';
 import { api } from '../services/api.js';
+import { useDbLoad } from './useDbLoad.js';
 
 const NONE: DataSourceView[] = [];
+const fetchList = () => api.listDataSources();
 
 /**
  * Databases beta: the saved data sources. While `enabled` is false nothing is
- * fetched and the list is empty. `error` is the raw thrown value of the last
- * failed load; render it through `describeError`. Mutations reject on failure
- * (so a form can show it) and leave the list untouched.
+ * fetched and the list is empty. Reloads on `db:changed`, so every local
+ * window's list follows a create / update / delete made in another one; stale
+ * and disabled loads are dropped (see `useDbLoad`). `error` is the raw thrown
+ * value of the last failed load; render it through `describeError`. Mutations
+ * reject on failure (so a form can show it) and leave the list untouched.
  */
-export function useDataSources(enabled: boolean) {
-  const [list, setList] = useState<DataSourceView[]>(NONE);
-  const [reloading, setReloading] = useState(false);
-  const [settled, setSettled] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-
-  const reload = useCallback(async () => {
-    setReloading(true);
-    try {
-      setList(await api.listDataSources());
-      setError(null);
-    } catch (e) {
-      setList(NONE);
-      setError(e);
-    } finally {
-      setReloading(false);
-      setSettled(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    api.listDataSources().then(
-      (l) => { if (!cancelled) { setList(l); setError(null); setSettled(true); } },
-      (e) => { if (!cancelled) { setList(NONE); setError(e); setSettled(true); } },
-    );
-    return () => { cancelled = true; };
-  }, [enabled]);
+export function useDataSources(enabled: boolean, socket: Socket<ServerToClientEvents, ClientToServerEvents>) {
+  const { data: dataSources, loading, error, reload, update: apply } = useDbLoad(enabled, socket, fetchList, NONE);
 
   const create = useCallback(async (input: DataSourceInput) => {
     const ds = await api.createDataSource(input);
-    setList((l) => [...l, ds]);
+    apply((l) => (l.some((x) => x.id === ds.id) ? l : [...l, ds]));
     return ds;
-  }, []);
+  }, [apply]);
 
   const update = useCallback(async (id: string, input: DataSourceInput) => {
     const ds = await api.updateDataSource(id, input);
-    setList((l) => l.map((x) => (x.id === id ? ds : x)));
+    apply((l) => l.map((x) => (x.id === id ? ds : x)));
     return ds;
-  }, []);
+  }, [apply]);
 
   const remove = useCallback(async (id: string) => {
     await api.deleteDataSource(id);
-    setList((l) => l.filter((x) => x.id !== id));
-  }, []);
+    apply((l) => l.filter((x) => x.id !== id));
+  }, [apply]);
 
-  // Off ⇒ nothing, even if a list was fetched while it was on.
-  return { dataSources: enabled ? list : NONE, loading: enabled && (reloading || !settled), error: enabled ? error : null, reload, create, update, remove };
+  return { dataSources, loading, error, reload, create, update, remove };
 }

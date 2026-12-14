@@ -21,6 +21,8 @@ export interface DatabaseRouteDeps {
   tabs: Pick<DbTabService, 'ready' | 'list' | 'open' | 'close' | 'removeForDataSource'>;
   /** Defaults to `services/db/introspect`; tests pass fakes. */
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
+  /** After a successful create / update / delete; production wires the gated `db:changed`. */
+  onDataSourcesChanged?: () => void;
 }
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
@@ -64,6 +66,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   const router = Router();
   const { service, connections, tabs } = deps;
   const introspect = deps.introspect ?? realIntrospect;
+  const dataSourcesChanged = () => deps.onDataSourcesChanged?.();
   /** The saved data source for a route id, or a 404 already sent. */
   const known = (res: Response, id: string): boolean => {
     if (ID_RE.test(id) && service.get(id)) return true;
@@ -143,6 +146,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(r.status).json({ error: r.error });
       return;
     }
+    dataSourcesChanged();
     res.status(201).json(r.dataSource);
   }));
 
@@ -158,6 +162,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     }
     // The open pool was made for the old target and password.
     await connections.close(req.params.id);
+    dataSourcesChanged();
     res.json(r.dataSource);
   }));
 
@@ -168,6 +173,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     }
     await connections.close(req.params.id);
     await tabs.removeForDataSource(req.params.id);
+    dataSourcesChanged();
     res.status(204).end();
   }));
 

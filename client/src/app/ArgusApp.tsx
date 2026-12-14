@@ -300,7 +300,7 @@ function DesktopInner() {
   const activityEnabled = isBetaEnabled(config, 'betaActivityTimeline');
   const templatesEnabled = isBetaEnabled(config, 'betaSessionTemplates');
   // Beta F14: fetches nothing, renders nothing and registers no command while off.
-  const databases = useDatabasesUi(isBetaEnabled(config, 'betaDatabase'));
+  const databases = useDatabasesUi(isBetaEnabled(config, 'betaDatabase'), socket);
   const { getOrderedSessions, reorder: reorderSession } = useSessionOrder();
   const { getOrderedSessions: getMosaicOrderedSessions, reorder: reorderMosaic } = useMosaicOrder();
   const groups = useGroups(socket);
