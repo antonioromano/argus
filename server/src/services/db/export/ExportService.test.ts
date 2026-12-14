@@ -7,7 +7,7 @@ import type { ExportValue, ExportWriter } from './writers.js';
 
 const connect: DbConnectOptions = { host: 'h', port: 3306, user: 'u', password: 'hunter2-pw', tls: 'off', connectTimeoutMs: 1000 };
 const options = (over: Partial<DbExportOptions> = {}): DbExportOptions => ({
-  format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', ...over,
+  format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', escapeFormulas: true, ...over,
 });
 const col = (name: string, over: Partial<DbResultColumn> = {}): DbResultColumn => ({
   name, type: 'VAR_STRING', schema: 's', table: 't', tableAlias: 't', orgName: name, primaryKey: false, numeric: false, ...over,
@@ -110,7 +110,7 @@ function harness(o: {
         },
         end: async () => { w.calls.push('end'); },
         abort: async () => { w.calls.push('abort'); },
-        cutCells: () => o.cut ?? 0,
+        changedCells: () => o.cut ?? 0,
       };
       writers.push(w);
       return w;
@@ -345,11 +345,11 @@ test('XLSX cut values finish the export with a warning count', async () => {
   const s = started(await h.svc.start('ds1', whole({ options: options({ format: 'xlsx' }) })));
   const done = await h.finished(s.id);
   assert.equal(done.state, 'done');
-  assert.equal(done.cutCells, 3);
-  assert.equal(done.warning, "3 values were cut to fit Excel's cell limit. Export as CSV for full values.");
+  assert.equal(done.changedCells, 3);
+  assert.equal(done.warning, "3 values were changed to fit Excel. Export as CSV for full values.");
   const one = harness({ cut: 1 });
   const s1 = started(await one.svc.start('ds1', whole({ options: options({ format: 'xlsx' }) })));
-  assert.equal((await one.finished(s1.id)).warning, "1 value was cut to fit Excel's cell limit. Export as CSV for full values.");
+  assert.equal((await one.finished(s1.id)).warning, "1 value was changed to fit Excel. Export as CSV for full values.");
 });
 
 test('reveal goes by export id, only for a finished export', async () => {
@@ -376,6 +376,10 @@ test('a database error is redacted', async () => {
 test('validateExportRequest: shapes, options and the CSV delimiter', () => {
   const ok = validateExportRequest(rowsReq([col('a')], [['x'], [null], [1]]));
   assert.ok(typeof ok !== 'string');
+  for (const escapeFormulas of [true, false]) {
+    const req = validateExportRequest(whole({ options: options({ escapeFormulas }) }));
+    assert.ok(typeof req !== 'string' && req.options.escapeFormulas === escapeFormulas);
+  }
   for (const bad of [
     null, 'x', {},
     { ...whole(), scope: 'everything' },
@@ -383,6 +387,8 @@ test('validateExportRequest: shapes, options and the CSV delimiter', () => {
     { ...whole(), source: { tabId: 'bad id!', runId: 'r', index: 0 } },
     { ...whole(), options: { ...options(), format: 'pdf' } },
     { ...whole(), options: { ...options(), headers: 'yes' } },
+    { ...whole(), options: { ...options(), escapeFormulas: undefined } },
+    { ...whole(), options: { ...options(), escapeFormulas: 'on' } },
     { ...whole(), name: 7 },
     rowsReq([col('a')], [['x', 'y']]),
     rowsReq([col('a')], [[{ kind: 'text' }]] as unknown as DbCell[][]),
@@ -392,7 +398,7 @@ test('validateExportRequest: shapes, options and the CSV delimiter', () => {
   ]) {
     assert.equal(typeof validateExportRequest(bad), 'string', JSON.stringify(bad));
   }
-  for (const [delimiter, quote] of [['', '"'], [',,', '"'], ['\n', '"'], [',', '\r'], [',', ',']]) {
+  for (const [delimiter, quote] of [['', '"'], [',,', '"'], ['\n', '"'], [',', '\r'], [',', ','], ['\r', ';']]) {
     assert.equal(
       validateExportRequest(whole({ options: options({ delimiter, quote }) })),
       'The delimiter and the quote must each be one character, not a line break, and different from each other.',

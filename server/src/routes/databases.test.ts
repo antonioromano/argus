@@ -238,7 +238,7 @@ const ROUTES: Array<[string, string, unknown?]> = [
   ['GET', '/consoles/t1'], ['PUT', '/consoles/t1', { windowId: 'w1', text: 'x' }],
   ['POST', '/consoles/t1/claim', { windowId: 'w1' }],
   ['POST', '/abc/cell', { schema: 'app', table: 't1', column: 'c', key: { id: 1 } }],
-  ['POST', '/abc/exports', { options: { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs' }, scope: 'whole', name: 'r', source: { tabId: 't1', runId: 'r1', index: 0 } }],
+  ['POST', '/abc/exports', { options: { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', escapeFormulas: true }, scope: 'whole', name: 'r', source: { tabId: 't1', runId: 'r1', index: 0 } }],
   ['GET', '/exports/e1'], ['DELETE', '/exports/e1'], ['POST', '/exports/e1/reveal'],
 ];
 
@@ -869,7 +869,7 @@ test('POST /:id/cell: a query error is a 502 without the password', async () => 
 // ---- Export (Plan 3b Task 4) ----
 
 const exportOptions = (over: Partial<DbExportOptions> = {}): DbExportOptions => ({
-  format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', ...over,
+  format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', escapeFormulas: true, ...over,
 });
 const textCol = (name: string) => ({ name, type: 'VAR_STRING', schema: 'app', table: 't', tableAlias: 't', orgName: name, primaryKey: false, numeric: false });
 const rowsExport = (over: Partial<DbExportRequest> = {}): DbExportRequest => ({

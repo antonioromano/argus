@@ -2272,11 +2272,12 @@ export interface DbCellValue { kind: 'text' | 'binary'; value: string; bytes: nu
 // Export to a file (Plan 3b).
 export type DbExportFormat = 'csv' | 'tsv' | 'json' | 'jsonl' | 'sql' | 'markdown' | 'xlsx';
 /**
- * `delimiter` and `quote` apply to CSV (one character each, not a line break). `nullAs` is how
+ * `delimiter` and `quote` apply to CSV (one character each, not a line break, not the same). `nullAs` is how
  * CSV, TSV, Markdown and XLSX write NULL; `dates: 'iso'` writes DATETIME and TIMESTAMP values
- * as `YYYY-MM-DDTHH:MM:SS[.fff]` (no zone added).
+ * as `YYYY-MM-DDTHH:MM:SS[.fff]` (no zone added). `escapeFormulas` ("Escape spreadsheet formulas",
+ * on by default) prefixes a CSV or TSV cell starting with `=`, `+`, `-`, `@`, TAB or CR with `'`.
  */
-export interface DbExportOptions { format: DbExportFormat; delimiter: string; quote: string; headers: boolean; nullAs: 'empty' | 'NULL'; dates: 'asIs' | 'iso' }
+export interface DbExportOptions { format: DbExportFormat; delimiter: string; quote: string; headers: boolean; nullAs: 'empty' | 'NULL'; dates: 'asIs' | 'iso'; escapeFormulas: boolean }
 /** 'rows' = the selection or the loaded rows, sent in the body; 'whole' = the statement run again on the server. */
 export type DbExportScope = 'rows' | 'whole';
 export interface DbExportRequest {
@@ -2289,10 +2290,11 @@ export interface DbExportRequest {
 /**
  * An export's progress. `fileName` is the base name only: no path ever reaches the renderer.
  * `truncatedCells`: values written as their 64 KB preview (their full value couldn't be read).
- * `cutCells` / `warning`: XLSX values cut to Excel's 32,767-character cell limit.
+ * `changedCells` / `warning`: XLSX values changed to fit Excel (cut to its 32,767-character cell
+ * limit, or stripped of control characters XML can't hold), each counted once.
  */
 export interface DbExportStatus {
   id: string; state: 'running' | 'done' | 'error' | 'cancelled'; rows: number; fileName: string;
-  error?: string; truncatedCells?: number; cutCells?: number; warning?: string;
+  error?: string; truncatedCells?: number; changedCells?: number; warning?: string;
 }
 export type DbExportStart = { canceled: true } | DbExportStatus;

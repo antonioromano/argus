@@ -250,12 +250,12 @@ test("exports uses the wiring's driver", async () => {
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     exportHost: () => ({ pickSavePath: async (o) => `/tmp/never-written/${o.defaultName}`, reveal: () => {} }),
     openWriter: (p) => ({
-      begin: async () => { written.push(p); }, row: async () => {}, end: async () => {}, abort: async () => {}, cutCells: () => 0,
+      begin: async () => { written.push(p); }, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0,
     }),
   });
   w.consoles.statementOf = () => statement;
   const r = await w.exports.start('ds1', {
-    options: { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs' },
+    options: { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', escapeFormulas: true },
     scope: 'whole', name: 'r', source: { tabId: 't1', runId: 'r1', index: 0 },
   });
   assert.ok(!('canceled' in r));

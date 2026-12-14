@@ -12,7 +12,7 @@ import { classifyStatement } from '../classify.js';
 import { describeDbError } from '../connectOptions.js';
 import { withDeadline } from '../deadline.js';
 import { KILL_TIMEOUT_MS } from '../limits.js';
-import { openWriter as realOpenWriter, type ExportValue, type ExportWriter } from './writers.js';
+import { DELIMITER_MESSAGE, openWriter as realOpenWriter, validDelimiters, type ExportValue, type ExportWriter } from './writers.js';
 
 /** A whole-result export: its session's `max_execution_time` and the client-side timer. */
 export const EXPORT_TIMEOUT_MS = 600000;
@@ -22,7 +22,7 @@ export const EXPORT_KEEP_MS = 600000;
 export const EXPORT_MESSAGES = {
   invalid: 'Invalid export request.',
   invalidOptions: 'Invalid export options.',
-  delimiter: 'The delimiter and the quote must each be one character, not a line break, and different from each other.',
+  delimiter: DELIMITER_MESSAGE,
   confirm: 'Confirm the export first.',
   outOfDate: CONSOLE_MESSAGES.outOfDate,
   noHost: 'Export needs the Argus app.',
@@ -36,8 +36,9 @@ export function exportTimeoutMessage(ms: number): string {
   return `Stopped after ${text} (export timeout).`;
 }
 
-export function cutWarning(n: number): string {
-  return `${n} ${n === 1 ? 'value was' : 'values were'} cut to fit Excel's cell limit. Export as CSV for full values.`;
+/** XLSX values cut to Excel's cell limit or stripped of characters XML can't hold, counted once each. */
+export function changedWarning(n: number): string {
+  return `${n} ${n === 1 ? 'value was' : 'values were'} changed to fit Excel. Export as CSV for full values.`;
 }
 
 /** Injected by Electron main (`setDbExportHost`): the only source of a file path. */
@@ -77,14 +78,14 @@ const HEX_PREVIEW = /^0x(?:[0-9a-f]{2})*$/i;
 
 function validOptions(o: unknown): DbExportOptions | string {
   if (!isObj(o) || !Object.hasOwn(EXTENSIONS, o.format as string) || typeof o.headers !== 'boolean'
-    || (o.nullAs !== 'empty' && o.nullAs !== 'NULL') || (o.dates !== 'asIs' && o.dates !== 'iso')) {
+    || (o.nullAs !== 'empty' && o.nullAs !== 'NULL') || (o.dates !== 'asIs' && o.dates !== 'iso')
+    || typeof o.escapeFormulas !== 'boolean') {
     return EXPORT_MESSAGES.invalidOptions;
   }
-  const one = (c: unknown) => typeof c === 'string' && c.length === 1 && c !== '\r' && c !== '\n';
-  if (!one(o.delimiter) || !one(o.quote) || o.delimiter === o.quote) return EXPORT_MESSAGES.delimiter;
+  if (typeof o.delimiter !== 'string' || typeof o.quote !== 'string' || !validDelimiters(o.delimiter, o.quote)) return EXPORT_MESSAGES.delimiter;
   return {
     format: o.format as DbExportFormat, delimiter: o.delimiter as string, quote: o.quote as string,
-    headers: o.headers, nullAs: o.nullAs, dates: o.dates,
+    headers: o.headers, nullAs: o.nullAs, dates: o.dates, escapeFormulas: o.escapeFormulas,
   };
 }
 
@@ -187,7 +188,7 @@ interface Job {
   rows: number;
   error?: string;
   truncatedCells: number;
-  cutCells: number;
+  changedCells: number;
   stop: StopReason | null;
   /** The session of a whole-result export while its statement runs. */
   session: DbSession | null;
@@ -256,7 +257,7 @@ export class ExportService {
 
     const job: Job = {
       id: randomUUID(), dataSourceId, path, fileName: basename(path),
-      state: 'running', rows: 0, truncatedCells: 0, cutCells: 0,
+      state: 'running', rows: 0, truncatedCells: 0, changedCells: 0,
       stop: null, session: null, killing: Promise.resolve(), timer: null, done: Promise.resolve(),
     };
     this.jobs.set(job.id, job);
@@ -314,9 +315,9 @@ export class ExportService {
     const v: DbExportStatus = { id: job.id, state: job.state, rows: job.rows, fileName: job.fileName };
     if (job.error !== undefined) v.error = job.error;
     if (job.truncatedCells > 0) v.truncatedCells = job.truncatedCells;
-    if (job.cutCells > 0) {
-      v.cutCells = job.cutCells;
-      v.warning = cutWarning(job.cutCells);
+    if (job.changedCells > 0) {
+      v.changedCells = job.changedCells;
+      v.warning = changedWarning(job.changedCells);
     }
     return v;
   }
@@ -339,7 +340,7 @@ export class ExportService {
     if (job.timer) clearTimeout(job.timer);
     job.timer = null;
     if (!failed && !job.stop) {
-      job.cutCells = writer?.cutCells() ?? 0;
+      job.changedCells = writer?.changedCells() ?? 0;
       job.state = 'done';
     } else {
       await writer?.abort().catch((err) => { console.warn('[db] removing a failed export failed:', (err as Error)?.message); });

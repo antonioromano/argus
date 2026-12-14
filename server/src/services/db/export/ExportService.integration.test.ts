@@ -16,7 +16,7 @@ import type { DbConsoleStore } from '../../../persistence/DbConsoleStore.js';
 const url = process.env.ARGUS_TEST_MYSQL_URL;
 
 const ROWS = Number(process.env.ARGUS_IT_EXPORT_ROWS || 400000);
-const csv = { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'NULL', dates: 'asIs' } as const;
+const csv = { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'NULL', dates: 'asIs', escapeFormulas: true } as const;
 
 async function until(pred: () => boolean, ms: number): Promise<void> {
   const t0 = Date.now();
@@ -134,8 +134,8 @@ test('export integration: whole result streams with bounded memory, XLSX cut, ro
     const x = await exportOf({ options: { ...csv, format: 'xlsx' }, scope: 'whole', name: 'wide', source: { tabId: con.tab.id, runId: 'r2', index: 0 } });
     const xDone = await finished(x.id);
     assert.equal(xDone.state, 'done', xDone.error);
-    assert.equal(xDone.cutCells, 2);
-    assert.equal(xDone.warning, "2 values were cut to fit Excel's cell limit. Export as CSV for full values.");
+    assert.equal(xDone.changedCells, 2);
+    assert.equal(xDone.warning, "2 values were changed to fit Excel. Export as CSV for full values.");
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile(path.join(dir, 'wide.xlsx'));
     assert.equal(String(wb.worksheets[0]!.getRow(2).getCell(2).value).length, 32767);

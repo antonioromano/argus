@@ -1,12 +1,16 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, access } from 'fs/promises';
+import { execFileSync } from 'child_process';
+import { fileURLToPath } from 'url';
+import v8 from 'v8';
+import vm from 'vm';
 import { readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import ExcelJS from 'exceljs';
 import type { DbExportOptions, DbResultColumn } from '@argus/shared';
-import { openWriter, XLSX_MAX_ROWS, XLSX_MAX_CELL_CHARS, type ExportValue } from './writers.js';
+import { openWriter, validDelimiters, XLSX_MAX_ROWS, XLSX_MAX_CELL_CHARS, type ExportValue } from './writers.js';
 
 /*
  * The fixture pins Copy (client/src/app/database/copyFormats.ts) and these writers to the same
@@ -22,7 +26,8 @@ const rows: ExportValue[][] = fixture.rows.map((row) =>
 );
 
 const opts = (over: Partial<DbExportOptions> = {}): DbExportOptions => ({
-  format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', ...over,
+  // Copy never escapes formulas, so the parity fixture runs with escaping off.
+  format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', escapeFormulas: false, ...over,
 });
 
 let dir = '';
@@ -137,7 +142,7 @@ describe('xlsx', () => {
     await w.row([emoji, Buffer.alloc(20000)]);
     await w.row(['x'.repeat(32767), null]);
     await w.end();
-    assert.equal(w.cutCells(), 3);
+    assert.equal(w.changedCells(), 3);
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.readFile(file);
     const sheet = wb.worksheets[0]!;
@@ -154,7 +159,7 @@ describe('xlsx', () => {
     await w.begin([col('a')]);
     await w.row(['x'.repeat(40000)]);
     await w.end();
-    assert.equal(w.cutCells(), 0);
+    assert.equal(w.changedCells(), 0);
     assert.equal((await readFile(file, 'utf8')).length, 'a\n'.length + 40000 + 1);
   });
 
@@ -205,5 +210,124 @@ describe('write errors', () => {
     const out = await text(opts({ headers: false }), [col('i'), col('v')], data);
     assert.equal(out.split('\n').length, 301);
     assert.equal(out.length, data.reduce((s, r) => s + String(r[0]).length + 1 + big.length + 1, 0));
+  });
+});
+
+describe('escapeFormulas (CSV and TSV files)', () => {
+  const cols = [col('a'), col('b'), col('c')];
+  const risky: ExportValue[][] = [['=1+2', '+x', '@sum'], ['-cmd', '\tt', '\rr'], [-5, '-1.5e3', 'ok'], [null, '', 'a=b']];
+
+  it('prefixes a cell starting with = + - @ TAB or CR with a quote mark, numbers excepted', async () => {
+    assert.equal(
+      await text(opts({ format: 'csv', escapeFormulas: true, headers: false }), cols, risky),
+      "'=1+2,'+x,'@sum\n'-cmd,'\tt,\"'\rr\"\n-5,-1.5e3,ok\n,,a=b\n",
+    );
+    assert.equal(
+      await text(opts({ format: 'tsv', escapeFormulas: true, headers: false }), cols, risky),
+      "'=1+2\t'+x\t'@sum\n'-cmd\t\"'\tt\"\t\"'\rr\"\n-5\t-1.5e3\tok\n\t\ta=b\n",
+    );
+  });
+
+  it('escapes header names too', async () => {
+    assert.equal(await text(opts({ format: 'csv', escapeFormulas: true }), [col('=HYPERLINK("x")')], [['1']]), '"\'=HYPERLINK(""x"")"\n1\n');
+  });
+
+  it('is off: the value is written as is; other formats never escape', async () => {
+    assert.equal(await text(opts({ format: 'csv', headers: false }), [col('a')], [['=1+2']]), '=1+2\n');
+    assert.equal(await text(opts({ format: 'markdown', escapeFormulas: true, headers: false }), [col('a')], [['=1+2']]), '| =1+2 |\n');
+    assert.deepEqual(JSON.parse(await text(opts({ format: 'json', escapeFormulas: true }), [col('a')], [['=1+2']])), [{ a: '=1+2' }]);
+  });
+});
+
+describe('delimiter and quote', () => {
+  it('each one character, neither CR nor LF, and different', () => {
+    assert.equal(validDelimiters(',', '"'), true);
+    assert.equal(validDelimiters('\t', "'"), true);
+    for (const [d, q] of [['', '"'], [',,', '"'], ['\n', '"'], [',', '\r'], [',', ','], ['"', '"']]) {
+      assert.equal(validDelimiters(d!, q!), false, JSON.stringify([d, q]));
+      assert.throws(() => openWriter(path.join(dir, 'never.csv'), opts({ delimiter: d!, quote: q! })), /delimiter/);
+    }
+  });
+
+  it('a refused writer creates no file', async () => {
+    const file = path.join(dir, 'refused.csv');
+    assert.throws(() => openWriter(file, opts({ delimiter: '\n' })));
+    assert.equal(await exists(file), false);
+  });
+});
+
+describe('xlsx changes values to fit Excel', () => {
+  it('drops XML-illegal control characters and counts each value once, with cuts', async () => {
+    const file = path.join(dir, 'ctrl.xlsx');
+    const w = openWriter(file, opts({ format: 'xlsx', headers: false }));
+    await w.begin([col('a'), col('b'), col('c')]);
+    await w.row(['a\x00b', 'esc\x1b[0m', 'tab\tnl\ncr\r ok']);
+    await w.row(['bell\x07' + 'x'.repeat(40000), 'del\x7f', 'plain']);
+    await w.end();
+    assert.equal(w.changedCells(), 4);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(file);
+    const sheet = wb.worksheets[0]!;
+    assert.equal(sheet.getRow(1).getCell(1).value, 'ab');
+    assert.equal(sheet.getRow(1).getCell(2).value, 'esc[0m');
+    assert.equal(sheet.getRow(1).getCell(3).value, 'tab\tnl\ncr\n ok');
+    assert.equal(sheet.getRow(2).getCell(1).value, 'bell' + 'x'.repeat(XLSX_MAX_CELL_CHARS - 4));
+    assert.equal(sheet.getRow(2).getCell(2).value, 'del');
+  });
+});
+
+describe('begin after abort', () => {
+  for (const format of ['csv', 'xlsx'] as const) {
+    it(`${format} rejects and leaves no file`, async () => {
+      const file = path.join(dir, `late.${format}`);
+      const w = openWriter(file, opts({ format }));
+      await w.abort();
+      await assert.rejects(w.begin([col('a')]));
+      assert.equal(await exists(file), false);
+    });
+  }
+
+  it('xlsx: an abort while begin is loading exceljs wins', async () => {
+    const file = path.join(dir, 'race.xlsx');
+    const w = openWriter(file, opts({ format: 'xlsx' }));
+    const begun = w.begin([col('a')]);
+    await w.abort();
+    await assert.rejects(begun);
+    assert.equal(await exists(file), false);
+  });
+});
+
+describe('loading', () => {
+  it('importing the writers does not load exceljs (it loads on the first XLSX export)', () => {
+    const writers = fileURLToPath(new URL('./writers.ts', import.meta.url));
+    const script = `
+      import { createRequire } from 'module';
+      const require = createRequire(import.meta.url);
+      await import(${JSON.stringify(writers)});
+      const loaded = Object.keys(require.cache).some((k) => k.includes('/node_modules/exceljs/'));
+      process.stdout.write(String(loaded));`;
+    const out = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], { cwd: path.dirname(writers), encoding: 'utf8' });
+    assert.equal(out, 'false');
+  });
+});
+
+describe('xlsx memory', () => {
+  it('a big export stays within a bounded backlog instead of growing with the rows', async () => {
+    v8.setFlagsFromString('--expose-gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    const used = () => { gc(); const m = process.memoryUsage(); return m.heapUsed + m.arrayBuffers; };
+    const cols = Array.from({ length: 20 }, (_, i) => col(`c${i}`));
+    const row = cols.map((_, i) => `value-${i}-${'-'.repeat(20)}`);
+    const w = openWriter(path.join(dir, 'big.xlsx'), opts({ format: 'xlsx' }));
+    await w.begin(cols);
+    const base = used();
+    let peak = 0;
+    // Unbounded, 100k of these rows held ~110 MB in exceljs's sheet stream (about 1.25 KB a row).
+    for (let i = 0; i < 100_000; i++) {
+      await w.row(row);
+      if (i % 5000 === 4999) peak = Math.max(peak, used() - base);
+    }
+    await w.end();
+    assert.ok(peak < 48 * 1024 * 1024, `peak growth ${Math.round(peak / 1e6)} MB`);
   });
 });

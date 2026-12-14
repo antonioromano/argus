@@ -2,7 +2,7 @@
 import { createWriteStream, type WriteStream } from 'fs';
 import { rm } from 'fs/promises';
 import { once } from 'events';
-import ExcelJS from 'exceljs';
+import type * as ExcelJS from 'exceljs';
 import type { DbExportOptions, DbResultColumn } from '@argus/shared';
 import { quoteIdent } from '../classify.js';
 
@@ -11,6 +11,19 @@ export const XLSX_MAX_ROWS = 1048575;
 export const XLSX_TOO_MANY_ROWS = 'XLSX holds at most 1,048,575 rows. Export as CSV instead.';
 /** Excel's cell limit; a longer value makes Excel report the file as damaged, so it is cut. */
 export const XLSX_MAX_CELL_CHARS = 32767;
+/**
+ * How much sheet XML may wait between exceljs and the zip before `row` waits. exceljs's sheet
+ * stream writes on without backpressure, so without this gate a big export grows the main
+ * process by about 1.25 KB a row (1–2 GB at Excel's row limit).
+ */
+export const XLSX_BACKLOG_BYTES = 8 * 1024 * 1024;
+export const DELIMITER_MESSAGE = 'The delimiter and the quote must each be one character, not a line break, and different from each other.';
+
+/** CSV's delimiter and quote: each one character, neither CR nor LF, and not the same. */
+export function validDelimiters(delimiter: string, quote: string): boolean {
+  const one = (c: string) => c.length === 1 && c !== '\r' && c !== '\n';
+  return one(delimiter) && one(quote) && delimiter !== quote;
+}
 
 /** A full cell value as the export gets it: binary as a Buffer, never a 64 KB preview. */
 export type ExportValue = string | number | null | Buffer;
@@ -21,8 +34,11 @@ export interface ExportWriter {
   end(): Promise<void>;
   /** Stops writing and removes the file, finished or not. */
   abort(): Promise<void>;
-  /** Values cut to fit the format's cell limit so far (XLSX only; 0 for the text formats). */
-  cutCells(): number;
+  /**
+   * Values changed to fit the format so far: cut to Excel's cell limit or stripped of characters
+   * XML can't hold (XLSX only; 0 for the text formats). A value changed both ways counts once.
+   */
+  changedCells(): number;
 }
 
 /*
@@ -39,6 +55,14 @@ function plain(v: ExportValue, nullText: string): string {
   if (Buffer.isBuffer(v)) return binaryText(v);
   return String(v);
 }
+
+/*
+ * A spreadsheet runs a cell starting with one of these as a formula (CSV injection), so a file
+ * export with `escapeFormulas` prefixes it with `'`. A number can't be a formula and stays as is.
+ * Copy never escapes: what lands on the clipboard is the value.
+ */
+const FORMULA_START = /^[=+\-@\t\r]/;
+const escapeFormula = (s: string) => (FORMULA_START.test(s) && !NUMBER_LITERAL.test(s) ? "'" + s : s);
 
 /** A delimited field, quoted (RFC 4180) when it holds the delimiter, the quote or a line break. */
 function field(s: string, delimiter: string, quote: string): string {
@@ -112,7 +136,8 @@ function textFormat(opts: DbExportOptions): TextFormat {
     case 'csv':
     case 'tsv': {
       const [delimiter, quote] = opts.format === 'csv' ? [opts.delimiter, opts.quote] : ['\t', '"'];
-      const line = (cells: string[]) => cells.map((s) => field(s, delimiter, quote)).join(delimiter) + '\n';
+      const escape = opts.escapeFormulas ? escapeFormula : (s: string) => s;
+      const line = (cells: string[]) => cells.map((s) => field(escape(s), delimiter, quote)).join(delimiter) + '\n';
       return {
         begin: (cols) => (opts.headers ? line(cols.map((c) => c.name)) : ''),
         row: (cells) => line(cells.map((v) => plain(v, nullText))),
@@ -191,6 +216,7 @@ class TextWriter implements ExportWriter {
   }
 
   async begin(columns: DbResultColumn[]): Promise<void> {
+    this.throwIfFailed();
     if (this.stream.pending) await once(this.stream, 'ready');
     this.map = dateMappers(columns, this.opts);
     await this.write(this.format.begin(columns));
@@ -213,7 +239,7 @@ class TextWriter implements ExportWriter {
     await discard(this.stream, this.path);
   }
 
-  cutCells(): number {
+  changedCells(): number {
     return 0;
   }
 
@@ -232,31 +258,52 @@ class TextWriter implements ExportWriter {
 
 /** The parts of exceljs's streaming WorkbookWriter its typings leave out. */
 interface WorkbookInternals { stream: WriteStream; zip: { abort(): void; on(event: 'error', fn: (err: Error) => void): void } }
+/** exceljs 4's sheet stream (a StreamBuf), piped into the zip through a readable-stream PassThrough. */
+interface SheetInternals { stream: { pipes?: BacklogStream[] } }
+interface BacklogStream {
+  _writableState?: { length: number };
+  _readableState?: { length: number };
+  once(event: 'drain', fn: () => void): unknown;
+  removeListener(event: 'drain', fn: () => void): unknown;
+}
+
+/** Characters XML 1.0 can't hold; exceljs drops them without a word, so the writer does it and counts. */
+const XML_ILLEGAL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
 class XlsxWriter implements ExportWriter {
-  private readonly workbook: ExcelJS.stream.xlsx.WorkbookWriter;
-  private readonly internals: WorkbookInternals;
+  private workbook: ExcelJS.stream.xlsx.WorkbookWriter | null = null;
+  private internals: WorkbookInternals | null = null;
   private sheet: ExcelJS.Worksheet | null = null;
+  private backlog: BacklogStream | null = null;
   private rows = 0;
-  private cut = 0;
+  private changed = 0;
   private failure: Error | null = null;
+  private aborted = false;
+  /** Wakes a `row` waiting on the backlog when the export fails or is aborted. */
+  private wake: (() => void) | null = null;
   private map: ((v: ExportValue) => ExportValue)[] = [];
 
-  constructor(private readonly path: string, private readonly opts: DbExportOptions, private readonly maxRows: number) {
-    this.workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ filename: path, useStyles: false, useSharedStrings: false });
-    this.internals = this.workbook as unknown as WorkbookInternals;
-    const fail = (err: Error) => { this.failure ??= err; };
-    this.internals.stream.on('error', fail);
-    this.internals.zip.on('error', fail);
-  }
+  constructor(private readonly path: string, private readonly opts: DbExportOptions, private readonly maxRows: number) {}
 
   async begin(columns: DbResultColumn[]): Promise<void> {
-    const { stream } = this.internals;
-    if (stream.pending) await once(stream, 'ready');
+    // Loaded here, not at server start: exceljs takes ~230 ms to import.
+    const { default: excel } = await import('exceljs');
+    if (this.aborted) throw new Error('The export was stopped.');
+    const workbook = new excel.stream.xlsx.WorkbookWriter({ filename: this.path, useStyles: false, useSharedStrings: false });
+    const internals = workbook as unknown as WorkbookInternals;
+    this.workbook = workbook;
+    this.internals = internals;
+    const fail = (err: Error) => { this.failure ??= err; this.wake?.(); };
+    internals.stream.on('error', fail);
+    internals.zip.on('error', fail);
+    if (internals.stream.pending) await once(internals.stream, 'ready');
     this.throwIfFailed();
     this.map = dateMappers(columns, this.opts);
-    this.sheet = this.workbook.addWorksheet('Export');
-    if (this.opts.headers) this.sheet.addRow(columns.map((c) => c.name)).commit();
+    this.sheet = workbook.addWorksheet('Export');
+    const backlog = (this.sheet as unknown as SheetInternals).stream.pipes?.[0];
+    if (!backlog?._writableState || !backlog._readableState) throw new Error('XLSX export is unavailable: exceljs changed its stream internals.');
+    this.backlog = backlog;
+    if (this.opts.headers) this.sheet.addRow(columns.map((c) => c.name.replace(XML_ILLEGAL, ''))).commit();
   }
 
   async row(cells: ExportValue[]): Promise<void> {
@@ -268,31 +315,56 @@ class XlsxWriter implements ExportWriter {
     this.sheet.addRow(cells.map((v, i) => {
       const value = this.map[i] ? this.map[i](v) : v;
       if (value === null) return nullValue;
-      const cell = Buffer.isBuffer(value) ? binaryText(value) : value;
-      if (typeof cell !== 'string' || cell.length <= XLSX_MAX_CELL_CHARS) return cell;
-      this.cut++;
-      // Back off a high surrogate so a character is never split in half.
-      const end = /[\uD800-\uDBFF]/.test(cell[XLSX_MAX_CELL_CHARS - 1]) ? XLSX_MAX_CELL_CHARS - 1 : XLSX_MAX_CELL_CHARS;
-      return cell.slice(0, end);
+      return typeof value === 'number' ? value : this.fit(Buffer.isBuffer(value) ? binaryText(value) : value);
     })).commit();
-    const { stream } = this.internals;
-    if (stream.writableNeedDrain) await once(stream, 'drain');
+    await this.waitForBacklog();
   }
 
   async end(): Promise<void> {
     this.throwIfFailed();
+    if (!this.workbook) throw new Error('The export has not begun.');
     this.sheet?.commit();
     await this.workbook.commit();
     this.throwIfFailed();
   }
 
   async abort(): Promise<void> {
+    this.aborted = true;
+    this.failure ??= new Error('The export was stopped.');
+    this.wake?.();
+    if (!this.internals) return; // nothing created yet
     try { this.internals.zip.abort(); } catch { /* already finished */ }
     await discard(this.internals.stream, this.path);
   }
 
-  cutCells(): number {
-    return this.cut;
+  changedCells(): number {
+    return this.changed;
+  }
+
+  /** A string as Excel can hold it: no XML-illegal characters, at most XLSX_MAX_CELL_CHARS long. */
+  private fit(s: string): string {
+    let out = s.replace(XML_ILLEGAL, '');
+    if (out.length > XLSX_MAX_CELL_CHARS) {
+      // Back off a high surrogate so a character is never split in half.
+      const end = /[\uD800-\uDBFF]/.test(out[XLSX_MAX_CELL_CHARS - 1]!) ? XLSX_MAX_CELL_CHARS - 1 : XLSX_MAX_CELL_CHARS;
+      out = out.slice(0, end);
+    }
+    if (out !== s) this.changed++;
+    return out;
+  }
+
+  /** Waits while more than XLSX_BACKLOG_BYTES of sheet XML is queued for the zip. */
+  private async waitForBacklog(): Promise<void> {
+    const b = this.backlog;
+    if (!b) return;
+    while (!this.failure && b._writableState!.length + b._readableState!.length > XLSX_BACKLOG_BYTES) {
+      await new Promise<void>((resolve) => {
+        const done = () => { b.removeListener('drain', done); this.wake = null; resolve(); };
+        this.wake = done;
+        b.once('drain', done);
+      });
+    }
+    this.throwIfFailed();
   }
 
   private throwIfFailed(): void {
@@ -300,8 +372,12 @@ class XlsxWriter implements ExportWriter {
   }
 }
 
-/** A writer for `opts.format` into a new file at `path` (created now, replaced if there). */
+/**
+ * A writer for `opts.format` into a new file at `path`, replaced if there: created now for the
+ * text formats, at `begin` for XLSX. Throws for a delimiter or quote `validDelimiters` refuses.
+ */
 export function openWriter(path: string, opts: DbExportOptions, limits: { xlsxMaxRows?: number } = {}): ExportWriter {
+  if (!validDelimiters(opts.delimiter, opts.quote)) throw new Error(DELIMITER_MESSAGE);
   if (opts.format === 'xlsx') return new XlsxWriter(path, opts, limits.xlsxMaxRows ?? XLSX_MAX_ROWS);
   return new TextWriter(path, opts, textFormat(opts));
 }
