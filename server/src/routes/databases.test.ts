@@ -148,6 +148,7 @@ const newExports = () => new ExportService({
   dataSource: (id) => service.get(id),
   host: () => exportHost,
   statementOf: () => exportStatement,
+  describe: async () => null,
   fetchCell: async () => null,
   kill: async () => {},
 });

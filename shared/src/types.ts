@@ -2285,6 +2285,11 @@ export interface DbExportRequest {
   /** Suggested file name without extension, e.g. the table or "result". */
   name: string;
   /** scope 'rows' */ columns?: DbResultColumn[]; rows?: DbCell[][];
+  /**
+   * scope 'rows': the columns to write, as indexes into `columns` (all when absent). Every column
+   * is sent so the server can complete a cut value by its table's key even when the key isn't written.
+   */
+  cols?: number[];
   /** scope 'whole' */ source?: { tabId: string; runId: string; index: number };
   /** The requesting window's id: the save dialog opens as a sheet on it (never a path). */
   windowId?: string;

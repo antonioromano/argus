@@ -22,3 +22,8 @@ export const FULL_VALUE_MAX_BYTES = 16777216;
 export const KILL_TIMEOUT_MS = 5000;
 /** The export route's body limit (the rows scope carries the loaded rows); the renderer mirrors it. */
 export const EXPORT_BODY_MAX_BYTES = 33554432;
+/**
+ * Most bytes of full values one rows export fetches to complete cut cells (a selection of many
+ * long values would otherwise read without end). Past it the rest are written as previews.
+ */
+export const FULL_VALUE_EXPORT_BUDGET_BYTES = 268435456;

@@ -3,7 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DbCell, DbResultColumn } from '@argus/shared';
 import { ExportSheet, type ExportChoice } from './ExportSheet.js';
-import { buildExportRequest, exportName } from './useDbExport.js';
+import { buildExportRequest, exportName, exportSentColumns } from './useDbExport.js';
+import { fullValueRequest } from './fullValue.js';
 import { chooseOption, selectOptionValues } from '../../components/primitives/selectTestUtils.js';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
@@ -173,10 +174,31 @@ describe('buildExportRequest', () => {
     selection: { kind: 'cells', anchor: { row: 0, col: 1 }, focus: { row: 1, col: 2 } } as const,
   };
 
-  it('selection: the selected block’s columns and its loaded rows, in view order', () => {
+  it('selection: every column (for the key), the selected block as `cols`, its loaded rows in view order', () => {
     expect(buildExportRequest({ scope: 'selection', options }, ctx)).toEqual({
-      scope: 'rows', name: 'links', options, columns: [col('url'), col('title')], rows: [['c', 'C'], ['a', 'A']],
+      scope: 'rows', name: 'links', options, columns, cols: [1, 2], rows: [['3', 'c', 'C'], ['1', 'a', 'A']],
     });
+  });
+
+  it('selection: cells neither selected nor a primary key are sent as null (the body stays small)', () => {
+    const wide = [col('id'), col('url'), col('title'), col('blob')];
+    const req = buildExportRequest({ scope: 'selection', options }, {
+      ...ctx, columns: wide, rows: [['1', 'a', 'A', 'x'.repeat(50)]], order: null,
+      selection: { kind: 'cells', anchor: { row: 0, col: 1 }, focus: { row: 0, col: 1 } },
+    });
+    expect(req.cols).toEqual([1]);
+    expect(req.rows).toEqual([['1', 'a', null, null]]);
+    expect(exportSentColumns(wide, [1])).toEqual([0, 1]);
+  });
+
+  it('parity: a selection without its primary key gets the same full-value lookup as Copy', () => {
+    const cut: DbCell = { kind: 'text', preview: 'p', bytes: 70000, truncated: true };
+    const c2 = { ...ctx, columns: [col('id'), col('body')], rows: [['7', cut]] as DbCell[][], order: null,
+      selection: { kind: 'cells', anchor: { row: 0, col: 1 }, focus: { row: 0, col: 1 } } as const };
+    const req = buildExportRequest({ scope: 'selection', options }, c2);
+    const copy = fullValueRequest(c2.columns, c2.rows[0]!, 1);
+    expect(copy).toEqual({ schema: 's', table: 'links', column: 'body', key: { id: '7' } });
+    expect(fullValueRequest(req.columns!, req.rows![0]!, req.cols![0]!)).toEqual(copy);
   });
 
   it('selection reaching past the loaded rows is clamped to them (G14)', () => {

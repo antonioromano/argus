@@ -4,7 +4,7 @@ import { rename as fsRename } from 'fs/promises';
 import { basename, dirname, join } from 'path';
 import type {
   DataSource, DbCell, DbCellRequest, DbCellValue, DbExportFormat, DbExportOptions, DbExportRequest, DbExportStart,
-  DbExportStatus, DbResultColumn,
+  DbExportStatus, DbResultColumn, DbTableDetail,
 } from '@argus/shared';
 import type { DbConnectOptions, DbDriver, DbRowSink, DbSession } from '../drivers/types.js';
 import type { ConsoleService } from '../ConsoleService.js';
@@ -12,7 +12,7 @@ import { MESSAGES as CONSOLE_MESSAGES } from '../ConsoleService.js';
 import { classifyStatement, quoteIdent } from '../classify.js';
 import { describeDbError } from '../connectOptions.js';
 import { withDeadline } from '../deadline.js';
-import { KILL_TIMEOUT_MS } from '../limits.js';
+import { FULL_VALUE_EXPORT_BUDGET_BYTES, KILL_TIMEOUT_MS } from '../limits.js';
 import { DELIMITER_MESSAGE, openWriter as realOpenWriter, validDelimiters, type ExportValue, type ExportWriter } from './writers.js';
 
 /** A whole-result export: its session's `max_execution_time` and the client-side timer. */
@@ -30,6 +30,9 @@ export const EXPORT_MESSAGES = {
   dataSourceNotFound: CONSOLE_MESSAGES.dataSourceNotFound,
   secretUnavailable: CONSOLE_MESSAGES.secretUnavailable,
   sqlPartial: "A value couldn't be read in full, so the SQL file wasn't written. Export as CSV instead.",
+  /** A disconnect, edit or delete of the data source stopped the export (quit and beta off end it silently). */
+  closed: 'Export stopped: the connection was closed.',
+  budget: 'Full values stop after 256 MB per export; the rest were written cut at 64 KB.',
 } as const;
 
 export function exportTimeoutMessage(ms: number): string {
@@ -75,7 +78,7 @@ const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const WINDOW_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 /** Only these keys, at each level: anything else the client adds is a 400, never passed on. */
 const onlyKeys = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).every((k) => keys.includes(k));
-const BODY_KEYS = ['options', 'scope', 'confirmed', 'name', 'columns', 'rows', 'source', 'windowId'] as const;
+const BODY_KEYS = ['options', 'scope', 'confirmed', 'name', 'columns', 'cols', 'rows', 'source', 'windowId'] as const;
 const OPTION_KEYS = ['format', 'delimiter', 'quote', 'headers', 'nullAs', 'dates', 'escapeFormulas'] as const;
 const SOURCE_KEYS = ['tabId', 'runId', 'index'] as const;
 const COLUMN_KEYS = ['name', 'type', 'schema', 'table', 'tableAlias', 'orgName', 'primaryKey', 'numeric'] as const;
@@ -128,7 +131,7 @@ export function validateExportRequest(body: unknown): DbExportRequest | string {
   if (body.windowId !== undefined) out.windowId = body.windowId as string;
   if (body.scope === 'whole') {
     const s = body.source;
-    if (body.columns !== undefined || body.rows !== undefined) return EXPORT_MESSAGES.invalid;
+    if (body.columns !== undefined || body.rows !== undefined || body.cols !== undefined) return EXPORT_MESSAGES.invalid;
     if (!isObj(s) || !onlyKeys(s, SOURCE_KEYS) || typeof s.tabId !== 'string' || !ID_RE.test(s.tabId) || !isStr(s.runId, 128) || s.runId === ''
       || typeof s.index !== 'number' || !Number.isSafeInteger(s.index) || s.index < 0) {
       return EXPORT_MESSAGES.invalid;
@@ -148,6 +151,14 @@ export function validateExportRequest(body: unknown): DbExportRequest | string {
   }
   for (const row of body.rows) {
     if (!Array.isArray(row) || row.length !== columns.length || !row.every(validCell)) return EXPORT_MESSAGES.invalid;
+  }
+  if (body.cols !== undefined) {
+    // The columns to write, by index into `columns` (the rest only carry the key that completes a value).
+    const cols = body.cols;
+    if (!Array.isArray(cols) || cols.length === 0 || cols.length > columns.length) return EXPORT_MESSAGES.invalid;
+    if (!cols.every((c) => typeof c === 'number' && Number.isSafeInteger(c) && c >= 0 && c < columns.length)) return EXPORT_MESSAGES.invalid;
+    if (new Set(cols).size !== cols.length) return EXPORT_MESSAGES.invalid;
+    out.cols = [...cols] as number[];
   }
   out.columns = columns;
   out.rows = body.rows as DbCell[][];
@@ -184,10 +195,15 @@ export interface ExportServiceDeps {
   host: () => DbExportHost | undefined;
   statementOf: ConsoleService['statementOf'];
   /**
+   * A table's detail (its primary key), for completing cut values; asked once per table per export.
+   * With `mayOpen` false it only uses a pool that is already open (never on a close path).
+   */
+  describe: (dataSourceId: string, schema: string, table: string, mayOpen: boolean) => Promise<DbTableDetail | null>;
+  /**
    * A cell's full value by primary key (null when it can't be read: no key, gone, too large).
    * With `mayOpen` false it only uses a pool that is already open (never on a close path).
    */
-  fetchCell: (dataSourceId: string, req: DbCellRequest, mayOpen: boolean) => Promise<DbCellValue | null>;
+  fetchCell: (dataSourceId: string, req: DbCellRequest, detail: DbTableDetail, mayOpen: boolean) => Promise<DbCellValue | null>;
   /** KILL QUERY on the side connection; with `mayOpen` false it never opens a pool (close paths). */
   kill: (dataSourceId: string, threadId: number, mayOpen: boolean) => Promise<void>;
   openWriter?: (path: string, opts: DbExportOptions) => ExportWriter;
@@ -195,9 +211,12 @@ export interface ExportServiceDeps {
   rename?: (from: string, to: string) => Promise<void>;
   timeoutMs?: number;
   keepMs?: number;
+  /** Tests only: the per-export budget of fetched full values (default FULL_VALUE_EXPORT_BUDGET_BYTES). */
+  fullValueBudget?: number;
 }
 
-type StopReason = 'cancel' | 'timeout' | 'closed';
+/** `closed`: quit or beta off (ends silently); `dropped`: the data source was disconnected, edited or deleted. */
+type StopReason = 'cancel' | 'timeout' | 'closed' | 'dropped';
 
 /** A whole-result export: the statement, where it runs, and the schema it ran in (undefined: a table tab's SELECT names it). */
 interface Whole { sql: string; opts: DbConnectOptions; schema?: string | null }
@@ -215,6 +234,12 @@ interface Job {
   error?: string;
   truncatedCells: number;
   changedCells: number;
+  /** Table details asked for while completing cut values, by schema and table: one describe each. */
+  tables: Map<string, Promise<DbTableDetail | null>>;
+  /** Bytes of full values fetched so far, against the budget. */
+  fullBytes: number;
+  /** The budget ran out: the remaining cut values are written as previews. */
+  overBudget: boolean;
   stop: StopReason | null;
   /** The session of a whole-result export while its statement runs. */
   session: DbSession | null;
@@ -239,12 +264,14 @@ export class ExportService {
   private readonly keepMs: number;
   private readonly openWriter: (path: string, opts: DbExportOptions) => ExportWriter;
   private readonly rename: (from: string, to: string) => Promise<void>;
+  private readonly fullValueBudget: number;
 
   constructor(private readonly deps: ExportServiceDeps) {
     this.timeoutMs = deps.timeoutMs ?? EXPORT_TIMEOUT_MS;
     this.keepMs = deps.keepMs ?? EXPORT_KEEP_MS;
     this.openWriter = deps.openWriter ?? realOpenWriter;
     this.rename = deps.rename ?? fsRename;
+    this.fullValueBudget = deps.fullValueBudget ?? FULL_VALUE_EXPORT_BUDGET_BYTES;
   }
 
   /** Validates, asks for a path, and resolves as soon as writing begins. Throws ExportError when refused. */
@@ -287,7 +314,7 @@ export class ExportService {
       id: randomUUID(), dataSourceId, path, fileName: basename(path),
       // Beside the target (same volume, so the rename is atomic) and hidden; the user's file stays until success.
       tmpPath: join(dirname(path), `.${basename(path)}.argus-export-${randomBytes(8).toString('hex')}`),
-      state: 'running', rows: 0, truncatedCells: 0, changedCells: 0,
+      state: 'running', rows: 0, truncatedCells: 0, changedCells: 0, tables: new Map(), fullBytes: 0, overBudget: false,
       stop: null, session: null, killing: Promise.resolve(), timer: null, done: Promise.resolve(),
     };
     this.jobs.set(job.id, job);
@@ -317,16 +344,19 @@ export class ExportService {
     return true;
   }
 
-  /** Delete / Disconnect / edit of a data source: its running exports stop and their files go. Never opens a pool. */
+  /**
+   * Delete / Disconnect / edit of a data source: its running exports stop and their files go,
+   * each ending as an error so the tracker says why. Never opens a pool.
+   */
   async closeForDataSource(dataSourceId: string): Promise<void> {
     this.closes.set(dataSourceId, (this.closes.get(dataSourceId) ?? 0) + 1);
-    await this.closeJobs([...this.jobs.values()].filter((j) => j.dataSourceId === dataSourceId));
+    await this.closeJobs([...this.jobs.values()].filter((j) => j.dataSourceId === dataSourceId), 'dropped');
   }
 
-  /** Beta off and quit. Never opens a pool. */
+  /** Beta off and quit: running exports end as cancelled. Never opens a pool. */
   async closeAll(): Promise<void> {
     this.closedAll++;
-    await this.closeJobs([...this.jobs.values()]);
+    await this.closeJobs([...this.jobs.values()], 'closed');
   }
 
   // ---- internals ----
@@ -335,9 +365,9 @@ export class ExportService {
     return `${this.closedAll}:${this.closes.get(dataSourceId) ?? 0}`;
   }
 
-  private async closeJobs(jobs: Job[]): Promise<void> {
+  private async closeJobs(jobs: Job[], reason: 'closed' | 'dropped'): Promise<void> {
     const running = jobs.filter((j) => j.state === 'running');
-    await Promise.all(running.map((j) => this.stop(j, 'closed')));
+    await Promise.all(running.map((j) => this.stop(j, reason)));
     await Promise.all(running.map((j) => j.done));
   }
 
@@ -345,10 +375,13 @@ export class ExportService {
     const v: DbExportStatus = { id: job.id, state: job.state, rows: job.rows, fileName: job.fileName };
     if (job.error !== undefined) v.error = job.error;
     if (job.truncatedCells > 0) v.truncatedCells = job.truncatedCells;
+    const warnings: string[] = [];
     if (job.changedCells > 0) {
       v.changedCells = job.changedCells;
-      v.warning = changedWarning(job.changedCells);
+      warnings.push(changedWarning(job.changedCells));
     }
+    if (job.overBudget) warnings.push(EXPORT_MESSAGES.budget);
+    if (warnings.length > 0) v.warning = warnings.join(' ');
     return v;
   }
 
@@ -381,7 +414,9 @@ export class ExportService {
       if (job.stop === 'cancel' || job.stop === 'closed') job.state = 'cancelled';
       else {
         job.state = 'error';
-        job.error = job.stop === 'timeout' ? exportTimeoutMessage(this.timeoutMs) : this.message(job, failure, whole?.opts.password ?? null);
+        job.error = job.stop === 'timeout' ? exportTimeoutMessage(this.timeoutMs)
+          : job.stop === 'dropped' ? EXPORT_MESSAGES.closed
+            : this.message(job, failure, whole?.opts.password ?? null);
       }
     }
     const expiry = setTimeout(() => { if (this.jobs.get(job.id) === job) this.jobs.delete(job.id); }, this.keepMs);
@@ -435,13 +470,18 @@ export class ExportService {
     }
   }
 
+  /**
+   * The rows sent, only the columns in `cols` (all when absent). Every column sent stays available
+   * to complete a cut value by its key, so a selection without its key column still gets full values.
+   */
   private async writeRows(job: Job, writer: ExportWriter, req: DbExportRequest): Promise<void> {
     const columns = req.columns!;
-    await writer.begin(columns);
+    const cols = req.cols ?? columns.map((_, i) => i);
+    await writer.begin(cols.map((i) => columns[i]));
     for (const row of req.rows!) {
       if (job.stop) return;
       const out: ExportValue[] = [];
-      for (let i = 0; i < row.length; i++) out.push(await this.cellValue(job, req.options, columns, row, i));
+      for (const i of cols) out.push(await this.cellValue(job, req.options, columns, row, i));
       if (job.stop) return;
       await writer.row(out);
       job.rows++;
@@ -480,16 +520,37 @@ export class ExportService {
       key[k.orgName] = v;
       keyed = true;
     }
-    if (!keyed) return null;
+    if (!keyed || job.overBudget) return null;
     try {
-      return await this.deps.fetchCell(job.dataSourceId, { schema: column.schema, table: column.table, column: column.orgName, key }, job.stop === null);
+      const detail = await this.tableDetail(job, column.schema, column.table);
+      if (!detail || job.stop) return null;
+      const full = await this.deps.fetchCell(job.dataSourceId, { schema: column.schema, table: column.table, column: column.orgName, key }, detail, job.stop === null);
+      if (!full) return null;
+      // Past the budget this value and every later one are written as previews (and SQL is refused).
+      if (job.fullBytes + full.bytes > this.fullValueBudget) {
+        job.overBudget = true;
+        return null;
+      }
+      job.fullBytes += full.bytes;
+      return full;
     } catch {
       return null;
     }
   }
 
+  /** The table's detail, described once per export (a failure is remembered as null). */
+  private tableDetail(job: Job, schema: string, table: string): Promise<DbTableDetail | null> {
+    const id = JSON.stringify([schema, table]);
+    let detail = job.tables.get(id);
+    if (!detail) {
+      detail = this.deps.describe(job.dataSourceId, schema, table, job.stop === null).catch(() => null);
+      job.tables.set(id, detail);
+    }
+    return detail;
+  }
+
   private killQuery(job: Job, threadId: number): Promise<void> {
-    const mayOpen = job.stop !== 'closed';
+    const mayOpen = job.stop !== 'closed' && job.stop !== 'dropped';
     return withDeadline(Promise.resolve().then(() => this.deps.kill(job.dataSourceId, threadId, mayOpen)), KILL_TIMEOUT_MS, 'KILL QUERY timed out');
   }
 

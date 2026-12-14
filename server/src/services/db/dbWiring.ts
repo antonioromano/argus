@@ -92,13 +92,17 @@ export function createDbWiring(deps: DbWiringDeps): {
     dataSource: deps.dataSource,
     host: () => deps.exportHost?.(),
     statementOf: (tabId, runId, index) => consoles.statementOf(tabId, runId, index),
-    // A truncated cell of the rows sent: its full value by primary key, on the metadata pool.
-    // Once the export is stopped (mayOpen false) only a pool that is still open serves it (G5).
-    fetchCell: async (id, req, mayOpen) => {
+    // A truncated cell of the rows sent: its full value by primary key, on the metadata pool. The
+    // export describes each table once (its own cache) and passes the detail in. Once the export
+    // is stopped (mayOpen false) only a pool that is still open serves either (G5).
+    describe: (id, schema, table, mayOpen) => {
+      const read = (pool: DbPool) => describeTable(pool, schema, table);
+      return mayOpen ? connections.use(id, read) : connections.useIfOpen(id, read);
+    },
+    fetchCell: async (id, req, detail, mayOpen) => {
       const read = async (pool: DbPool) => {
-        const detail = await describeTable(pool, req.schema, req.table);
-        const r = detail ? await fetchCellValue(pool, req, detail) : null;
-        return r === null || typeof r === 'string' ? null : r;
+        const r = await fetchCellValue(pool, req, detail);
+        return typeof r === 'string' ? null : r;
       };
       return mayOpen ? connections.use(id, read) : connections.useIfOpen(id, read);
     },

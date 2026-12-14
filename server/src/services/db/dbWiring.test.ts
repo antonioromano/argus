@@ -248,11 +248,17 @@ test('quit: everything closes under one overall deadline, and the pools close ev
 
 test('a truncated-cell lookup with mayOpen false never opens a pool', async () => {
   const h = harness();
-  const fetchCell = (h.w.exports as unknown as { deps: { fetchCell: (id: string, req: unknown, mayOpen: boolean) => Promise<unknown> } }).deps.fetchCell;
+  type Deps = {
+    describe: (id: string, schema: string, table: string, mayOpen: boolean) => Promise<unknown>;
+    fetchCell: (id: string, req: unknown, detail: unknown, mayOpen: boolean) => Promise<unknown>;
+  };
+  const { describe, fetchCell } = (h.w.exports as unknown as { deps: Deps }).deps;
   const req = { schema: 's', table: 't', column: 'c', key: { id: 1 } };
-  assert.equal(await fetchCell('ds1', req, false), null);
+  const detail = { schema: 's', name: 't', columns: [], indexes: [], foreignKeys: [] };
+  assert.equal(await describe('ds1', 's', 't', false), null);
+  assert.equal(await fetchCell('ds1', req, detail, false), null);
   assert.equal(h.w.connections.state().length, 0, 'no pool opened');
-  await fetchCell('ds1', req, true).catch(() => {});
+  await fetchCell('ds1', req, detail, true).catch(() => {});
   assert.equal(h.w.connections.state().length, 1, 'an open-allowed lookup does open one');
   await h.w.connections.closeAll();
 });

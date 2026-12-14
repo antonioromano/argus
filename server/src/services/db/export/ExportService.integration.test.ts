@@ -173,6 +173,17 @@ test('export integration: whole result streams with bounded memory, XLSX cut, ro
     assert.equal(rDone.truncatedCells, undefined);
     assert.equal(await readFile(path.join(dir, 'sel.jsonl'), 'utf8'), JSON.stringify([2, 'z'.repeat(70000)]) + '\n');
 
+    // ---- a selection without its key column (`cols`): still completed by key, as SQL too ----
+    const p = await exportOf({
+      options: { ...csv, format: 'sql' }, scope: 'rows', name: 'proj', columns: cols, cols: [1],
+      rows: [[2, { kind: 'text', preview: 'zzz', bytes: 70000, truncated: true }]],
+    });
+    const pDone = await finished(p.id);
+    assert.equal(pDone.state, 'done', pDone.error);
+    const projSql = await readFile(path.join(dir, 'proj.sql'), 'utf8');
+    assert.ok(projSql.includes(`'${'z'.repeat(70000)}'`), 'the full value, not the preview');
+    assert.ok(!/`id`/.test(projSql), 'only the projected column is written');
+
     // ---- cancel: KILL QUERY lands, the temp file is removed, the file it would replace survives ----
     await writeFile(path.join(dir, 'slow.csv'), 'ORIGINAL');
     await run(con.tab, 'r4', [`SELECT n, SLEEP(0.002) FROM \`${schema}\`.big`]);

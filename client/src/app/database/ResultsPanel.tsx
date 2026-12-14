@@ -22,7 +22,7 @@ import type { GridSelection } from './gridSelection.js';
 import type { RunStore, StatementResult } from './runStore.js';
 import { tableKey, type SchemaTreeState, type SchemaTreeStore } from './schemaTreeStore.js';
 import { COPY_FORMATS, useCopyPrefs } from './useCopyPrefs.js';
-import { buildExportRequest, exportName, rowsTooLarge, useDbExport, type DbExportHandle, type ExportChoice } from './useDbExport.js';
+import { buildExportRequest, exportName, exportSentColumns, rowsTooLarge, useDbExport, type DbExportHandle, type ExportChoice } from './useDbExport.js';
 
 /*
  * Databases beta: the results of a tab's last run. One tab per statement (`Result 1`, …, `Error`
@@ -262,7 +262,8 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
     const all = r.columns.map((_, i) => i);
     const picked = selection ? selectedData(selection, order, r.rows.length, r.columns.length) : null;
     return {
-      selection: picked ? rowsTooLarge(picked.rows.map((d) => r.rows[d]!), picked.cols) : false,
+      // A selection's body also carries the key columns that complete its cut values.
+      selection: picked ? rowsTooLarge(picked.rows.map((d) => r.rows[d]!), exportSentColumns(r.columns, picked.cols)) : false,
       loaded: rowsTooLarge(r.rows, all),
     };
   }, [exportOpen, r.columns, r.rows, selection, order]);

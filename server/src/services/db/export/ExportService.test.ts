@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DbCell, DbCellRequest, DbCellValue, DbExportOptions, DbExportRequest, DbExportStatus, DbResultColumn } from '@argus/shared';
+import type { DbCell, DbCellRequest, DbCellValue, DbExportOptions, DbExportRequest, DbExportStatus, DbResultColumn, DbTableDetail } from '@argus/shared';
 import type { DbConnectOptions, DbRowSink, DbRunOutcome, DbSession, DbSessionInit } from '../drivers/types.js';
 import { ExportService, ExportError, validateExportRequest, type DbExportHost } from './ExportService.js';
 import type { ExportValue, ExportWriter } from './writers.js';
@@ -41,6 +41,7 @@ function harness(o: {
   rowFails?: Error; timeoutMs?: number; cut?: number;
   fetchCell?: (id: string, req: DbCellRequest) => Promise<DbCellValue | null>;
   renameFails?: Error;
+  fullValueBudget?: number;
 } = {}) {
   const opened: DbSessionInit[] = [];
   const runs: Array<{ sql: string; params: unknown[] }> = [];
@@ -53,6 +54,7 @@ function harness(o: {
   const statementCalls: unknown[][] = [];
   const cells: DbCellRequest[] = [];
   const fetchMayOpen: boolean[] = [];
+  const described: Array<[string, string]> = [];
   const renames: Array<[string, string]> = [];
   const script = o.script ?? { columns: [col('id', { numeric: true })], rows: [[1], [2], [3]] };
 
@@ -101,7 +103,8 @@ function harness(o: {
       statementCalls.push(args);
       return o.statement === undefined ? { dataSourceId: 'ds1', sql: 'SELECT id FROM s.t', params: [] } : o.statement;
     },
-    fetchCell: async (id, req, mayOpen) => { cells.push(req); fetchMayOpen.push(mayOpen); return o.fetchCell ? o.fetchCell(id, req) : null; },
+    describe: async (_id, schema, table) => { described.push([schema, table]); return { schema, name: table } as unknown as DbTableDetail; },
+    fetchCell: async (id, req, _detail, mayOpen) => { cells.push(req); fetchMayOpen.push(mayOpen); return o.fetchCell ? o.fetchCell(id, req) : null; },
     rename: async (from, to) => { if (o.renameFails) throw o.renameFails; renames.push([from, to]); },
     kill: async (_id, threadId, mayOpen) => { kills.push({ threadId, mayOpen }); },
     openWriter: (path) => {
@@ -121,12 +124,13 @@ function harness(o: {
       return w;
     },
     timeoutMs: o.timeoutMs,
+    fullValueBudget: o.fullValueBudget,
   });
   const finished = async (id: string): Promise<DbExportStatus> => {
     await until(() => svc.status(id)?.state !== 'running', 'the export to finish');
     return svc.status(id)!;
   };
-  return { svc, opened, runs, sessions, kills, writers, picks, windowIds, revealed, statementCalls, cells, fetchMayOpen, renames, finished, lastSession: () => lastSession };
+  return { svc, opened, runs, sessions, kills, writers, picks, windowIds, revealed, statementCalls, cells, fetchMayOpen, described, renames, finished, lastSession: () => lastSession };
 }
 
 const whole = (over: Partial<DbExportRequest> = {}): DbExportRequest => ({
@@ -292,8 +296,11 @@ test('closeForDataSource stops only that data source\'s exports', async () => {
   await h.svc.closeForDataSource('other');
   assert.equal(h.svc.status(a.id)?.state, 'running');
   await h.svc.closeForDataSource('ds1');
-  assert.equal(h.svc.status(a.id)?.state, 'cancelled');
+  const done = h.svc.status(a.id)!;
+  assert.equal(done.state, 'error', 'a disconnect, edit or delete tells the user (the tracker shows errors)');
+  assert.equal(done.error, 'Export stopped: the connection was closed.');
   assert.ok(h.writers[0].calls.includes('abort'));
+  assert.deepEqual(h.kills, [{ threadId: 77, mayOpen: false }], 'the kill never opens a pool');
 });
 
 test('rows scope fills a truncated cell by PK and counts an unfetchable one', async () => {
@@ -487,4 +494,89 @@ test('validateExportRequest rejects unknown keys at every level', () => {
   ]) {
     assert.equal(validateExportRequest(bad), 'Invalid export request.', JSON.stringify(bad));
   }
+});
+
+// ---- final fix round: projection, describe cache, full-value budget ----
+
+const long = (preview: string, bytes = 9e4): DbCell => ({ kind: 'text', preview, bytes, truncated: true });
+
+test('rows scope with `cols`: values are completed by a key outside the projection; only the projection is written', async () => {
+  const columns = [col('id', { primaryKey: true, numeric: true }), col('body'), col('title')];
+  const h = harness({ fetchCell: async (_id, req) => ({ kind: 'text', value: `FULL ${req.key.id}`, bytes: 6 }) });
+  const s = started(await h.svc.start('ds1', rowsReq(columns, [[1, long('p1'), 'A'], [2, long('p2'), 'B']], { cols: [1] })));
+  const done = await h.finished(s.id);
+  assert.equal(done.state, 'done');
+  assert.equal(done.truncatedCells, undefined);
+  assert.deepEqual(h.writers[0].columns, [columns[1]]);
+  assert.deepEqual(h.writers[0].rows, [['FULL 1'], ['FULL 2']]);
+  assert.deepEqual(h.cells.map((c) => c.key), [{ id: 1 }, { id: 2 }]);
+
+  // As SQL too: the same selection is no longer refused as partial.
+  const q = harness({ fetchCell: async () => ({ kind: 'text', value: 'FULL', bytes: 4 }) });
+  const qs = started(await q.svc.start('ds1', rowsReq(columns, [[1, long('p1'), 'A']], { cols: [2, 1], options: options({ format: 'sql' }) })));
+  assert.equal((await q.finished(qs.id)).state, 'done');
+  assert.deepEqual(q.writers[0].columns, [columns[2], columns[1]]);
+  assert.deepEqual(q.writers[0].rows, [['A', 'FULL']]);
+});
+
+test('validateExportRequest: `cols` is a non-empty list of unique column indexes, rows scope only', () => {
+  const columns = [col('id'), col('a')];
+  const ok = validateExportRequest(rowsReq(columns, [['1', 'x']], { cols: [1, 0] }));
+  assert.ok(typeof ok !== 'string' && JSON.stringify(ok.cols) === '[1,0]');
+  for (const cols of [[], [2], [-1], [0, 0], [0.5], ['0'], 'x', null, Array.from({ length: 3 }, () => 0)]) {
+    assert.equal(validateExportRequest({ ...rowsReq(columns, [['1', 'x']]), cols }), 'Invalid export request.', JSON.stringify(cols));
+  }
+  assert.equal(validateExportRequest({ ...whole(), cols: [0] }), 'Invalid export request.');
+});
+
+test('rows scope describes each table once per export', async () => {
+  const columns = [
+    col('id', { primaryKey: true }), col('a'), col('b'),
+    col('oid', { table: 'o', tableAlias: 'o', primaryKey: true }), col('c', { table: 'o', tableAlias: 'o' }),
+  ];
+  const h = harness({ fetchCell: async () => ({ kind: 'text', value: 'F', bytes: 1 }) });
+  const s = started(await h.svc.start('ds1', rowsReq(columns, [
+    [1, long('a'), long('b'), 9, long('c')],
+    [2, long('a'), long('b'), 8, long('c')],
+  ])));
+  await h.finished(s.id);
+  assert.equal(h.cells.length, 6);
+  assert.deepEqual(h.described, [['s', 't'], ['s', 'o']]);
+  // A second export describes again (the cache lives with the job).
+  const s2 = started(await h.svc.start('ds1', rowsReq(columns.slice(0, 2), [[1, long('a')]])));
+  await h.finished(s2.id);
+  assert.deepEqual(h.described, [['s', 't'], ['s', 'o'], ['s', 't']]);
+});
+
+test('rows scope stops fetching full values past the budget: previews are written and counted, SQL is refused', async () => {
+  const columns = [col('id', { primaryKey: true }), col('body')];
+  const rows: DbCell[][] = [[1, long('p1')], [2, long('p2')], [3, long('p3')]];
+  const h = harness({ fullValueBudget: 10, fetchCell: async (_id, req) => ({ kind: 'text', value: 'FULL', bytes: 6 + Number(req.key.id) }) });
+  const s = started(await h.svc.start('ds1', rowsReq(columns, rows)));
+  const done = await h.finished(s.id);
+  assert.equal(done.state, 'done');
+  assert.deepEqual(h.writers[0].rows, [[1, 'FULL'], [2, 'p2'], [3, 'p3']]);
+  assert.equal(done.truncatedCells, 2);
+  assert.equal(h.cells.length, 2, 'no fetch once the budget is spent');
+  assert.match(done.warning!, /Full values stop after 256 MB per export/);
+
+  const q = harness({ fullValueBudget: 10, fetchCell: async () => ({ kind: 'text', value: 'FULL', bytes: 8 }) });
+  const qs = started(await q.svc.start('ds1', rowsReq(columns, rows, { options: options({ format: 'sql' }) })));
+  const qd = await q.finished(qs.id);
+  assert.equal(qd.state, 'error');
+  assert.match(qd.error!, /couldn't be read in full/);
+});
+
+test('the full-value budget is 256 MiB and lives in limits.ts', async () => {
+  const { FULL_VALUE_EXPORT_BUDGET_BYTES } = await import('../limits.js');
+  assert.equal(FULL_VALUE_EXPORT_BUDGET_BYTES, 256 * 1024 * 1024);
+});
+
+test('closeAll (quit, beta off) still ends an export as cancelled, with no error', async () => {
+  const h = harness({ script: { columns: [col('n')], rows: [[1]], hang: true } });
+  const a = started(await h.svc.start('ds1', whole()));
+  await until(() => h.writers[0]?.rows.length === 1, 'a row');
+  await h.svc.closeAll();
+  assert.equal(h.svc.status(a.id)?.state, 'cancelled');
+  assert.equal(h.svc.status(a.id)?.error, undefined);
 });

@@ -138,8 +138,21 @@ const pickColumn = (c: DbResultColumn): DbResultColumn => ({
 });
 
 /**
+ * The columns whose cells a rows request carries: the ones written (`cols`) and every primary-key
+ * column, which the server needs to complete a cut value by key (as Copy does). Ascending.
+ */
+export function exportSentColumns(columns: readonly DbResultColumn[], cols: readonly number[]): number[] {
+  const sent = new Set(cols);
+  columns.forEach((c, i) => { if (c.primaryKey) sent.add(i); });
+  return [...sent].sort((a, b) => a - b);
+}
+
+/**
  * The export request for a choice. Selection: its block of loaded rows (G14) in view order;
  * loaded rows: all of them in view order; whole result: the statement run again on the server.
+ * A rows request always carries every column, so the server can complete a cut value by its
+ * table's key even when the key isn't selected; `cols` says which to write (omitted when all).
+ * Cells of columns that are neither written nor a key are sent as null.
  */
 export function buildExportRequest(choice: ExportChoice, ctx: ExportContext): DbExportRequest {
   const base = { name: ctx.name, options: choice.options };
@@ -147,11 +160,14 @@ export function buildExportRequest(choice: ExportChoice, ctx: ExportContext): Db
   const all: GridSelection = { kind: 'all' };
   const sel = choice.scope === 'selection' && ctx.selection ? ctx.selection : all;
   const { rows, cols } = selectedData(sel, ctx.order, ctx.rows.length, ctx.columns.length);
+  const sent = new Set(exportSentColumns(ctx.columns, cols));
+  const identity = cols.length === ctx.columns.length && cols.every((c, i) => c === i);
   return {
     ...base,
     scope: 'rows',
-    columns: cols.map((c) => pickColumn(ctx.columns[c]!)),
-    rows: rows.map((d) => cols.map((c) => ctx.rows[d]![c] ?? null)),
+    columns: ctx.columns.map(pickColumn),
+    ...(identity ? {} : { cols }),
+    rows: rows.map((d) => ctx.columns.map((_, c) => (sent.has(c) ? ctx.rows[d]![c] ?? null : null))),
   };
 }
 
