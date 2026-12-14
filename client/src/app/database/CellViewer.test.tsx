@@ -1,0 +1,112 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { DbCell, DbCellValue, DbResultColumn } from '@argus/shared';
+import { CellViewer } from './CellViewer.js';
+import { prettyJson } from './prettyJson.js';
+
+declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
+
+const colDef = (over: Partial<DbResultColumn> = {}): DbResultColumn => ({
+  name: 'doc', type: 'VARCHAR', schema: 's', table: 't', orgName: 'doc', primaryKey: false, numeric: false, ...over,
+});
+
+let container: HTMLDivElement; let root: Root;
+beforeEach(() => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div'); document.body.appendChild(container);
+  act(() => { root = createRoot(container); });
+});
+afterEach(() => { act(() => root.unmount()); container.remove(); globalThis.IS_REACT_ACT_ENVIRONMENT = undefined; });
+
+function render(cell: DbCell, opts: { column?: DbResultColumn; canFetchFull?: boolean; onFetchFull?: () => Promise<DbCellValue>; onClose?: () => void } = {}) {
+  act(() => root.render(
+    <CellViewer
+      column={opts.column ?? colDef()} cell={cell} canFetchFull={opts.canFetchFull ?? false}
+      onFetchFull={opts.onFetchFull ?? (() => Promise.reject(new Error('no')))} onClose={opts.onClose ?? (() => {})}
+    />,
+  ));
+}
+const value = () => container.querySelector<HTMLElement>('.argus-db-cellviewer-value')!;
+const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(label));
+
+describe('prettyJson', () => {
+  it('re-indents without parsing numbers', () => {
+    expect(prettyJson('{"a":12345678901234567890,"b":[1,{"c":"x, y"}],"e":{}}')).toBe(
+      '{\n  "a": 12345678901234567890,\n  "b": [\n    1,\n    {\n      "c": "x, y"\n    }\n  ],\n  "e": {}\n}',
+    );
+  });
+
+  it('leaves scalars and invalid JSON alone', () => {
+    expect(prettyJson('42')).toBeNull();
+    expect(prettyJson('"s"')).toBeNull();
+    expect(prettyJson('{oops')).toBeNull();
+  });
+
+  it('keeps escaped quotes inside strings', () => {
+    expect(prettyJson('["a\\"]b"]')).toBe('[\n  "a\\"]b"\n]');
+  });
+});
+
+describe('CellViewer', () => {
+  it('names the column and its type', () => {
+    render('x', { column: colDef({ name: 'title', type: 'VARCHAR' }) });
+    expect(container.textContent).toContain('title');
+    expect(container.textContent).toContain('VARCHAR');
+  });
+
+  it('pretty-prints JSON', () => {
+    render('{"a":1}', { column: colDef({ type: 'JSON' }) });
+    expect(value().textContent).toBe('{\n  "a": 1\n}');
+    render('[1,2]');
+    expect(value().textContent).toBe('[\n  1,\n  2\n]');
+  });
+
+  it('shows NULL as such, and the empty string as empty', () => {
+    render(null);
+    expect(value().querySelector('.argus-db-null')?.textContent).toBe('NULL');
+    render('');
+    expect(value().querySelector('.argus-db-null')).toBeNull();
+    expect(value().textContent).toBe('');
+  });
+
+  it('shows binary as hex', () => {
+    render({ kind: 'binary', preview: '0x01ff', bytes: 2, truncated: false });
+    expect(value().textContent).toBe('0x01ff');
+  });
+
+  it('offers no full value for a value that is complete', () => {
+    render('short', { canFetchFull: true });
+    expect(button('Show full value')).toBeUndefined();
+  });
+
+  it('Show full value replaces the preview with the fetched value', async () => {
+    const onFetchFull = vi.fn(async (): Promise<DbCellValue> => ({ kind: 'text', value: 'the whole thing', bytes: 15 }));
+    render({ kind: 'text', preview: 'the wh', bytes: 15, truncated: true }, { canFetchFull: true, onFetchFull });
+    expect(value().textContent).toBe('the wh…');
+    await act(async () => { button('Show full value')!.click(); });
+    expect(onFetchFull).toHaveBeenCalledTimes(1);
+    expect(value().textContent).toBe('the whole thing');
+    expect(button('Show full value')).toBeUndefined();
+  });
+
+  it('shows an inline error when the fetch fails', async () => {
+    render({ kind: 'text', preview: 'p', bytes: 99, truncated: true }, { canFetchFull: true, onFetchFull: () => Promise.reject(new Error('boom')) });
+    await act(async () => { button('Show full value')!.click(); });
+    expect(container.querySelector('.argus-inline-surface-error')).not.toBeNull();
+    expect(value().textContent).toBe('p…');
+  });
+
+  it('disables Show full value without a usable primary key', () => {
+    render({ kind: 'text', preview: 'p', bytes: 99, truncated: true }, { canFetchFull: false });
+    expect(button('Show full value')?.disabled).toBe(true);
+    expect(container.textContent).toContain('This value can’t be loaded in full: the result has no primary key for its table.');
+  });
+
+  it('closes from the close button', () => {
+    const onClose = vi.fn();
+    render('x', { onClose });
+    act(() => (container.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
+    expect(onClose).toHaveBeenCalled();
+  });
+});

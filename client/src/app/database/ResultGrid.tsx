@@ -1,0 +1,295 @@
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { ArrowDown, ArrowUp, Rows3 } from 'lucide-react';
+import type { DbCell, DbResultColumn } from '@argus/shared';
+import { Button } from '../../components/primitives/Button.js';
+import { Icon } from '../../components/primitives/Icon.js';
+import { EmptyState } from '../../components/primitives/States.js';
+import { Row, Spacer, Text } from '../../components/primitives/Layout.js';
+import { Tooltip } from '../../components/primitives/Tooltip.js';
+import { useDensity } from '../../context/density-context.js';
+import { cellText, sortOrder, type SortDir } from './gridSort.js';
+
+/*
+ * Databases beta: the read-only result grid, DataGrip style.
+ *
+ * Rows are virtualized (only the visible ones plus overscan are in the DOM) and each row is
+ * memoized on its own cell array: the run store appends a chunk by copying the outer array
+ * only, so rows already loaded do not render again. Columns are keyed by index, since a result
+ * can repeat a name (`SELECT a.id, b.id`).
+ *
+ * Sorting is local to the loaded rows and lives here (ruling F18); `onSortChange` reports the
+ * view → data row mapping so copy and export can follow it. Positions in the grid (the active
+ * cell) are view positions; `onOpenCell` gets the index into `rows`.
+ */
+
+interface ResultGridProps {
+  columns: DbResultColumn[];
+  rows: DbCell[][];
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore(): void;
+  /** `rowIndex` is the index in `rows` (unsorted). */
+  onOpenCell(rowIndex: number, colIndex: number): void;
+  /** The data row index of each view row, or null when unsorted. Called when it changes. */
+  onSortChange?(order: readonly number[] | null): void;
+}
+
+interface Sort { columns: DbResultColumn[]; col: number; dir: SortDir }
+interface Active { columns: DbResultColumn[]; row: number; col: number }
+
+/** Longest text a cell renders; the CSS ellipsis hides the rest anyway. */
+const CELL_TEXT_MAX = 1000;
+/** Rows sampled to size the columns. */
+const WIDTH_SAMPLE = 50;
+const MIN_CH = 4;
+const MAX_CH = 40;
+
+function columnWidths(columns: DbResultColumn[], rows: DbCell[][]): number[] {
+  const sample = rows.slice(0, WIDTH_SAMPLE);
+  return columns.map((c, i) => {
+    let w = c.name.length + 3; // room for the sort arrow
+    for (const r of sample) {
+      const t = cellText(r[i] ?? null);
+      w = Math.max(w, t === null ? 4 : t.length + 1);
+      if (w >= MAX_CH) break;
+    }
+    return Math.min(MAX_CH, Math.max(MIN_CH, w));
+  });
+}
+
+function renderCell(c: DbCell): ReactNode {
+  if (c === null) return <span className="argus-db-null">NULL</span>;
+  if (typeof c === 'number') return String(c);
+  if (typeof c === 'string') return c.length > CELL_TEXT_MAX ? c.slice(0, CELL_TEXT_MAX) : c;
+  return (
+    <>
+      {c.preview.length > CELL_TEXT_MAX ? c.preview.slice(0, CELL_TEXT_MAX) : c.preview}
+      {c.truncated && <span className="argus-db-trunc">…</span>}
+    </>
+  );
+}
+
+const cellId = (prefix: string, row: number, col: number) => `${prefix}-r${row}-c${col}`;
+
+interface GridRowProps {
+  row: DbCell[];
+  viewIndex: number;
+  top: number;
+  height: number;
+  template: string;
+  numeric: readonly boolean[];
+  /** The active column when the active cell is in this row, else -1. */
+  activeCol: number;
+  idPrefix: string;
+}
+
+const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, numeric, activeCol, idPrefix }: GridRowProps) {
+  return (
+    <div
+      role="row"
+      aria-rowindex={viewIndex + 2}
+      className="argus-db-grid-row"
+      data-view={viewIndex}
+      data-active={activeCol >= 0 || undefined}
+      style={{ top, height, gridTemplateColumns: template }}
+    >
+      <div role="rowheader" aria-colindex={1} className="argus-db-grid-gutter">{viewIndex + 1}</div>
+      {numeric.map((num, c) => (
+        <div
+          key={c}
+          id={cellId(idPrefix, viewIndex, c)}
+          role="gridcell"
+          aria-colindex={c + 2}
+          aria-selected={c === activeCol || undefined}
+          className="argus-db-grid-cell"
+          data-col={c}
+          data-numeric={num || undefined}
+        >
+          {renderCell(row[c] ?? null)}
+        </div>
+      ))}
+    </div>
+  );
+});
+
+export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange }: ResultGridProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const idPrefix = useId();
+  const { csvRowH: rowHeight } = useDensity();
+
+  // Sort and active cell belong to the result they were set on: a new result starts fresh.
+  const [sortFor, setSort] = useState<Sort | null>(null);
+  const sort = sortFor?.columns === columns ? sortFor : null;
+  const [activeFor, setActive] = useState<Active | null>(null);
+  const active = activeFor?.columns === columns && activeFor.row < rows.length ? activeFor : null;
+
+  const order = useMemo(
+    () => (sort ? sortOrder(rows, sort.col, sort.dir, columns[sort.col]?.numeric ?? false) : null),
+    [rows, sort, columns],
+  );
+  const dataIndex = (view: number) => (order ? order[view] ?? view : view);
+
+  const reported = useRef<readonly number[] | null>(null);
+  const onSortChangeRef = useRef(onSortChange);
+  useEffect(() => { onSortChangeRef.current = onSortChange; });
+  useEffect(() => {
+    if (reported.current === order) return;
+    reported.current = order;
+    onSortChangeRef.current?.(order);
+  }, [order]);
+
+  const widths = useMemo(() => columnWidths(columns, rows), [columns, rows]);
+  const gutterCh = Math.max(4, String(rows.length).length + 1);
+  const gutter = `calc(${gutterCh}ch + var(--s-3))`;
+  const template = useMemo(
+    () => [gutter, ...widths.map((w) => `calc(${w}ch + var(--s-4))`)].join(' '),
+    [gutter, widths],
+  );
+  const numeric = useMemo(() => columns.map((c) => c.numeric), [columns]);
+
+  // eslint-disable-next-line react-hooks/incompatible-library -- @tanstack/react-virtual is not React-Compiler-compatible
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => rowHeight,
+    overscan: 10,
+    // The sticky header takes the first row's height above the body.
+    paddingStart: rowHeight,
+    scrollPaddingStart: rowHeight,
+  });
+  // Rows are estimate-sized only, so a density change must drop the cached sizes.
+  useEffect(() => { virtualizer.measure(); }, [virtualizer, rowHeight]);
+
+  // Bring the active cell into view after a keyboard move or a click.
+  useEffect(() => {
+    if (!active) return;
+    virtualizer.scrollToIndex(active.row, { align: 'auto' });
+    const el = document.getElementById(cellId(idPrefix, active.row, active.col));
+    el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [active, virtualizer, idPrefix]);
+
+  const cycleSort = (col: number) => {
+    if (!sort || sort.col !== col) setSort({ columns, col, dir: 'asc' });
+    else if (sort.dir === 'asc') setSort({ columns, col, dir: 'desc' });
+    else setSort(null);
+  };
+
+  const cellAt = (target: EventTarget): { row: number; col: number } | null => {
+    const cell = (target as HTMLElement).closest?.<HTMLElement>('[data-col]');
+    const row = cell?.closest<HTMLElement>('[data-view]');
+    if (!cell || !row) return null;
+    return { row: Number(row.dataset.view), col: Number(cell.dataset.col) };
+  };
+
+  const onMouseDown = (e: MouseEvent) => {
+    const at = cellAt(e.target);
+    if (at) setActive({ columns, ...at });
+  };
+  const onDoubleClick = (e: MouseEvent) => {
+    const at = cellAt(e.target);
+    if (at) onOpenCell(dataIndex(at.row), at.col);
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (rows.length === 0 || columns.length === 0) return;
+    const lastRow = rows.length - 1;
+    const lastCol = columns.length - 1;
+    const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / rowHeight) - 1);
+    const cur = active ?? { row: 0, col: 0 };
+    const jump = e.metaKey || e.ctrlKey;
+    let next: { row: number; col: number } | null = null;
+    switch (e.key) {
+      case 'ArrowDown': next = { row: jump ? lastRow : Math.min(lastRow, cur.row + (active ? 1 : 0)), col: cur.col }; break;
+      case 'ArrowUp': next = { row: jump ? 0 : Math.max(0, cur.row - 1), col: cur.col }; break;
+      case 'ArrowRight': next = { row: cur.row, col: jump ? lastCol : Math.min(lastCol, cur.col + (active ? 1 : 0)) }; break;
+      case 'ArrowLeft': next = { row: cur.row, col: jump ? 0 : Math.max(0, cur.col - 1) }; break;
+      case 'Home': next = { row: jump ? 0 : cur.row, col: 0 }; break;
+      case 'End': next = { row: jump ? lastRow : cur.row, col: lastCol }; break;
+      case 'PageDown': next = { row: Math.min(lastRow, cur.row + page), col: cur.col }; break;
+      case 'PageUp': next = { row: Math.max(0, cur.row - page), col: cur.col }; break;
+      case 'Enter':
+        if (!active) return;
+        e.preventDefault();
+        onOpenCell(dataIndex(active.row), active.col);
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    setActive({ columns, ...next });
+  };
+
+  const empty = rows.length === 0;
+  const count = `${rows.length.toLocaleString()} ${rows.length === 1 ? 'row' : 'rows'}`;
+
+  return (
+    <div className="argus-db-grid-wrap">
+      <div
+        ref={scrollRef}
+        role="grid"
+        tabIndex={0}
+        aria-readonly
+        aria-rowcount={rows.length + 1}
+        aria-colcount={columns.length + 1}
+        aria-activedescendant={active ? cellId(idPrefix, active.row, active.col) : undefined}
+        className="argus-db-grid argus-scroll"
+        data-empty={empty || undefined}
+        style={{ scrollPaddingLeft: gutter }}
+        onKeyDown={onKeyDown}
+        onMouseDown={onMouseDown}
+        onDoubleClick={onDoubleClick}
+      >
+        <div className="argus-db-grid-canvas" style={{ height: virtualizer.getTotalSize() }}>
+          <div role="row" aria-rowindex={1} className="argus-db-grid-header" style={{ height: rowHeight, gridTemplateColumns: template }}>
+            <div role="columnheader" aria-colindex={1} aria-label="Row number" className="argus-db-grid-corner" />
+            {columns.map((c, i) => {
+              const dir = sort?.col === i ? sort.dir : null;
+              return (
+                <Tooltip key={i} content={c.name} detail={c.type} position="bottom">
+                  <div
+                    role="columnheader"
+                    aria-colindex={i + 2}
+                    aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}
+                    className="argus-db-grid-head"
+                    data-numeric={c.numeric || undefined}
+                    onClick={() => cycleSort(i)}
+                  >
+                    <Text truncate>{c.name}</Text>
+                    {dir && <Icon icon={dir === 'asc' ? ArrowUp : ArrowDown} size="sm" className="argus-db-grid-arrow" />}
+                  </div>
+                </Tooltip>
+              );
+            })}
+          </div>
+          {virtualizer.getVirtualItems().map((v) => (
+            <GridRow
+              key={v.key}
+              row={rows[dataIndex(v.index)] ?? []}
+              viewIndex={v.index}
+              top={v.start}
+              height={rowHeight}
+              template={template}
+              numeric={numeric}
+              activeCol={active?.row === v.index ? active.col : -1}
+              idPrefix={idPrefix}
+            />
+          ))}
+        </div>
+      </div>
+      {empty && !hasMore && <EmptyState icon={Rows3} title="No rows" />}
+      {(!empty || hasMore) && (
+        <Row gap={2} className="argus-db-grid-foot">
+          <Text size="caption" tone="faint">{hasMore ? `${count} · more available` : count}</Text>
+          <Spacer />
+          {hasMore && (
+            <Button size="sm" variant="outline" disabled={loadingMore} loading={loadingMore} onClick={onLoadMore}>
+              Load 500 more
+            </Button>
+          )}
+        </Row>
+      )}
+    </div>
+  );
+}

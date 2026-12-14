@@ -3782,6 +3782,99 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
   border-top: var(--hairline) solid var(--line-2);
   background: var(--material-toolbar);
 }
+/* Result grid (Databases beta, DataGrip style): sticky header row and row-number gutter, one
+ * line per cell. Rows are absolutely placed by the virtualizer; hover only tints. */
+.argus-db-grid-wrap { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg-0); }
+.argus-db-grid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  color: var(--fg-1);
+}
+.argus-db-grid[data-empty] { flex: none; }
+.argus-db-grid:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-grid-canvas { position: relative; width: max-content; min-width: 100%; }
+.argus-db-grid-header,
+.argus-db-grid-row { display: grid; box-sizing: border-box; }
+.argus-db-grid-header { position: sticky; top: 0; z-index: 2; background: var(--bg-2); }
+.argus-db-grid-row { position: absolute; left: 0; width: 100%; }
+.argus-db-grid-row:hover { background: var(--bg-1); }
+.argus-db-grid-head,
+.argus-db-grid-corner,
+.argus-db-grid-cell,
+.argus-db-grid-gutter {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 var(--s-2);
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  border-right: var(--hairline) solid var(--line-2);
+  border-bottom: var(--hairline) solid var(--line-2);
+}
+.argus-db-grid-head {
+  gap: var(--s-1);
+  cursor: default;
+  user-select: none;
+  color: var(--fg-0);
+  font-weight: 600;
+  border-bottom-color: var(--line-1);
+}
+.argus-db-grid-head:hover { background: var(--bg-3); }
+.argus-db-grid-arrow { flex-shrink: 0; color: var(--accent); }
+.argus-db-grid-corner { position: sticky; left: 0; z-index: 3; background: var(--bg-2); border-bottom-color: var(--line-1); }
+.argus-db-grid-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  justify-content: flex-end;
+  background: var(--bg-1);
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.argus-db-grid-row[data-active] .argus-db-grid-gutter { color: var(--fg-1); }
+.argus-db-grid-cell { display: block; align-content: center; text-overflow: ellipsis; }
+.argus-db-grid-cell[data-numeric],
+.argus-db-grid-head[data-numeric] { text-align: right; justify-content: flex-end; }
+.argus-db-grid-cell[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.argus-db-null { color: var(--fg-3); font-style: italic; }
+.argus-db-trunc { color: var(--fg-3); }
+.argus-db-grid-foot {
+  flex-shrink: 0;
+  padding: var(--s-1) var(--s-3);
+  border-top: var(--hairline) solid var(--line-2);
+  background: var(--material-toolbar);
+}
+/* Cell viewer: a side panel in the results area. */
+.argus-db-cellviewer {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-1);
+  border-left: var(--hairline) solid var(--line-2);
+}
+.argus-db-cellviewer-head { flex-shrink: 0; padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3); border-bottom: var(--hairline) solid var(--line-2); }
+.argus-db-cellviewer-value {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--s-2) var(--s-3);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  color: var(--fg-1);
+  user-select: text;
+}
+.argus-db-cellviewer-hex { word-break: break-all; }
+.argus-db-cellviewer-foot { flex-shrink: 0; padding: var(--s-2) var(--s-3); border-top: var(--hairline) solid var(--line-2); }
 /* Error state inside a settings pane or inspector section: left-aligned, not centred in the pane. */
 .argus-inline-surface-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); padding: var(--s-2) 0; }
 .argus-inline-surface-error .argus-error-actions { justify-content: flex-start; }
