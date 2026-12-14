@@ -78,6 +78,7 @@ export const CONFIG_DIAG_POLICY: Record<keyof AppConfig, DiagPolicy> = {
   betaSessionTemplates: 'include',
   betaHandoff: 'include',
   betaSessionChains: 'include',
+  betaDatabase: 'include',
   showTips: 'include',
   // Tip ids, timestamps and checklist step ids: no user content.
   discovery: 'include',

@@ -255,6 +255,7 @@ test('no AppConfig field is silently dropped by PUT', async () => {
     betaSessionTemplates: true,
     betaHandoff: true,
     betaSessionChains: true,
+    betaDatabase: true,
     showTips: false,
     discovery: { tipsSeen: ['broadcast'], tipLastShownAt: 10, notifAskedAt: 20, used: ['inbox'], checklistStartedAt: 30, checklistDone: ['two-sessions'], checklistDismissed: true, betaPromosHidden: ['*'] },
   };
@@ -354,7 +355,7 @@ test('autoApprovalEnabled is off by default and only an explicit boolean changes
 });
 
 test('beta flags default off and accept only strict booleans', async () => {
-  const flags = ['betaActivityTimeline', 'betaWorktreeLifecycle', 'betaSessionTemplates', 'betaHandoff', 'betaSessionChains'] as const;
+  const flags = ['betaActivityTimeline', 'betaWorktreeLifecycle', 'betaSessionTemplates', 'betaHandoff', 'betaSessionChains', 'betaDatabase'] as const;
   for (const flag of flags) {
     await put({ [flag]: false });
     assert.equal((await get())[flag], false);

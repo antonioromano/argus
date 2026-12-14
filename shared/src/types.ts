@@ -199,6 +199,7 @@ export interface AppConfig {
   betaSessionTemplates?: boolean; // F10
   betaHandoff?: boolean; // F12
   betaSessionChains?: boolean; // F13
+  betaDatabase?: boolean; // F14
   // In-app tips: a one-time hint the first time a feature would help (default: true).
   showTips?: boolean;
   /** Tips, notification ask, beta promos and the getting-started checklist.
@@ -250,7 +251,8 @@ export type BetaFlag =
   | 'betaWorktreeLifecycle'
   | 'betaSessionTemplates'
   | 'betaHandoff'
-  | 'betaSessionChains';
+  | 'betaSessionChains'
+  | 'betaDatabase';
 
 /**
  * Claude Code's terminal renderer for sessions Argus spawns.
@@ -321,6 +323,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   betaSessionTemplates: false,
   betaHandoff: false,
   betaSessionChains: false,
+  betaDatabase: false,
   showTips: true,
   discovery: { tipsSeen: [], tipLastShownAt: 0, notifAskedAt: 0, used: [], checklistStartedAt: 0, checklistDone: [], checklistDismissed: false, betaPromosHidden: [] },
 };
