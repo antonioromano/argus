@@ -223,7 +223,24 @@ User picked 1, with the native Keychain module.
 ### Results grid and CRUD
 
 - Columns sortable client-side for the loaded page; cell viewer for long text and JSON; NULL
-  shown distinctly; export CSV / JSON; copy rows as INSERT.
+  shown distinctly; copy and export as below.
+- **Copy** (added 2026-12-14 at the user's request, DataGrip-style): ⌘C on a selection of
+  cells, rows or columns uses the **copy format** chosen in the grid toolbar (like DataGrip's
+  extractor menu): **TSV** (default; pastes cleanly into Sheets/Excel), CSV, JSON, Markdown
+  table, SQL `INSERT`, SQL `UPDATE` (by primary key; offered only when the PK is in the result),
+  "One row per line" (values only). "Copy with headers" toggle. Column header context menu →
+  **Copy column name(s)**. Copies the selected loaded rows; cells truncated at 64 KB are fetched
+  in full first (a short wait is shown if needed).
+- **Export to file** (Export… in the toolbar or context menu): formats CSV, TSV, JSON (array or
+  JSON lines), SQL INSERT, Markdown, XLSX; options for delimiter, quote character, headers,
+  NULL as empty or `NULL`, date format. **Scope**: selection, loaded rows, or **whole result**.
+  Whole result re-runs the statement and **streams rows straight to the file on the server**
+  (never through memory or the renderer), with progress and Cancel. Destination via the native
+  macOS save dialog; "Reveal in Finder" when done. A whole-result export on a prod-colored
+  source asks first (it can be a heavy query on the shared reader). Exports use their own
+  timeout (10 min, `max_execution_time` raised to match for that connection) and stay
+  cancellable. The file path comes only from the native dialog (Electron main), never from a
+  renderer-supplied string, so a request can't write arbitrary paths.
 - Editing is enabled when the result comes from **one table whose primary key columns are all
   in the result** (always true for a table tab). Otherwise the grid is read-only with a banner
   that says why.
