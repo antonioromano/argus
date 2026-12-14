@@ -20,6 +20,8 @@ async function serve() {
   app.post('/api/echo', (req, res) => { res.json({ got: typeof req.body?.blob === 'string' }); });
   // Stands in for the databases router's own 32 MB parser on POST /:id/exports.
   app.post('/api/databases/:id/exports', express.json({ limit: '32mb' }), (req, res) => { res.json({ got: typeof req.body?.blob === 'string' }); });
+  // Stands in for the databases router's own 32 MB parser on POST /:id/changes.
+  app.post('/api/databases/:id/changes', express.json({ limit: '32mb' }), (req, res) => { res.json({ got: typeof req.body?.blob === 'string' }); });
   app.post('/api/databases/:id/cell', (req, res) => { res.json({ got: typeof req.body?.blob === 'string' }); });
   app.use(errorHandler);
   const server = await new Promise<Server>((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
@@ -78,6 +80,26 @@ test('POST /api/databases/:id/exports takes a 2 MB body; other database routes k
   } finally {
     await close();
   }
+});
+
+test('POST /api/databases/:id/changes takes a 2 MB body; other database routes keep 1 MB', async () => {
+  const { send, close } = await serve();
+  try {
+    const ok = await send('POST', '/api/databases/abc-1/changes', 2 * MB);
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { got: true });
+    assert.equal((await send('POST', '/api/databases/abc-1/cell', 2 * MB)).status, 413);
+  } finally {
+    await close();
+  }
+});
+
+test('parsesOwnBody: the changes pattern matches only POST /api/databases/<id>/changes', () => {
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/abc-1/changes' }), true);
+  assert.equal(parsesOwnBody({ method: 'GET', path: '/api/databases/abc-1/changes' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/abc-1/changes/x' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/a/b/changes' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/changes' }), false);
 });
 
 test('parsesOwnBody: the exports pattern matches only POST /api/databases/<id>/exports', () => {

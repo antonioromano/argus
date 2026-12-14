@@ -9,9 +9,10 @@ import { describeTable } from './introspect.js';
 import { fetchCellValue } from './cellValue.js';
 import { KILL_TIMEOUT_MS } from './limits.js';
 import { ExportService, type DbExportHost, type ExportServiceDeps } from './export/ExportService.js';
+import { ChangesetService } from './ChangesetService.js';
 import type { DbConnectOptions, DbDriver, DbPool } from './drivers/types.js';
 
-/** Quit waits at most this long for consoles, exports and pools, together. */
+/** Quit waits at most this long for consoles, exports, changesets and pools, together. */
 export const QUIT_DEADLINE_MS = 5000;
 
 export interface DbWiringDeps {
@@ -35,7 +36,7 @@ export interface DbWiringDeps {
 
 /**
  * The server's database state: pools, open tabs, console text and ownership,
- * console sessions and exports. A pool, tab or owner changing (or a saved data
+ * console sessions, exports and grid changesets. A pool, tab or owner changing (or a saved data
  * source changing, via `notifyChanged`) emits `db:changed`, but only while the
  * beta is on. `applyBeta` runs on every config change: with the beta off,
  * everything is closed at once (`closeAll`) instead of waiting for the idle timer.
@@ -49,9 +50,11 @@ export function createDbWiring(deps: DbWiringDeps): {
   consoleText: ConsoleTextService;
   consoles: ConsoleService;
   exports: ExportService;
+  /** Grid edits (`POST /:id/changes`), one transaction per Submit. */
+  changes: ChangesetService;
   applyBeta: () => Promise<void>;
   /**
-   * Beta off (G5): consoles and exports stop together first, so their KILLs still find the pools
+   * Beta off (G5): consoles, exports and changesets stop together first, so their KILLs still find the pools
    * open (a close path never opens one, and a dropped socket is the backstop); then the pools
    * close. A failing step is logged and the next one still runs.
    */
@@ -110,6 +113,15 @@ export function createDbWiring(deps: DbWiringDeps): {
     openWriter: deps.openWriter,
     rename: deps.renameExport,
   });
+  // Grid edits: a fresh writable session per Submit. Its describe may open the pool (a user action);
+  // its KILL (on timeout or a close path) only ever runs on a pool that is already open.
+  const changes = new ChangesetService({
+    driver: deps.driver,
+    resolve: deps.resolve,
+    dataSource: deps.dataSource,
+    describe: (id, schema, table) => connections.use(id, (pool) => describeTable(pool, schema, table)),
+    kill: (id, threadId) => kill(id, threadId, false),
+  });
   const logged = (what: string, close: () => Promise<void>) => async (): Promise<void> => {
     try {
       await close();
@@ -117,7 +129,11 @@ export function createDbWiring(deps: DbWiringDeps): {
       console.error(`[db] closing ${what} failed:`, err);
     }
   };
-  const stopAll = () => Promise.all([logged('consoles', () => consoles.closeAll())(), logged('exports', () => exports.closeAll())()]);
+  const stopAll = () => Promise.all([
+    logged('consoles', () => consoles.closeAll())(),
+    logged('exports', () => exports.closeAll())(),
+    logged('changesets', () => changes.closeAll())(),
+  ]);
   const closePools = logged('connections', () => connections.closeAll());
   const closeAll = async (): Promise<void> => {
     await stopAll();
@@ -141,5 +157,5 @@ export function createDbWiring(deps: DbWiringDeps): {
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await closeAll();
   };
-  return { connections, tabs, consoleText, consoles, exports, applyBeta, closeAll, quit, notifyChanged: changed };
+  return { connections, tabs, consoleText, consoles, exports, changes, applyBeta, closeAll, quit, notifyChanged: changed };
 }

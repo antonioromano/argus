@@ -22,7 +22,7 @@ export type ChangesetPlan =
   | { ok: true; statements: PlannedChange[]; counts: { updates: number; inserts: number; deletes: number } }
   | { ok: false; status: 400 | 409; error: string };
 
-const PARSE_ERROR = 'Couldn’t read the changes. Reload the window and try again.';
+export const PARSE_ERROR = 'Couldn’t read the changes. Reload the window and try again.';
 /** MySQL's hard limit on the columns of one table: no real row change names more. */
 const MAX_COLUMNS = 4096;
 
@@ -58,14 +58,20 @@ function record<T>(raw: unknown, isValue: (v: unknown) => v is T, max: number): 
   return Object.fromEntries(entries) as Record<string, T>;
 }
 
+/** Every own key is one of `keys` (strict bodies: an unknown field is a 400, never ignored). */
+const onlyKeys = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
+const BODY_KEYS = ['schema', 'table', 'changes', 'dryRun', 'confirmed'] as const;
+const CHANGE_KEYS = { insert: ['op', 'values'], update: ['op', 'key', 'set', 'original'], delete: ['op', 'key'] } as const;
+
 function parseChange(raw: unknown): DbRowChange | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const c = raw as Record<string, unknown>;
+  if (c.op !== 'insert' && c.op !== 'update' && c.op !== 'delete') return null;
+  if (!onlyKeys(c, CHANGE_KEYS[c.op])) return null;
   if (c.op === 'insert') {
     const values = record(c.values, isEditValue, MAX_COLUMNS);
     return values ? { op: 'insert', values } : null;
   }
-  if (c.op !== 'update' && c.op !== 'delete') return null;
   const key = record(c.key, isKeyValue, MAX_COLUMNS);
   if (!key || Object.keys(key).length === 0) return null;
   if (c.op === 'delete') return { op: 'delete', key };
@@ -74,10 +80,11 @@ function parseChange(raw: unknown): DbRowChange | null {
   return set && original ? { op: 'update', key, set, original } : null;
 }
 
-/** Shape only (types, sizes, names 1–64); null → 400 `Couldn’t read the changes. Reload the window and try again.` */
+/** Shape only (types, sizes, names 1–64, no unknown keys); null → 400 `Couldn’t read the changes. Reload the window and try again.` */
 export function parseChangeset(body: unknown): DbChangesetRequest | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
+  if (!onlyKeys(b, BODY_KEYS)) return null;
   if (!isName(b.schema) || !isName(b.table) || !Array.isArray(b.changes)) return null;
   if (b.dryRun !== undefined && typeof b.dryRun !== 'boolean') return null;
   if (b.confirmed !== undefined && typeof b.confirmed !== 'boolean') return null;

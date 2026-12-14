@@ -88,6 +88,16 @@ test('parse: op, changes, names and flags', () => {
   assert.deepEqual(parseChangeset(body([])), { schema: 's', table: 't', changes: [] });
 });
 
+test('parse: unknown keys are refused at every level (onlyKeys)', () => {
+  assert.equal(parseChangeset(body([goodUpdate], { extra: 1 })), null, 'body');
+  assert.equal(parseChangeset(body([{ ...goodUpdate, values: { name: 'x' } }])), null, 'update');
+  assert.equal(parseChangeset(body([{ op: 'insert', values: { name: 'x' }, key: { id: 1 } }])), null, 'insert');
+  assert.equal(parseChangeset(body([{ op: 'delete', key: { id: 1 }, set: {} }])), null, 'delete');
+  assert.equal(parseChangeset(body([{ op: 'delete', key: { id: 1 }, original: undefined }])), null, 'delete with an undefined extra');
+  assert.ok(parseChangeset(body([{ op: 'delete', key: { id: 1 } }], { dryRun: false, confirmed: true })));
+  assert.ok(parseChangeset(body([{ op: 'insert', values: {} }])));
+});
+
 test('parse: names count characters, not UTF-16 units (emoji)', () => {
   const emoji64 = '🦊'.repeat(64);
   assert.ok(parseChangeset(body([goodUpdate], { table: emoji64 })));

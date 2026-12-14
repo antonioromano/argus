@@ -16,7 +16,9 @@ import type { ConsoleTextService } from '../services/db/ConsoleTextService.js';
 import type { ConsoleService } from '../services/db/ConsoleService.js';
 import { fetchCellValue, type CellLookup } from '../services/db/cellValue.js';
 import { ExportError, type ExportService } from '../services/db/export/ExportService.js';
-import { EXPORT_BODY_MAX_BYTES } from '../services/db/limits.js';
+import { CHANGESET_BODY_LIMIT, EXPORT_BODY_MAX_BYTES } from '../services/db/limits.js';
+import { PARSE_ERROR as CHANGESET_PARSE_ERROR, parseChangeset } from '../services/db/changeset.js';
+import type { ChangesetService } from '../services/db/ChangesetService.js';
 
 /** Beta Databases wiring. `isEnabled` false → every route 404s. */
 export interface DatabaseRouteDeps {
@@ -32,6 +34,8 @@ export interface DatabaseRouteDeps {
   consoles: Pick<ConsoleService, 'closeTab' | 'closeForDataSource'>;
   /** Exports to a file: stopped (file removed) when their data source changes or goes. */
   exports: Pick<ExportService, 'start' | 'status' | 'cancel' | 'reveal' | 'closeForDataSource'>;
+  /** Grid edits: submitted in one transaction; in-flight ones are stopped (rolled back) when their data source changes or goes. */
+  changes: Pick<ChangesetService, 'submit' | 'closeForDataSource'>;
   /** Defaults to `services/db/introspect`; tests pass fakes. */
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   /** After a successful create / update / delete; production wires the gated `db:changed`. */
@@ -136,11 +140,11 @@ function sameTarget(a: DataSource, b: DataSource): boolean {
  */
 export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   const router = Router();
-  const { service, connections, tabs, consoleText, consoles, exports } = deps;
-  // Consoles and exports stop first, so their KILL QUERY still finds the pool open (it never
+  const { service, connections, tabs, consoleText, consoles, exports, changes } = deps;
+  // Consoles, exports and changesets stop first, so their KILL QUERY still finds the pool open (it never
   // reopens one on a close path); then the pool closes. A dropped socket is the backstop.
   const closeDataSource = async (id: string): Promise<void> => {
-    const stopped = await Promise.allSettled([consoles.closeForDataSource(id), exports.closeForDataSource(id)]);
+    const stopped = await Promise.allSettled([consoles.closeForDataSource(id), exports.closeForDataSource(id), changes.closeForDataSource(id)]);
     await connections.close(id);
     for (const r of stopped) if (r.status === 'rejected') throw r.reason;
   };
@@ -409,6 +413,26 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     } catch (err) {
       if (!(err instanceof ExportError)) throw err;
       res.status(err.status).json(err.confirm ? { error: err.message, confirm: true } : { error: err.message });
+    }
+  }));
+
+  // Grid edits: one transaction of one-row statements (ChangesetService). Its own body limit: a
+  // Submit can carry many long values. `confirmed: true` reaches here only from the Argus window
+  // (the renderer gate above), so an agent can't skip the prod confirmation.
+  router.post('/:id/changes', express.json({ limit: CHANGESET_BODY_LIMIT }), asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!known(res, id)) return;
+    const body = parseChangeset(req.body);
+    if (!body) {
+      res.status(400).json({ error: CHANGESET_PARSE_ERROR });
+      return;
+    }
+    try {
+      const r = await changes.submit(id, body);
+      if (r.status === 200) res.json(r.body);
+      else res.status(r.status).json({ error: r.error });
+    } catch (err) {
+      sendDbError(res, err);
     }
   }));
 

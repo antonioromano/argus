@@ -618,6 +618,7 @@ app.use('/api/databases', createDatabaseRoutes({
   consoleText: dbWiring.consoleText,
   consoles: dbWiring.consoles,
   exports: dbWiring.exports,
+  changes: dbWiring.changes,
   onDataSourcesChanged: dbWiring.notifyChanged,
 }));
 // Pass the mutable options object directly so the filesystem route reads the current
@@ -768,7 +769,7 @@ export async function startServer(): Promise<void> {
     });
 }
 
-// Consoles and exports stop together, then the pools close (G5; see createDbWiring's quit), all
+// Consoles, exports and changesets stop together, then the pools close (G5; see createDbWiring's quit), all
 // under one 5 s deadline. Each step logs its own failure, so none holds up quit.
 const closeDbConnections = (): Promise<void> => dbWiring.quit();
 

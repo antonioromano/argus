@@ -195,7 +195,7 @@ test('a user cancel still sends KILL QUERY over the open metadata pool', async (
   await h.w.consoles.closeAll();
 });
 
-test('beta off stops consoles and exports together, then closes the pools', async () => {
+test('beta off stops consoles, exports and changes together, then closes the pools', async () => {
   const h = harness();
   const order: string[] = [];
   const step = (name: string, ms: number) => async () => {
@@ -205,14 +205,16 @@ test('beta off stops consoles and exports together, then closes the pools', asyn
   };
   h.w.consoles.closeAll = step('consoles', 5);
   h.w.exports.closeAll = step('exports', 10);
+  h.w.changes.closeAll = step('changes', 15);
   h.w.connections.closeAll = step('connections', 1);
   h.setEnabled(false);
   await h.w.applyBeta();
-  // Exports abort before the pools close, so their KILL can still run on an open pool (useIfOpen).
-  assert.deepEqual(order, ['consoles:start', 'exports:start', 'consoles:end', 'exports:end', 'connections:start', 'connections:end']);
+  // Exports and changesets stop before the pools close, so their KILL can still run on an open pool (useIfOpen).
+  const expected = ['consoles:start', 'exports:start', 'changes:start', 'consoles:end', 'exports:end', 'changes:end', 'connections:start', 'connections:end'];
+  assert.deepEqual(order, expected);
   order.length = 0;
   await h.w.closeAll();
-  assert.deepEqual(order, ['consoles:start', 'exports:start', 'consoles:end', 'exports:end', 'connections:start', 'connections:end']);
+  assert.deepEqual(order, expected);
 });
 
 test('a failing close step does not stop the later ones', async () => {
@@ -220,9 +222,10 @@ test('a failing close step does not stop the later ones', async () => {
   const order: string[] = [];
   h.w.consoles.closeAll = async () => { order.push('consoles'); throw new Error('boom'); };
   h.w.exports.closeAll = async () => { order.push('exports'); throw new Error('boom'); };
+  h.w.changes.closeAll = async () => { order.push('changes'); throw new Error('boom'); };
   h.w.connections.closeAll = async () => { order.push('connections'); };
   await h.w.closeAll();
-  assert.deepEqual(order, ['consoles', 'exports', 'connections']);
+  assert.deepEqual(order, ['consoles', 'exports', 'changes', 'connections']);
 });
 
 test('quit: everything closes under one overall deadline, and the pools close even when a stop hangs', async () => {
@@ -306,4 +309,62 @@ test("exports uses the wiring's driver", async () => {
   assert.equal(written.length, 1);
   assert.match(written[0], /^\/tmp\/never-written\/\.r\.csv\.argus-export-[0-9a-f]{16}$/);
   assert.deepEqual(renamed, [[written[0], '/tmp/never-written/r.csv']]);
+});
+
+test("changes uses the wiring's driver", async () => {
+  const sessionInits: unknown[] = [];
+  const runs: string[] = [];
+  const driver = {
+    // The metadata pool: describeTable's four queries (columns, indexes, foreign keys, engine).
+    openPool: async (): Promise<DbPool> => ({
+      query: async (sql: string) => {
+        if (/COLUMNS/.test(sql)) return [{ name: 'id', type: 'int', nullable: 'NO', columnKey: 'PRI', defaultValue: null, extra: '' }] as never[];
+        if (/ENGINE/.test(sql)) return [{ engine: 'InnoDB' }] as never[];
+        return [] as never[];
+      },
+      serverVersion: () => '8.0', close: async () => {},
+    }),
+    openSession: async (_o: DbConnectOptions, init: unknown): Promise<DbSession> => {
+      sessionInits.push(init);
+      return {
+        threadId: 1, canKill: true, serverVersion: () => '8.0', isOpen: () => true,
+        run: async (sql) => { runs.push(sql); return { kind: 'ok', affectedRows: 1, info: '' }; },
+        close: async () => {}, destroy: () => {},
+      };
+    },
+  };
+  const w = createDbWiring({
+    isEnabled: () => true,
+    emitChanged: () => {},
+    driver,
+    resolve: (id) => (id === 'ds1' ? opts : null),
+    dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
+    tabStore: { load: async () => [], save: async () => {} } as unknown as DbTabStore,
+    consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+  });
+  const r = await w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
+  assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
+  assert.deepEqual(sessionInits, [{ maxExecutionMs: 60000, readOnly: false }]);
+  assert.deepEqual(runs.slice(1), ['START TRANSACTION', 'DELETE FROM `s`.`t` WHERE `id` = ?', 'COMMIT']);
+  await w.connections.closeAll();
+});
+
+test('beta off during a submit sends KILL QUERY over the open pool, never reopens it, and destroys the session', async () => {
+  const h = runningHarness();
+  await h.w.connections.acquire('ds1');
+  // describe is answered by the fake pool's empty rows: no table → stub it with a real detail.
+  (h.w.changes as unknown as { deps: { describe: unknown } }).deps.describe = async () => ({
+    columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false }],
+    indexes: [], foreignKeys: [], engine: 'InnoDB',
+  });
+  const pending = h.w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  h.setEnabled(false);
+  await h.w.applyBeta();
+  const r = await pending;
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.status === 200 && r.body, { kind: 'failed', change: null, error: 'The connection was closed, so nothing was saved.' });
+  assert.deepEqual(h.queries, ['KILL QUERY ?']);
+  assert.equal(h.poolsOpened(), 1, 'no pool was reopened');
+  assert.deepEqual(h.w.connections.state(), []);
 });

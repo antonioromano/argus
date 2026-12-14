@@ -21,6 +21,9 @@ import path from 'path';
 import type { DbExportOptions, DbExportRequest, DbExportStatus } from '@argus/shared';
 import { ExportService, type DbExportHost } from '../services/db/export/ExportService.js';
 import type { DbSession, DbSessionInit } from '../services/db/drivers/types.js';
+import type { DbChangesetRequest } from '@argus/shared';
+import { DbConnectError as ChangesDbError } from '../services/db/ConnectionManager.js';
+import type { ChangesetOutcome } from '../services/db/ChangesetService.js';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
@@ -158,6 +161,11 @@ const fakeHost = (): DbExportHost => ({
   reveal: (p) => { revealedPaths.push(p); },
 });
 
+// Changesets: a fake recording what reaches it; `changesAnswer` decides the outcome.
+let changeCalls: Array<{ id: string; req: DbChangesetRequest }> = [];
+let changeCloses: string[] = [];
+let changesAnswer: () => Promise<ChangesetOutcome> = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
+
 let server: Server;
 let base: string;
 
@@ -214,6 +222,14 @@ before(async () => {
         closeLog.push('exports');
       },
     },
+    changes: {
+      submit: (id, r) => { changeCalls.push({ id, req: r }); return changesAnswer(); },
+      closeForDataSource: async (id) => {
+        changeCloses.push(id);
+        await new Promise((r) => setTimeout(r, 3));
+        closeLog.push('changes');
+      },
+    },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
   }));
@@ -235,6 +251,8 @@ beforeEach(async () => {
   await exportSvc.closeAll();
   exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = []; exportFail = null;
   exportStatement = { dataSourceId: 'abc', sql: 'SELECT n FROM app.t', params: [] };
+  changeCalls = []; changeCloses = [];
+  changesAnswer = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
 });
 
 /** A request as the Argus window sends it: carries the renderer secret unless `withSecret` is false. */
@@ -256,6 +274,8 @@ const ROUTES: Array<[string, string, unknown?]> = [
   ['POST', '/abc/cell', { schema: 'app', table: 't1', column: 'c', key: { id: 1 } }],
   ['POST', '/abc/exports', { options: { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', escapeFormulas: true }, scope: 'whole', name: 'r', source: { tabId: 't1', runId: 'r1', index: 0 } }],
   ['GET', '/exports/e1'], ['DELETE', '/exports/e1'], ['POST', '/exports/e1/reveal'],
+  // `confirmed: true` in the body never gets a request past the gates.
+  ['POST', '/abc/changes', { schema: 'app', table: 't1', changes: [{ op: 'delete', key: { id: 1 } }], confirmed: true }],
 ];
 
 test('flag off → 404 on every route', async () => {
@@ -298,6 +318,7 @@ test('every route refuses a request without the renderer secret', async () => {
   assert.equal(poolQueries.length, 0);
   assert.equal(dsChanged, 0, 'no db:changed');
   assert.deepEqual(exportCalls, [], 'no export started or closed');
+  assert.deepEqual(changeCalls, [], 'no changeset submitted');
   assert.deepEqual(picked, [], 'no save dialog');
 });
 
@@ -1063,7 +1084,8 @@ test('close paths stop consoles and exports before the pool closes (their KILL s
   assert.equal((await call('DELETE', '/abc')).status, 204);
   const log = settled();
   assert.deepEqual(log.slice(-1), ['pool'], 'delete');
-  assert.deepEqual([...log].sort(), ['consoles', 'exports', 'pool']);
+  assert.deepEqual([...log].sort(), ['changes', 'consoles', 'exports', 'pool']);
+  assert.deepEqual(changeCloses, ['abc', 'abc', 'abc'], 'disconnect, PUT and delete each stop the changesets');
 });
 
 test('delete and disconnect close the data source\'s exports', async () => {
@@ -1072,4 +1094,53 @@ test('delete and disconnect close the data source\'s exports', async () => {
   assert.deepEqual(exportCalls, ['closeForDataSource:abc']);
   assert.equal((await call('DELETE', '/abc')).status, 204);
   assert.deepEqual(exportCalls, ['closeForDataSource:abc', 'closeForDataSource:abc']);
+});
+
+// ---------------------------------------------------------------- POST /:id/changes
+
+const changeBody = (over: Record<string, unknown> = {}) => ({ schema: 'app', table: 't1', changes: [{ op: 'delete', key: { id: 1 } }], ...over });
+
+test('POST /:id/changes: the outcome\'s status and body; errors as { error }', async () => {
+  saved();
+  const ok = await call('POST', '/abc/changes', changeBody({ dryRun: true }));
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { kind: 'applied', updated: 1, inserted: 0, deleted: 0 });
+  assert.deepEqual(changeCalls, [{ id: 'abc', req: { schema: 'app', table: 't1', changes: [{ op: 'delete', key: { id: 1 } }], dryRun: true } }]);
+  changesAnswer = async () => ({ status: 409, error: 'This data source is read-only, so its rows can’t be edited.' });
+  const ro = await call('POST', '/abc/changes', changeBody());
+  assert.equal(ro.status, 409);
+  assert.deepEqual(await ro.json(), { error: 'This data source is read-only, so its rows can’t be edited.' });
+  changesAnswer = async () => { throw new ChangesDbError(502, 'Connection refused.'); };
+  const down = await call('POST', '/abc/changes', changeBody());
+  assert.equal(down.status, 502);
+  assert.deepEqual(await down.json(), { error: 'Connection refused.' });
+});
+
+test('POST /:id/changes: unknown or bad id is 404; a bad body is 400 and reaches no service', async () => {
+  saved();
+  assert.equal((await call('POST', '/zzz/changes', changeBody())).status, 404);
+  assert.equal((await call('POST', '/bad%20id/changes', changeBody())).status, 404);
+  const bads: unknown[] = [
+    changeBody({ extra: 1 }),
+    changeBody({ changes: [{ op: 'delete', key: { id: { toSqlString: 'x' } } }] }),
+    changeBody({ changes: [{ op: 'update', key: { id: 1 }, set: { n: ['a', 'b'] }, original: { n: 'x' } }] }),
+    changeBody({ changes: [{ op: 'insert', values: { n: 5 } }] }),
+    changeBody({ changes: 'x' }),
+    changeBody({ confirmed: 'yes' }),
+  ];
+  for (const b of bads) {
+    const res = await call('POST', '/abc/changes', b);
+    assert.equal(res.status, 400, JSON.stringify(b));
+    assert.deepEqual(await res.json(), { error: 'Couldn’t read the changes. Reload the window and try again.' });
+  }
+  assert.deepEqual(changeCalls, []);
+});
+
+test('POST /:id/changes accepts a body over the app-wide 1 MB limit', async () => {
+  saved();
+  const big = 'x'.repeat(2 * 1024 * 1024);
+  const res = await call('POST', '/abc/changes', changeBody({ changes: [{ op: 'insert', values: { n: big } }] }));
+  assert.equal(res.status, 200);
+  assert.equal((changeCalls[0].req.changes[0] as { values: { n: string } }).values.n.length, big.length);
+  assert.equal((await call('PUT', '/consoles/t1', { windowId: 'w1', text: big })).status, 413);
 });

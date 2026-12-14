@@ -182,3 +182,173 @@ test('mysql integration: a console run settles when its connection is lost or th
     await side.close();
   }
 });
+
+// ---------------------------------------------------------------- grid changesets (Plan 4)
+
+/** A ChangesetService on the real driver; `wrap` may change each session as it opens. */
+async function changesetHarness(schema: string, wrap?: (s: import('./types.js').DbSession) => Promise<void>, timeoutMs?: number) {
+  const { ChangesetService } = await import('../ChangesetService.js');
+  const { describeTable } = await import('../introspect.js');
+  const u = new URL(url!);
+  const opts = {
+    host: u.hostname, port: Number(u.port || 3306), user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password) || null, tls: 'off' as const, connectTimeoutMs: 10000,
+  };
+  const side = await mysqlDriver.connect(opts);
+  const pool = await mysqlDriver.openPool(opts);
+  const svc = new ChangesetService({
+    driver: {
+      openSession: async (o, init) => {
+        const s = await mysqlDriver.openSession(o, init);
+        await wrap?.(s);
+        return s;
+      },
+    },
+    resolve: () => opts,
+    dataSource: (id) => ({ id, name: 'IT', color: 'none', readOnly: false }),
+    describe: (_id, s, t) => describeTable(pool, s, t),
+    kill: async (_id, threadId) => { await pool.query('KILL QUERY ?', [threadId], 5000); },
+    timeoutMs,
+  });
+  /** Rows as the grid gets them: the server's literal text (dates, DECIMAL, JSON). */
+  const read = async (sql: string): Promise<unknown[][]> => {
+    const s = await mysqlDriver.openSession(opts, { maxExecutionMs: 10000, readOnly: true });
+    const rows: unknown[][] = [];
+    try {
+      await s.run(sql, [], { columns() {}, row(v) { rows.push(v); return true; } }, async () => {});
+    } finally {
+      await s.close();
+    }
+    return rows;
+  };
+  const cleanup = async () => {
+    await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
+    await pool.close();
+    await side.close();
+  };
+  await side.query(`DROP DATABASE IF EXISTS \`${schema}\``);
+  await side.query(`CREATE DATABASE \`${schema}\``);
+  await side.query(`CREATE TABLE \`${schema}\`.t (
+    id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(20) UNIQUE, n DECIMAL(10,2), d DATETIME(3), j JSON
+  ) ENGINE=InnoDB`);
+  await side.query(`INSERT INTO \`${schema}\`.t (id, name, n, d, j) VALUES
+    (1, 'a', 1.00, '2024-01-01 00:00:00.000', '{"k": 1}'), (2, 'b', 2.00, NULL, NULL), (3, 'c', 3.00, NULL, NULL)`);
+  return { svc, side, opts, read, cleanup };
+}
+
+test('changeset integration: one transaction commits; same-value update and PK change affect one row; delete + insert reuse a unique name', { skip: !url, timeout: 30000 }, async () => {
+  const schema = `argus_it_cs_${process.pid}`;
+  const h = await changesetHarness(schema);
+  try {
+    const r = await h.svc.submit('ds', {
+      schema, table: 't', changes: [
+        // Same value as stored: FOUND_ROWS makes it 1 matched row, not 0 changed.
+        { op: 'update', key: { id: 1 }, set: { name: 'a' }, original: { name: 'a' } },
+        // The key itself changes; WHERE uses the old key.
+        { op: 'update', key: { id: 2 }, set: { id: '20' }, original: { id: 2 } },
+        { op: 'delete', key: { id: 3 } },
+        // Reuses the deleted row's unique name: deletes run first.
+        { op: 'insert', values: { name: 'c', n: '0.10', d: '2024-01-02 03:04:05.123', j: '{"x": [1, "y"]}' } },
+      ],
+    });
+    assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 2, inserted: 1, deleted: 1 } });
+    const rows = await h.read(`SELECT name, id, n, d FROM \`${schema}\`.t ORDER BY name`);
+    assert.deepEqual(rows.map((x) => x.slice(0, 2)), [['a', 1], ['b', 20], ['c', rows[2][1]]]);
+    assert.notEqual(rows[2][1], 3, 'c is the inserted row, not the deleted one');
+    // DECIMAL and DATETIME(3) read back identical to what was typed.
+    assert.deepEqual(rows[2].slice(2), ['0.10', '2024-01-02 03:04:05.123']);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('changeset integration: a concurrent change is detected and the whole submit rolls back', { skip: !url, timeout: 30000 }, async () => {
+  const schema = `argus_it_cc_${process.pid}`;
+  const h = await changesetHarness(schema);
+  try {
+    // Loaded: row 3 named 'c'. Someone else renames it before the Submit.
+    await h.side.query(`UPDATE \`${schema}\`.t SET name = 'c2' WHERE id = 3`);
+    const r = await h.svc.submit('ds', {
+      schema, table: 't', changes: [
+        { op: 'delete', key: { id: 1 } },
+        { op: 'update', key: { id: 3 }, set: { name: 'x' }, original: { name: 'c' } },
+      ],
+    });
+    assert.deepEqual(r, { status: 200, body: { kind: 'failed', change: 1, error: 'This row changed or was deleted since it loaded, so nothing was saved. Reload and try again.' } });
+    // The earlier delete was rolled back.
+    assert.deepEqual((await h.read(`SELECT id, name FROM \`${schema}\`.t ORDER BY id`)), [[1, 'a'], [2, 'b'], [3, 'c2']]);
+    // A row that is gone is 0 rows too.
+    const gone = await h.svc.submit('ds', { schema, table: 't', changes: [{ op: 'update', key: { id: 99 }, set: { name: 'z' }, original: { name: 'q' } }] });
+    assert.equal(gone.status === 200 && gone.body.kind, 'failed');
+    // A DB error (duplicate unique name) rolls back too and names its change.
+    const dup = await h.svc.submit('ds', {
+      schema, table: 't', changes: [{ op: 'delete', key: { id: 2 } }, { op: 'insert', values: { name: 'a' } }],
+    });
+    assert.equal(dup.status, 200);
+    assert.ok(dup.status === 200 && dup.body.kind === 'failed' && dup.body.change === 1 && /Duplicate entry/.test(dup.body.error), JSON.stringify(dup));
+    assert.equal((await h.read(`SELECT COUNT(*) FROM \`${schema}\`.t`))[0][0], '3');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('changeset integration: under NO_BACKSLASH_ESCAPES a\\\'b is written and read back exactly', { skip: !url, timeout: 30000 }, async () => {
+  const schema = `argus_it_nb_${process.pid}`;
+  const modes: unknown[][] = [];
+  const h = await changesetHarness(schema, async (s) => {
+    await s.run("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'", [], { columns() {}, row: () => true }, async () => {});
+    await s.run('SELECT @@SESSION.sql_mode', [], { columns() {}, row(v) { modes.push(v); return true; } }, async () => {});
+  });
+  const tricky = "a\\'b"; // a, backslash, quote, b
+  try {
+    const ins = await h.svc.submit('ds', { schema, table: 't', changes: [{ op: 'insert', values: { name: tricky } }] });
+    assert.deepEqual(ins, { status: 200, body: { kind: 'applied', updated: 0, inserted: 1, deleted: 0 } });
+    assert.deepEqual(modes, [['NO_BACKSLASH_ESCAPES']], 'the changeset session ran in that mode');
+    assert.deepEqual(await h.read(`SELECT name FROM \`${schema}\`.t WHERE id = 4`), [[tricky]]);
+    // The value as an original (`<=>`) matches exactly too.
+    const upd = await h.svc.submit('ds', { schema, table: 't', changes: [{ op: 'update', key: { id: 4 }, set: { name: 'c\\d' }, original: { name: tricky } }] });
+    assert.deepEqual(upd, { status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
+    assert.deepEqual(await h.read(`SELECT name FROM \`${schema}\`.t WHERE id = 4`), [['c\\d']]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('changeset integration: a MyISAM table is refused (409) and left untouched', { skip: !url, timeout: 30000 }, async () => {
+  const schema = `argus_it_mi_${process.pid}`;
+  const h = await changesetHarness(schema);
+  try {
+    await h.side.query(`CREATE TABLE \`${schema}\`.m (id INT PRIMARY KEY, v INT) ENGINE=MyISAM`);
+    await h.side.query(`INSERT INTO \`${schema}\`.m VALUES (1, 1)`);
+    const r = await h.svc.submit('ds', { schema, table: 'm', changes: [{ op: 'delete', key: { id: 1 } }] });
+    assert.deepEqual(r, { status: 409, error: 'This table’s engine (MyISAM) can’t roll back a failed submit, so its rows can’t be edited here.' });
+    assert.deepEqual(await h.read(`SELECT id FROM \`${schema}\`.m`), [[1]]);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('changeset integration: a timeout during a row-lock wait is killed, rolled back, and frees the lock', { skip: !url, timeout: 30000 }, async () => {
+  const schema = `argus_it_to_${process.pid}`;
+  const h = await changesetHarness(schema, undefined, 500);
+  try {
+    // Another connection holds row 2's lock in an open transaction.
+    await h.side.query('START TRANSACTION');
+    await h.side.query(`UPDATE \`${schema}\`.t SET n = 9 WHERE id = 2`);
+    const t0 = Date.now();
+    const r = await h.svc.submit('ds', {
+      schema, table: 't', changes: [
+        { op: 'delete', key: { id: 1 } },
+        { op: 'update', key: { id: 2 }, set: { name: 'x' }, original: { name: 'b' } },
+      ],
+    });
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms (the 15 s lock wait was not waited out)`);
+    assert.deepEqual(r, { status: 200, body: { kind: 'failed', change: null, error: 'Stopped after 60 s, so nothing was saved.' } });
+    await h.side.query('ROLLBACK');
+    // The delete before the wait was rolled back.
+    assert.deepEqual(await h.read(`SELECT id, name FROM \`${schema}\`.t ORDER BY id`), [[1, 'a'], [2, 'b'], [3, 'c']]);
+  } finally {
+    await h.side.query('ROLLBACK').catch(() => {});
+    await h.cleanup();
+  }
+});
