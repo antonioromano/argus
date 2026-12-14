@@ -13,7 +13,8 @@
  *   syntax error on a server in that mode, so it cannot run and is ignored.
  * - `` `…` `` is an identifier: never a keyword.
  * - `#` and `-- ` comments run to `\n`. `--` starts a comment only before an ASCII
- *   char <= 0x20 or end of input; `--` before anything else (a non-ASCII space included) is code.
+ *   char <= 0x20 or end of input; `--` before another ASCII char is code, and `--` before any
+ *   non-ASCII char (a non-ASCII space included) fails closed.
  * - `/* … *\/` is skipped. `/*! … *\/`, `/*!NNNNN … *\/`, `/*M! … *\/` and `/*+ … *\/` are read
  *   both as code and as a skipped comment, every combination for up to 4 of them: MySQL runs a
  *   versioned comment at or below its version and skips it otherwise. Such a body holding a
@@ -90,6 +91,9 @@ function lex(sql: string, r: Reading, execMask: number): LexResult {
       i = j + 1;
       continue;
     }
+    // `--` before a non-ASCII character: a server whose charset counts it as a space would read a
+    // comment where we read code. Sessions pin utf8mb4 (NBSP is not a space there); fail closed anyway.
+    if (c === '-' && sql[i + 1] === '-' && i + 2 < n && sql.charCodeAt(i + 2) > 0x7f) return 'reject';
     if (c === '#' || (c === '-' && sql[i + 1] === '-' && (i + 2 >= n || sql[i + 2] <= ' '))) {
       const nl = sql.indexOf('\n', i);
       const end = nl < 0 ? n : nl;

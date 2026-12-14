@@ -1,8 +1,13 @@
 import type { EventEmitter } from 'node:events';
 import { createConnection, createPool, type ConnectionOptions, type Pool, type PoolOptions } from 'mysql2/promise';
+import { createConnection as createCoreConnection, Types, type Connection as CoreConn, type FieldPacket } from 'mysql2';
+import type { DbResultColumn } from '@argus/shared';
+import { describeDbError } from '../connectOptions.js';
 import { withDeadline } from '../deadline.js';
 import { isLoopbackHost, mysqlSslOptions } from '../tls.js';
-import type { DbConnectOptions, DbConnection, DbDriver, DbPool } from './types.js';
+import type {
+  DbConnectOptions, DbConnection, DbDriver, DbPool, DbRowSink, DbRunOutcome, DbSession, DbSessionInit,
+} from './types.js';
 
 /** Per-query client timeout and per-session server cap for metadata queries. */
 export const METADATA_TIMEOUT_MS = 30000;
@@ -56,6 +61,7 @@ export const mysqlDriver: DbDriver = {
     };
   },
   openPool: (o) => openMysqlPool(o),
+  openSession: (o, init) => openMysqlSession(o, init),
 };
 
 /** The callback-API connection the pool hands to its 'connection' event. */
@@ -73,7 +79,8 @@ export async function openMysqlPool(
   opts: DbConnectOptions,
   create: (cfg: PoolOptions) => Pool = createPool,
 ): Promise<DbPool> {
-  const pool = create({ ...buildMysqlConfig(opts), connectionLimit: 2 });
+  // utf8mb4 pinned: names and values round-trip whatever the server's default charset.
+  const pool = create({ ...buildMysqlConfig(opts), charset: 'utf8mb4', connectionLimit: 2 });
   const end = () => withDeadline(pool.end(), 1000, 'close timed out').catch(() => {});
   // Never an uncaught 'error' event (this runs in Electron main); never log options.
   (pool as unknown as EventEmitter).on('error', () => {});
@@ -109,4 +116,199 @@ export async function openMysqlPool(
     serverVersion: () => version,
     close: end,
   };
+}
+
+// ---- Console sessions: one dedicated callback-API connection that streams rows. ----
+
+const ER_UNKNOWN_SYSTEM_VARIABLE = 1193;
+/** mysql2 `Types` maps names to codes and codes to names; keep the names. */
+const TYPE_NAMES: ReadonlyMap<number, string> = new Map(
+  Object.entries(Types as unknown as Record<string, unknown>)
+    .filter((e): e is [string, number] => typeof e[1] === 'number')
+    .map(([name, code]) => [code, name]),
+);
+const NUMERIC_TYPES: ReadonlySet<string> = new Set([
+  'TINY', 'SHORT', 'LONG', 'INT24', 'LONGLONG', 'FLOAT', 'DOUBLE', 'DECIMAL', 'NEWDECIMAL', 'YEAR',
+]);
+const PRI_KEY_FLAG = 2;
+
+/** A result-set column as the grid sees it: origin table (not the alias), primary-key flag, numeric. */
+export function toResultColumn(field: FieldPacket): DbResultColumn {
+  const code = field.columnType ?? field.type;
+  const type = (code === undefined ? undefined : TYPE_NAMES.get(code)) ?? 'UNKNOWN';
+  return {
+    name: field.name,
+    type,
+    schema: field.db ?? '',
+    table: field.orgTable ?? '',
+    orgName: field.orgName ?? '',
+    primaryKey: typeof field.flags === 'number' && (field.flags & PRI_KEY_FLAG) !== 0,
+    numeric: NUMERIC_TYPES.has(type),
+  };
+}
+
+interface DriverError { message?: string; code?: unknown; errno?: unknown; sqlState?: unknown; fatal?: unknown }
+
+/**
+ * The error that leaves this layer: message through describeDbError (password redacted),
+ * with the fields callers branch on (`code`, `errno`, `sqlState`, `fatal`) and nothing else
+ * (mysql2's `sql` / `sqlMessage` may echo statement text).
+ */
+function redacted(err: unknown, password: string | null): Error {
+  const out = new Error(describeDbError(err, password)) as Error & DriverError;
+  const e = (err ?? {}) as DriverError;
+  for (const k of ['code', 'errno', 'sqlState', 'fatal'] as const) if (e[k] !== undefined) out[k] = e[k];
+  return out;
+}
+
+/**
+ * A console session. Rows arrive as arrays (duplicate column names keep both values) with
+ * dates, big numbers and JSON as the server's literal text, so the cell encoder never sees a
+ * JS Date (zone shift, 'Invalid Date' for zero dates) or a rounded number. utf8mb4 is pinned
+ * (the statement classifier assumes it). Init: the console's `max_execution_time` (MariaDB's
+ * unknown-variable error is ignored), READ ONLY when asked, then `SELECT VERSION(),
+ * CONNECTION_ID()` to learn whether `KILL QUERY <threadId>` reaches this connection (RDS Proxy:
+ * it may not). Init is bounded by twice the connect timeout; any failure destroys the
+ * connection and rejects. `create` is injectable for tests.
+ */
+export async function openMysqlSession(
+  opts: DbConnectOptions,
+  init: DbSessionInit,
+  create: (cfg: ConnectionOptions) => CoreConn = createCoreConnection,
+): Promise<DbSession> {
+  const conn = create({
+    ...buildMysqlConfig(opts),
+    charset: 'utf8mb4',
+    rowsAsArray: true,
+    dateStrings: true,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    jsonStrings: true,
+    multipleStatements: false,
+  });
+  let open = true;
+  // Never an uncaught 'error' event (this runs in Electron main); never log options.
+  conn.on('error', (err: DriverError) => { if (err?.fatal) open = false; });
+  conn.on('end', () => { open = false; });
+  const destroy = () => { open = false; conn.destroy(); };
+
+  const exec = (sql: string) => new Promise<unknown>((resolve, reject) => {
+    conn.query(sql, (err: unknown, rows: unknown) => (err ? reject(err) : resolve(rows)));
+  });
+  let version = '';
+  let canKill = false;
+  try {
+    await withDeadline((async () => {
+      await exec(`SET SESSION max_execution_time = ${Math.max(0, Math.floor(init.maxExecutionMs))}`).catch((err: DriverError) => {
+        if (err?.errno !== ER_UNKNOWN_SYSTEM_VARIABLE) throw err;
+      });
+      if (init.readOnly) await exec('SET SESSION TRANSACTION READ ONLY');
+      const rows = (await exec('SELECT VERSION(), CONNECTION_ID()')) as unknown[][];
+      version = String(rows[0]?.[0] ?? '');
+      canKill = Number(rows[0]?.[1]) === conn.threadId;
+    })(), opts.connectTimeoutMs * 2, 'Server did not answer in time');
+  } catch (err) {
+    destroy();
+    throw redacted(err, opts.password);
+  }
+
+  return {
+    threadId: conn.threadId,
+    canKill,
+    serverVersion: () => version,
+    isOpen: () => open,
+    run: (sql, params, sink, kill) => runStatement(conn, {
+      sql, params, sink, kill, canKill, destroy, onFatal: () => { open = false; }, password: opts.password,
+    }),
+    close: async () => {
+      open = false;
+      await withDeadline(new Promise<void>((resolve, reject) => conn.end((err) => (err ? reject(err) : resolve()))), 1000, 'close timed out')
+        .catch(() => conn.destroy());
+    },
+    destroy,
+  };
+}
+
+interface RunArgs {
+  sql: string;
+  params: unknown[];
+  sink: DbRowSink;
+  kill: (threadId: number) => Promise<void>;
+  canKill: boolean;
+  destroy: () => void;
+  /** The connection died under the statement (mysql2 `fatal`): the session is no longer usable. */
+  onFatal: () => void;
+  password: string | null;
+}
+
+/**
+ * Streams one statement. Only the first result set reaches the sink (a CALL may return more).
+ * When the sink returns false: pause the socket, KILL QUERY on the side connection, resume to
+ * drain what is left (dropped), and resolve `stopped` only once the kill has landed, whether the
+ * statement then ends with ER_QUERY_INTERRUPTED or normally, so a late KILL never reaches the
+ * next statement. A failed kill, or a session that cannot be killed by id, destroys the
+ * connection and resolves `stopped` at once.
+ */
+function runStatement(conn: CoreConn, a: RunArgs): Promise<DbRunOutcome> {
+  return new Promise<DbRunOutcome>((resolve, reject) => {
+    let settled = false;
+    const settle = (fn: () => void) => { if (!settled) { settled = true; fn(); } };
+    const stoppedOutcome = () => settle(() => (sinkError === undefined ? resolve({ kind: 'rows', stopped: true }) : reject(sinkError)));
+
+    let fieldsSeen = 0;
+    let rowSet = -1; // index of the result set that reaches the sink
+    let header: { affectedRows?: number; info?: string } | null = null;
+    let stopped = false;
+    let killing: Promise<void> = Promise.resolve();
+    let sinkError: unknown;
+    // A throwing sink must not become an uncaught exception in an event handler: stop, then reject.
+    const toSink = (fn: () => boolean | void): boolean => {
+      try {
+        return fn() !== false;
+      } catch (err) {
+        sinkError ??= err;
+        return false;
+      }
+    };
+
+    const stop = () => {
+      stopped = true;
+      if (!a.canKill) {
+        a.destroy();
+        stoppedOutcome();
+        return;
+      }
+      conn.pause();
+      killing = Promise.resolve()
+        .then(() => a.kill(conn.threadId))
+        .then(() => conn.resume(), () => { a.destroy(); stoppedOutcome(); });
+    };
+
+    const q = conn.query(a.params.length > 0 ? { sql: a.sql, values: a.params } : { sql: a.sql });
+    q.on('fields', (fields?: FieldPacket[]) => {
+      fieldsSeen++;
+      if (fields && rowSet < 0) {
+        rowSet = fieldsSeen - 1;
+        if (!toSink(() => a.sink.columns(fields.map(toResultColumn)))) stop();
+      }
+    });
+    q.on('result', (row: unknown, index?: number) => {
+      if (!Array.isArray(row)) {
+        header ??= row as { affectedRows?: number; info?: string };
+        return;
+      }
+      if (stopped || (index ?? 0) !== rowSet) return;
+      if (!toSink(() => a.sink.row(row))) stop();
+    });
+    q.on('error', (err: DriverError) => {
+      if (err?.fatal) a.onFatal();
+      if (stopped) void killing.then(stoppedOutcome);
+      else settle(() => reject(redacted(err, a.password)));
+    });
+    q.on('end', () => {
+      if (stopped) void killing.then(stoppedOutcome);
+      else if (rowSet >= 0) settle(() => resolve({ kind: 'rows', stopped: false }));
+      else settle(() => resolve({ kind: 'ok', affectedRows: header?.affectedRows ?? 0, info: header?.info ?? '' }));
+    });
+  });
 }

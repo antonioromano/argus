@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { EventEmitter } from 'node:events';
 import { createConnection, type Pool, type PoolOptions } from 'mysql2/promise';
-import type { DbConnectOptions } from './types.js';
-import { buildMysqlConfig, METADATA_TIMEOUT_MS, mysqlDriver, openMysqlPool } from './mysql.js';
+import type { Connection, ConnectionOptions } from 'mysql2';
+import type { DbResultColumn } from '@argus/shared';
+import type { DbConnectOptions, DbRowSink } from './types.js';
+import { buildMysqlConfig, METADATA_TIMEOUT_MS, mysqlDriver, openMysqlPool, openMysqlSession, toResultColumn } from './mysql.js';
 
 const opts = (over: Partial<DbConnectOptions> = {}): DbConnectOptions => ({
   host: 'db.example.com', port: 3306, user: 'u', password: 'hunter2-pw', tls: 'off', connectTimeoutMs: 2000, ...over,
@@ -180,11 +182,11 @@ function fakePool(o: { versionErr?: Error; versionHang?: boolean; setErr?: Error
   return { create, state, pool };
 }
 
-test('openMysqlPool passes buildMysqlConfig plus connectionLimit 2', async () => {
+test('openMysqlPool passes buildMysqlConfig plus utf8mb4 and connectionLimit 2', async () => {
   const { create, state } = fakePool();
   const o = opts({ tls: 'verify' });
   await openMysqlPool(o, create);
-  assert.deepEqual(state.cfg, { ...buildMysqlConfig(o), connectionLimit: 2 });
+  assert.deepEqual(state.cfg, { ...buildMysqlConfig(o), charset: 'utf8mb4', connectionLimit: 2 });
 });
 
 test('openMysqlPool reads the server version on one connection and releases it', async () => {
@@ -250,4 +252,357 @@ test('openMysqlPool close does not hang on a stalled end', async () => {
 
 test('mysqlDriver exposes openPool', () => {
   assert.equal(typeof mysqlDriver.openPool, 'function');
+});
+
+// ---- openMysqlSession, against a fake callback-API connection. ----
+
+type FakeQuery = EventEmitter & { sql: string; values?: unknown[] };
+interface FakeCoreOpts {
+  threadId?: number;
+  /** What `SELECT CONNECTION_ID()` answers (RDS Proxy may differ from the handshake id). */
+  connectionId?: number;
+  /** An error for the init statement whose SQL contains the key. */
+  errs?: Record<string, Error>;
+  hang?: boolean;
+}
+function fakeCore(o: FakeCoreOpts = {}) {
+  const state = {
+    cfg: undefined as ConnectionOptions | undefined,
+    initSql: [] as string[],
+    queries: [] as FakeQuery[],
+    calls: [] as string[],
+    ended: 0, destroyed: 0,
+  };
+  const conn = Object.assign(new EventEmitter(), {
+    threadId: o.threadId ?? 42,
+    query(arg: string | { sql: string; values?: unknown[] }, cb?: (err: Error | null, rows?: unknown) => void) {
+      if (typeof arg === 'string' && cb) {
+        state.initSql.push(arg);
+        if (o.hang) return;
+        const err = Object.entries(o.errs ?? {}).find(([k]) => arg.includes(k))?.[1];
+        const rows = /CONNECTION_ID/.test(arg) ? [['8.0.35', o.connectionId ?? o.threadId ?? 42]] : {};
+        queueMicrotask(() => (err ? cb(err) : cb(null, rows)));
+        return;
+      }
+      const q = arg as { sql: string; values?: unknown[] };
+      const fq = Object.assign(new EventEmitter(), { sql: q.sql, values: q.values }) as FakeQuery;
+      state.queries.push(fq);
+      return fq;
+    },
+    pause() { state.calls.push('pause'); },
+    resume() { state.calls.push('resume'); },
+    end(cb?: (err: Error | null) => void) { state.ended++; cb?.(null); },
+    destroy() { state.destroyed++; state.calls.push('destroy'); },
+  });
+  const create = (cfg: ConnectionOptions) => { state.cfg = cfg; return conn as unknown as Connection; };
+  return { create, state, conn };
+}
+
+const sqlErr = (errno: number, code: string, message = code) => Object.assign(new Error(message), { errno, code });
+const field = (name: string, over: Record<string, unknown> = {}) => ({
+  name, orgName: name, table: 't', orgTable: 't', db: 's', columnType: 3, flags: 0, ...over,
+});
+function recordingSink(stopAt = Infinity) {
+  const seen = { columns: [] as DbResultColumn[][], rows: [] as unknown[][] };
+  const sink: DbRowSink = {
+    columns(cols) { seen.columns.push(cols); },
+    row(values) { seen.rows.push(values); return seen.rows.length < stopAt; },
+  };
+  return { sink, seen };
+}
+const tick = () => new Promise((r) => setImmediate(r));
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+const init = { maxExecutionMs: 60000, readOnly: false };
+
+test('openMysqlSession config: buildMysqlConfig plus arrays, literal dates and numbers, utf8mb4, one statement', async () => {
+  const { create, state } = fakeCore();
+  const o = opts({ tls: 'verify' });
+  await openMysqlSession(o, init, create);
+  assert.deepEqual(state.cfg, {
+    ...buildMysqlConfig(o),
+    charset: 'utf8mb4',
+    rowsAsArray: true,
+    dateStrings: true,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    jsonStrings: true,
+    multipleStatements: false,
+  });
+});
+
+test('openMysqlSession sets max_execution_time from init, then reads version and CONNECTION_ID()', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), { maxExecutionMs: 60000, readOnly: false }, create);
+  assert.equal(state.initSql[0], 'SET SESSION max_execution_time = 60000');
+  assert.ok(!state.initSql.some((q) => /READ ONLY/.test(q)));
+  assert.ok(state.initSql.some((q) => /CONNECTION_ID\(\)/.test(q)));
+  assert.equal(s.serverVersion(), '8.0.35');
+  assert.equal(s.threadId, 42);
+  assert.equal(s.canKill, true);
+  assert.equal(s.isOpen(), true);
+  const t = fakeCore();
+  await openMysqlSession(opts(), { maxExecutionMs: 1234, readOnly: false }, t.create);
+  assert.equal(t.state.initSql[0], 'SET SESSION max_execution_time = 1234');
+});
+
+test('openMysqlSession readOnly: SET SESSION TRANSACTION READ ONLY', async () => {
+  const { create, state } = fakeCore();
+  await openMysqlSession(opts(), { maxExecutionMs: 60000, readOnly: true }, create);
+  assert.ok(state.initSql.includes('SET SESSION TRANSACTION READ ONLY'));
+});
+
+test('openMysqlSession ignores ER_UNKNOWN_SYSTEM_VARIABLE (MariaDB) on max_execution_time', async () => {
+  const { create, state } = fakeCore({ errs: { max_execution_time: sqlErr(1193, 'ER_UNKNOWN_SYSTEM_VARIABLE') } });
+  await openMysqlSession(opts(), init, create);
+  assert.equal(state.destroyed, 0);
+});
+
+test('openMysqlSession: any other init error rejects, redacted, and destroys the connection', async () => {
+  for (const [key, readOnly] of [['max_execution_time', false], ['READ ONLY', true], ['CONNECTION_ID', false]] as const) {
+    const { create, state } = fakeCore({ errs: { [key]: sqlErr(1045, 'ER_ACCESS_DENIED_ERROR', 'denied for hunter2-pw') } });
+    await assert.rejects(openMysqlSession(opts(), { maxExecutionMs: 60000, readOnly }, create), (e: Error & { code?: string; errno?: number }) => {
+      assert.equal(e.message, 'denied for ***');
+      assert.equal(e.code, 'ER_ACCESS_DENIED_ERROR');
+      assert.equal(e.errno, 1045);
+      return true;
+    });
+    assert.equal(state.destroyed, 1, key);
+  }
+});
+
+test('openMysqlSession: a stalled init rejects and destroys the connection', async () => {
+  const { create, state } = fakeCore({ hang: true });
+  await assert.rejects(openMysqlSession(opts({ connectTimeoutMs: 50 }), init, create));
+  assert.equal(state.destroyed, 1);
+});
+
+test('openMysqlSession: connection error events never throw', async () => {
+  const { create, conn } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  assert.doesNotThrow(() => conn.emit('error', Object.assign(new Error('gone'), { fatal: true })));
+  assert.equal(s.isOpen(), false);
+});
+
+test('run streams rows into the sink: columns, then values', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const { sink, seen } = recordingSink();
+  const p = s.run('SELECT ?', [7], sink, async () => assert.fail('no kill'));
+  const q = state.queries[0];
+  assert.equal(q.sql, 'SELECT ?');
+  assert.deepEqual(q.values, [7]);
+  q.emit('fields', [field('a')]);
+  q.emit('result', [1], 0);
+  q.emit('result', [2], 0);
+  q.emit('end');
+  assert.deepEqual(await p, { kind: 'rows', stopped: false });
+  assert.deepEqual(seen.rows, [[1], [2]]);
+  assert.equal(seen.columns.length, 1);
+});
+
+test('run with no params sends no values, so a literal ? is left alone', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const p = s.run("SELECT '?'", [], recordingSink().sink, async () => {});
+  assert.equal(state.queries[0].values, undefined);
+  state.queries[0].emit('end');
+  await p;
+});
+
+test('duplicate column names keep both values', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const { sink, seen } = recordingSink();
+  const p = s.run('SELECT a.id, b.id FROM a JOIN b', [], sink, async () => {});
+  const q = state.queries[0];
+  q.emit('fields', [field('id', { orgTable: 'a' }), field('id', { orgTable: 'b' })]);
+  q.emit('result', [1, 2], 0);
+  q.emit('end');
+  await p;
+  assert.deepEqual(seen.rows, [[1, 2]]);
+  assert.deepEqual(seen.columns[0].map((c) => [c.name, c.table]), [['id', 'a'], ['id', 'b']]);
+});
+
+test('stop at the sink\'s false, then kill', async () => {
+  const { create, state } = fakeCore({ threadId: 99 });
+  const s = await openMysqlSession(opts(), init, create);
+  const { sink, seen } = recordingSink(3);
+  const killed = deferred();
+  const killCalls: number[] = [];
+  const p = s.run('SELECT * FROM big', [], sink, (id) => { killCalls.push(id); state.calls.push('kill'); return killed.promise; });
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  for (let i = 1; i <= 3; i++) q.emit('result', [i], 0);
+  await tick();
+  assert.deepEqual(killCalls, [99]);
+  assert.deepEqual(state.calls, ['pause', 'kill']); // paused before the kill, not resumed until it lands
+  q.emit('result', [4], 0);
+  killed.resolve();
+  await tick();
+  assert.deepEqual(state.calls, ['pause', 'kill', 'resume']);
+  q.emit('result', [5], 0);
+  q.emit('error', sqlErr(1317, 'ER_QUERY_INTERRUPTED'));
+  q.emit('end');
+  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.deepEqual(seen.rows, [[1], [2], [3]]);
+  assert.equal(s.isOpen(), true);
+});
+
+test('a stop whose statement ends normally (no 1317) resolves stopped, and the next statement is not killed', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const killed = deferred();
+  let kills = 0;
+  let settled = false;
+  const p = s.run('SELECT * FROM t LIMIT 501', [], recordingSink(1).sink, () => { kills++; return killed.promise; });
+  p.then(() => { settled = true; });
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  q.emit('result', [1], 0);
+  q.emit('end'); // finished before the kill landed
+  await tick();
+  assert.equal(settled, false, 'must not resolve while the KILL is still in flight');
+  killed.resolve();
+  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+
+  const { sink, seen } = recordingSink();
+  const p2 = s.run('SELECT 1', [], sink, () => { kills++; return Promise.resolve(); });
+  const q2 = state.queries[1];
+  q2.emit('fields', [field('1')]);
+  q2.emit('result', [1], 0);
+  q2.emit('end');
+  assert.deepEqual(await p2, { kind: 'rows', stopped: false });
+  assert.deepEqual(seen.rows, [[1]]);
+  assert.equal(kills, 1);
+});
+
+test('kill failure destroys the connection', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const p = s.run('SELECT * FROM big', [], recordingSink(1).sink, () => Promise.reject(new Error('kill failed')));
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  q.emit('result', [1], 0);
+  assert.deepEqual(await p, { kind: 'rows', stopped: true }); // no further event from the query needed
+  assert.equal(state.destroyed, 1);
+  assert.equal(s.isOpen(), false);
+});
+
+test('behind a proxy (CONNECTION_ID() differs from the handshake id) a stop destroys instead of killing', async () => {
+  const { create, state } = fakeCore({ threadId: 5, connectionId: 777 });
+  const s = await openMysqlSession(opts(), init, create);
+  assert.equal(s.canKill, false);
+  const p = s.run('SELECT * FROM big', [], recordingSink(1).sink, async () => assert.fail('must not KILL by a proxy id'));
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  q.emit('result', [1], 0);
+  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.equal(state.destroyed, 1);
+  assert.equal(s.isOpen(), false);
+});
+
+test('a throwing sink stops the statement and the run rejects with its error', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  let kills = 0;
+  const sink: DbRowSink = { columns() {}, row() { throw new Error('sink broke'); } };
+  const p = s.run('SELECT * FROM big', [], sink, async () => { kills++; });
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  assert.doesNotThrow(() => q.emit('result', [1], 0));
+  q.emit('error', sqlErr(1317, 'ER_QUERY_INTERRUPTED'));
+  await assert.rejects(p, /sink broke/);
+  assert.equal(kills, 1);
+});
+
+test('non-SELECT: a ResultSetHeader resolves ok with affectedRows and info', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const { sink, seen } = recordingSink();
+  const p = s.run('UPDATE t SET a = 1', [], sink, async () => {});
+  const q = state.queries[0];
+  q.emit('fields', undefined);
+  q.emit('result', { affectedRows: 3, info: 'Rows matched: 3  Changed: 3  Warnings: 0', insertId: 0 });
+  q.emit('end');
+  assert.deepEqual(await p, { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3  Changed: 3  Warnings: 0' });
+  assert.equal(seen.columns.length, 0);
+});
+
+test('CALL: only the first result set reaches the sink', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const { sink, seen } = recordingSink();
+  const p = s.run('CALL p()', [], sink, async () => {});
+  const q = state.queries[0];
+  q.emit('fields', [field('a')]);
+  q.emit('result', [1], 0);
+  q.emit('fields', [field('b'), field('c')]);
+  q.emit('result', [2, 3], 1);
+  q.emit('fields', undefined);
+  q.emit('result', { affectedRows: 0, info: '' }, 2);
+  q.emit('end');
+  assert.deepEqual(await p, { kind: 'rows', stopped: false });
+  assert.equal(seen.columns.length, 1);
+  assert.deepEqual(seen.rows, [[1]]);
+});
+
+test('a server error with no stop rejects with it, redacted, code kept', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const p = s.run('SELECT nope', [], recordingSink().sink, async () => assert.fail('no kill'));
+  const q = state.queries[0];
+  q.emit('error', sqlErr(1054, 'ER_BAD_FIELD_ERROR', "Unknown column 'hunter2-pw'"));
+  q.emit('end');
+  await assert.rejects(p, (e: Error & { code?: string; errno?: number }) => {
+    assert.equal(e.message, "Unknown column '***'");
+    assert.equal(e.code, 'ER_BAD_FIELD_ERROR');
+    assert.equal(e.errno, 1054);
+    return true;
+  });
+  assert.equal(state.destroyed, 0);
+});
+
+test('a fatal error under a statement rejects and marks the session closed', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const p = s.run('SELECT 1', [], recordingSink().sink, async () => {});
+  state.queries[0].emit('error', Object.assign(sqlErr(0, 'PROTOCOL_CONNECTION_LOST'), { fatal: true }));
+  await assert.rejects(p, (e: Error & { fatal?: boolean }) => e.fatal === true);
+  assert.equal(s.isOpen(), false);
+});
+
+test('close ends the connection; a stalled end falls back to destroy', async () => {
+  const a = fakeCore();
+  const s = await openMysqlSession(opts(), init, a.create);
+  await s.close();
+  assert.equal(a.state.ended, 1);
+  assert.equal(s.isOpen(), false);
+  const b = fakeCore();
+  (b.conn as unknown as { end(): void }).end = () => {};
+  const s2 = await openMysqlSession(opts(), init, b.create);
+  const t0 = Date.now();
+  await s2.close();
+  assert.ok(Date.now() - t0 < 2500);
+  assert.equal(b.state.destroyed, 1);
+});
+
+test('toResultColumn: type name, primary key flag, numeric, origin table and schema', () => {
+  assert.deepEqual(toResultColumn(field('id', { table: 'a', orgTable: 'users', db: 'app', columnType: 3, flags: 2 | 1 }) as never), {
+    name: 'id', type: 'LONG', schema: 'app', table: 'users', orgName: 'id', primaryKey: true, numeric: true,
+  });
+  const c = toResultColumn(field('x', { orgName: '', orgTable: '', db: '', columnType: 0xfd, flags: 0 }) as never);
+  assert.deepEqual([c.type, c.primaryKey, c.numeric, c.table, c.schema], ['VAR_STRING', false, false, '', '']);
+  for (const t of [0x01, 0x02, 0x03, 0x09, 0x08, 0x04, 0x05, 0x00, 0xf6, 0x0d]) {
+    assert.equal(toResultColumn(field('n', { columnType: t }) as never).numeric, true, String(t));
+  }
+  for (const t of [0x0c, 0xf5, 0x10, 0xfc]) assert.equal(toResultColumn(field('n', { columnType: t }) as never).numeric, false, String(t));
+});
+
+test('mysqlDriver exposes openSession', () => {
+  assert.equal(typeof mysqlDriver.openSession, 'function');
 });

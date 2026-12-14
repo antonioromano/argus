@@ -143,6 +143,16 @@ test('F5d: -- is a comment only before an ASCII space, tab or newline', () => {
   ]);
 });
 
+test('-- before any non-ASCII character fails closed (defense in depth; sessions pin utf8mb4)', () => {
+  check([
+    ['SELECT 1 --\u00a0x', 'write'],
+    ['SELECT 1 --\u00e9', 'write'],
+    ['SELECT 1 --\u{1F600}', 'write'],
+    ["SELECT '--\u00a0' FROM t", 'read'],
+    ['SELECT 1 -- \u00a0x', 'read'],
+  ]);
+});
+
 test('executable comments are code; plain comments are not', () => {
   check([
     ['/*!50000 DELETE */ FROM t', 'write'],

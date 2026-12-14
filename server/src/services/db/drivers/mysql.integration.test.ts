@@ -55,3 +55,51 @@ test('mysql integration: introspection lists schemas, tables, views and table de
     await conn.close();
   }
 });
+
+test('mysql integration: console session stops at 501, kills a running statement, read-only refuses DDL', { skip: !url }, async () => {
+  const u = new URL(url!);
+  const opts = {
+    host: u.hostname, port: Number(u.port || 3306), user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password) || null, tls: 'preferred' as const, connectTimeoutMs: 10000,
+  };
+  const schema = `argus_it_s_${process.pid}`;
+  const side = await mysqlDriver.connect(opts); // setup, and the KILL side connection
+  const kill = async (id: number) => { await side.query(`KILL QUERY ${Number(id)}`); };
+  const sessions: Array<{ close(): Promise<void> }> = [];
+  try {
+    await side.query(`CREATE DATABASE \`${schema}\``);
+    await side.query(`CREATE TABLE \`${schema}\`.t (n INT PRIMARY KEY)`);
+    await side.query('SET SESSION cte_max_recursion_depth = 3000');
+    await side.query(`INSERT INTO \`${schema}\`.t (n) WITH RECURSIVE c (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 2000) SELECT n FROM c`);
+
+    const s = await mysqlDriver.openSession(opts, { maxExecutionMs: 60000, readOnly: false });
+    sessions.push(s);
+    const rows: unknown[][] = [];
+    const out = await s.run(`SELECT * FROM \`${schema}\`.t`, [], { columns() {}, row(v) { rows.push(v); return rows.length < 501; } }, kill);
+    assert.deepEqual(out, { kind: 'rows', stopped: true });
+    assert.equal(rows.length, 501);
+    if (s.canKill) {
+      const one: unknown[][] = [];
+      assert.deepEqual(await s.run('SELECT 1', [], { columns() {}, row(v) { one.push(v); return true; } }, kill), { kind: 'rows', stopped: false });
+      assert.deepEqual(one, [['1']]);
+    } else {
+      assert.equal(s.isOpen(), false); // behind a proxy the stop destroys the session
+    }
+
+    const s2 = await mysqlDriver.openSession(opts, { maxExecutionMs: 60000, readOnly: false });
+    sessions.push(s2);
+    const t0 = Date.now();
+    const sleeping = s2.run('SELECT SLEEP(5)', [], { columns() {}, row: () => true }, kill);
+    setTimeout(() => { if (s2.canKill) void kill(s2.threadId).catch(() => {}); else s2.destroy(); }, 200);
+    await Promise.allSettled([sleeping]);
+    assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
+
+    const ro = await mysqlDriver.openSession(opts, { maxExecutionMs: 60000, readOnly: true });
+    sessions.push(ro);
+    await assert.rejects(ro.run(`CREATE TABLE \`${schema}\`.x (a INT)`, [], { columns() {}, row: () => true }, kill));
+  } finally {
+    for (const s of sessions) await s.close();
+    await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
+    await side.close();
+  }
+});
