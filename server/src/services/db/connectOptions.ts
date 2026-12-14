@@ -1,0 +1,34 @@
+import type { DataSource } from '@argus/shared';
+import { effectiveTlsMode, TLS_REFUSED_MESSAGE } from './tls.js';
+import type { DbConnectOptions } from './drivers/types.js';
+
+export const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
+
+/** mysql2 refusing to send the password without TLS (see buildMysqlConfig). */
+export const TLS_REFUSED_CODES: ReadonlySet<string> = new Set(['PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED', 'MYSQL_CLEAR_PASSWORD_NOT_ENABLED']);
+
+/** The driver options for a data source: effective TLS mode, default connect timeout. */
+export function connectOptionsFor(ds: DataSource, password: string | null): DbConnectOptions {
+  return {
+    host: ds.host,
+    port: ds.port,
+    user: ds.user,
+    password,
+    database: ds.database,
+    tls: effectiveTlsMode(ds),
+    connectTimeoutMs: ds.options?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+  };
+}
+
+/**
+ * User-facing text for a connect or query error, on every path (Test
+ * connection, pools). Never contains the password: a refused cleartext
+ * password gets the fixed TLS message, anything else is redacted.
+ */
+export function describeDbError(err: unknown, password: string | null): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && TLS_REFUSED_CODES.has(code)) return TLS_REFUSED_MESSAGE;
+  let msg = err instanceof Error ? err.message : String(err);
+  if (password) msg = msg.split(password).join('***');
+  return msg;
+}

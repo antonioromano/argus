@@ -1468,6 +1468,8 @@ export interface ServerToClientEvents {
   'groups:changed': () => void;
   /** profiles.json changed (any window): refetch /api/profiles. */
   'profiles:changed': () => void;
+  /** Beta Databases: tabs or live connections changed; refetch the workspace. Room `db:local` only. */
+  'db:changed': () => void;
   /** Beta F13: a chain was created, removed, armed, disarmed or fired; refetch. */
   'chains:changed': () => void;
   // Companion terminal responses
@@ -2216,3 +2218,16 @@ export type TestConnectionStepId = 'ssh' | 'connect' | 'login' | 'query';
 export interface TestConnectionStep { id: TestConnectionStepId; ok: boolean; ms: number; error?: string }
 export interface TestConnectionResult { ok: boolean; steps: TestConnectionStep[]; serverVersion?: string }
 export interface DataSourceListResponse { dataSources: DataSourceView[] }
+export type DbTabKind = 'table' | 'console';
+export interface DbTab { id: string; dataSourceId: string; kind: DbTabKind; title: string; schema?: string; table?: string; createdAt: number }
+export interface DbOpenTabRequest { dataSourceId: string; kind: DbTabKind; schema?: string; table?: string }
+export interface DbConnectionState { dataSourceId: string; serverVersion: string }
+export interface DbWorkspace { tabs: DbTab[]; connections: DbConnectionState[] }
+export interface DbPage<T> { items: T[]; offset: number; hasMore: boolean }
+export interface DbSchemaInfo { name: string; system: boolean }
+export type DbObjectKind = 'table' | 'view';
+export interface DbObjectInfo { name: string; kind: DbObjectKind }
+export interface DbColumnInfo { name: string; type: string; nullable: boolean; primaryKey: boolean; defaultValue: string | null }
+export interface DbIndexInfo { name: string; unique: boolean; columns: string[] }
+export interface DbForeignKeyInfo { name: string; columns: string[]; refSchema: string; refTable: string; refColumns: string[] }
+export interface DbTableDetail { columns: DbColumnInfo[]; indexes: DbIndexInfo[]; foreignKeys: DbForeignKeyInfo[] }

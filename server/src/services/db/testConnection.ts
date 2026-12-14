@@ -1,12 +1,9 @@
 import type { DataSource, TestConnectionResult, TestConnectionStep } from '@argus/shared';
 import { withDeadline } from './deadline.js';
-import { effectiveTlsMode, TLS_REFUSED_MESSAGE } from './tls.js';
+import { connectOptionsFor, describeDbError, TLS_REFUSED_CODES } from './connectOptions.js';
 import type { DbConnection, DbDriver } from './drivers/types.js';
 
-const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
 const AUTH_CODES = new Set(['ER_ACCESS_DENIED_ERROR', 'ER_DBACCESS_DENIED_ERROR', 'ER_ACCESS_DENIED_NO_PASSWORD_ERROR']);
-/** mysql2 refusing to send the password without TLS (see buildMysqlConfig). */
-const TLS_REFUSED_CODES = new Set(['PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED', 'MYSQL_CLEAR_PASSWORD_NOT_ENABLED']);
 
 /**
  * mysql2 folds TCP connect, handshake and authentication into one
@@ -19,31 +16,21 @@ const TLS_REFUSED_CODES = new Set(['PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED', 'MYSQL_CL
 export async function testConnection(
   ds: DataSource,
   secrets: { password: string | null },
-  driver: DbDriver,
+  driver: Pick<DbDriver, 'connect'>,
 ): Promise<TestConnectionResult> {
   const steps: TestConnectionStep[] = [];
   const t0 = Date.now();
-  const timeoutMs = ds.options?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const opts = connectOptionsFor(ds, secrets.password);
+  const timeoutMs = opts.connectTimeoutMs;
   let conn: DbConnection;
   try {
-    conn = await driver.connect({
-      host: ds.host,
-      port: ds.port,
-      user: ds.user,
-      password: secrets.password,
-      database: ds.database,
-      tls: effectiveTlsMode(ds),
-      connectTimeoutMs: timeoutMs,
-    });
+    conn = await driver.connect(opts);
   } catch (err) {
     const ms = Date.now() - t0;
     const code = (err as { code?: string })?.code ?? '';
-    if (TLS_REFUSED_CODES.has(code)) {
-      steps.push({ id: 'connect', ok: true, ms }, { id: 'login', ok: false, ms, error: TLS_REFUSED_MESSAGE });
-      return { ok: false, steps };
-    }
-    const error = describe(err, secrets.password);
-    if (AUTH_CODES.has(code)) {
+    const error = describeDbError(err, secrets.password);
+    // The server was reached: auth denied, or it wants the password without TLS.
+    if (AUTH_CODES.has(code) || TLS_REFUSED_CODES.has(code)) {
       steps.push({ id: 'connect', ok: true, ms }, { id: 'login', ok: false, ms, error });
     } else {
       steps.push({ id: 'connect', ok: false, ms, error });
@@ -60,17 +47,11 @@ export async function testConnection(
       steps.push({ id: 'query', ok: true, ms: Date.now() - q0 });
     } catch (err) {
       conn.destroy?.(); // a stalled server must not keep the socket (or close()) hanging
-      steps.push({ id: 'query', ok: false, ms: Date.now() - q0, error: describe(err, secrets.password) });
+      steps.push({ id: 'query', ok: false, ms: Date.now() - q0, error: describeDbError(err, secrets.password) });
       return { ok: false, steps };
     }
     return { ok: true, steps, serverVersion: conn.serverVersion() };
   } finally {
     await withDeadline(conn.close(), 1000, 'close timed out').catch(() => {});
   }
-}
-
-function describe(err: unknown, password: string | null): string {
-  let msg = err instanceof Error ? err.message : String(err);
-  if (password) msg = msg.split(password).join('***');
-  return msg;
 }

@@ -24,6 +24,16 @@ export interface DbConnection {
   destroy?(): void;
 }
 
+/** A small pool for one data source (tree metadata; see openMysqlPool). */
+export interface DbPool {
+  /** Parameterized query; `timeoutMs` bounds it client-side. Returns the rows. */
+  query<T = Record<string, unknown>>(sql: string, params: unknown[], timeoutMs: number): Promise<T[]>;
+  serverVersion(): string;
+  /** Never rejects and never hangs (bounded end). */
+  close(): Promise<void>;
+}
+
 export interface DbDriver {
   connect(opts: DbConnectOptions): Promise<DbConnection>;
+  openPool(opts: DbConnectOptions): Promise<DbPool>;
 }

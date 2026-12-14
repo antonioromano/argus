@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { createConnection } from 'mysql2/promise';
+import { EventEmitter } from 'node:events';
+import { createConnection, type Pool, type PoolOptions } from 'mysql2/promise';
 import type { DbConnectOptions } from './types.js';
-import { buildMysqlConfig, mysqlDriver } from './mysql.js';
+import { buildMysqlConfig, METADATA_TIMEOUT_MS, mysqlDriver, openMysqlPool } from './mysql.js';
 
 const opts = (over: Partial<DbConnectOptions> = {}): DbConnectOptions => ({
   host: 'db.example.com', port: 3306, user: 'u', password: 'hunter2-pw', tls: 'off', connectTimeoutMs: 2000, ...over,
@@ -137,4 +138,116 @@ test('TLS off, loopback host: the driver may fetch the RSA public key', async ()
   } finally {
     await srv.close();
   }
+});
+
+// ---- openMysqlPool, against a fake pool (ESM modules can't be stubbed). ----
+
+type FakeCoreConn = EventEmitter & { sql: string[]; query(sql: string, cb: (err: Error | null) => void): void };
+function fakePool(o: { versionErr?: Error; versionHang?: boolean; setErr?: Error } = {}) {
+  const state = {
+    cfg: undefined as PoolOptions | undefined,
+    checkedOut: 0, released: 0, destroyed: 0, ended: 0,
+    versionSql: [] as string[],
+    queries: [] as unknown[],
+    rows: [{ a: 1 }] as unknown[],
+    coreConns: [] as FakeCoreConn[],
+  };
+  const pool = Object.assign(new EventEmitter(), {
+    async getConnection() {
+      state.checkedOut++;
+      // A new pool connection: the pool emits 'connection' with the callback-API connection first.
+      const core = Object.assign(new EventEmitter(), {
+        sql: [] as string[],
+        query(sql: string, cb: (err: Error | null) => void) { core.sql.push(sql); cb(o.setErr ?? null); },
+      }) as FakeCoreConn;
+      state.coreConns.push(core);
+      pool.emit('connection', core);
+      return {
+        async query(sql: string) {
+          state.versionSql.push(sql);
+          if (o.versionHang) return new Promise(() => {});
+          if (o.versionErr) throw o.versionErr;
+          return [[{ v: '8.0.35' }], []];
+        },
+        release() { state.released++; },
+        destroy() { state.destroyed++; },
+      };
+    },
+    async query(arg: unknown) { state.queries.push(arg); return [state.rows, []]; },
+    async end() { state.ended++; },
+  });
+  const create = (cfg: PoolOptions) => { state.cfg = cfg; return pool as unknown as Pool; };
+  return { create, state, pool };
+}
+
+test('openMysqlPool passes buildMysqlConfig plus connectionLimit 2', async () => {
+  const { create, state } = fakePool();
+  const o = opts({ tls: 'verify' });
+  await openMysqlPool(o, create);
+  assert.deepEqual(state.cfg, { ...buildMysqlConfig(o), connectionLimit: 2 });
+});
+
+test('openMysqlPool reads the server version on one connection and releases it', async () => {
+  const { create, state } = fakePool();
+  const p = await openMysqlPool(opts(), create);
+  assert.equal(p.serverVersion(), '8.0.35');
+  assert.equal(state.checkedOut, 1);
+  assert.equal(state.released, 1);
+  assert.match(state.versionSql[0], /SELECT VERSION\(\)/);
+});
+
+test('openMysqlPool: a failed version read rejects and ends the pool', async () => {
+  const { create, state } = fakePool({ versionErr: new Error('gone') });
+  await assert.rejects(openMysqlPool(opts(), create), /gone/);
+  assert.equal(state.ended, 1);
+});
+
+test('openMysqlPool: a stalled version read rejects within the connect timeout', async () => {
+  const { create, state } = fakePool({ versionHang: true });
+  const t0 = Date.now();
+  await assert.rejects(openMysqlPool(opts({ connectTimeoutMs: 150 }), create));
+  assert.ok(Date.now() - t0 < 1500);
+  assert.equal(state.destroyed, 1);
+  assert.equal(state.ended, 1);
+});
+
+test('openMysqlPool sets max_execution_time on every new pool connection, swallowing errors', async () => {
+  const { create, state, pool } = fakePool({ setErr: new Error('Unknown system variable') });
+  await openMysqlPool(opts(), create);
+  await (pool as unknown as { getConnection(): Promise<unknown> }).getConnection();
+  assert.equal(state.coreConns.length, 2);
+  for (const c of state.coreConns) assert.deepEqual(c.sql, [`SET SESSION max_execution_time = ${METADATA_TIMEOUT_MS}`]);
+  assert.equal(METADATA_TIMEOUT_MS, 30000);
+  // A fatal socket error on a pooled connection must not be an uncaught 'error' event.
+  assert.doesNotThrow(() => state.coreConns[0].emit('error', new Error('socket')));
+  assert.doesNotThrow(() => state.coreConns[0].emit('error', new Error('again')));
+});
+
+test('openMysqlPool query passes sql, values and timeout, and returns the rows', async () => {
+  const { create, state } = fakePool();
+  const p = await openMysqlPool(opts(), create);
+  const rows = await p.query('SELECT ?', ['x'], 1234);
+  assert.deepEqual(state.queries, [{ sql: 'SELECT ?', values: ['x'], timeout: 1234 }]);
+  assert.deepEqual(rows, [{ a: 1 }]);
+});
+
+test('openMysqlPool: a pool error event does not throw; close ends the pool', async () => {
+  const { create, state, pool } = fakePool();
+  const p = await openMysqlPool(opts(), create);
+  assert.doesNotThrow(() => pool.emit('error', new Error('boom')));
+  await p.close();
+  assert.equal(state.ended, 1);
+});
+
+test('openMysqlPool close does not hang on a stalled end', async () => {
+  const { create, pool } = fakePool();
+  (pool as unknown as { end(): Promise<void> }).end = () => new Promise(() => {});
+  const p = await openMysqlPool(opts(), create);
+  const t0 = Date.now();
+  await p.close();
+  assert.ok(Date.now() - t0 < 2500);
+});
+
+test('mysqlDriver exposes openPool', () => {
+  assert.equal(typeof mysqlDriver.openPool, 'function');
 });
