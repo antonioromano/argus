@@ -1,6 +1,7 @@
 import type { SessionInfo, CreateSessionRequest, RestartSessionRequest, PathCompletionResponse, DirectoryChildrenResponse, FileContentResponse, FileSearchResponse, FindInFilesResponse, GitDiffResponse, GitFileStatusResponse, NgrokStatus, NgrokStartResponse, AppConfig, AgentDetectionResponse, AuthStatus, AuthLoginResponse, UpdateStatus, UpdateApplyResponse, PatchSelectionRequest, PatchOperationResponse, CommitRequest, CommitResponse, GitLogResponse, WriteFileRequest, WriteFileResponse, GitBranchesResponse, DiffFileResponse, GitPullAndBranchResponse, StructuredDiffResponse, BlameResponse, ChangelistStateResponse, CommitSelectionState, FileCrudResponse, SessionGroup, WorktreeMergePreviewResponse, DefinitionResponse, ReferencesResponse, ResolveImportResponse, KeepAwakeStatus, ArgusWindow, WindowRegistryState, OrphanReport, OrphanKillResponse, SearchResponse, AutoApprovalFolder, AutoApprovalFolderState, AutoApprovalRule, AddAutoApprovalRuleRequest, WorktreeFinishInfo, WorktreeFinishResponse, WorktreeFinishStep, HandoffRequest, HandoffPreviewResponse, HandoffResponse, ActivityListResponse, SessionTemplate, SaveTemplateRequest, TemplateErrorResponse, TemplateListResponse, LaunchTemplateResponse , SessionChain, CreateChainRequest, ChainListResponse, ChainAuditResponse, ChainFire, PlanUsageMap, GitSummaryResponse, SessionPrsResponse, ProfilesResponse, ProfilesState } from '@argus/shared';
 // Databases beta — its own line too, for the same reason.
 import type { DataSourceView, DataSourceInput, DataSourceListResponse, TestConnectionResult } from '@argus/shared';
+import type { DbWorkspace, DbOpenTabRequest, DbTab, DbConnectionState, DbPage, DbSchemaInfo, DbObjectInfo, DbObjectKind, DbTableDetail } from '@argus/shared';
 
 // PR diff (B4) — kept on its own line, a line apart, so parallel edits to the import above don't conflict.
 import type { SessionPrDiffResponse } from '@argus/shared';
@@ -1076,6 +1077,54 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
+    return (await requireOk(res)).json();
+  },
+
+  /** Databases beta: open tabs and live connections. */
+  getDbWorkspace: async (): Promise<DbWorkspace> => {
+    const res = await authFetch(`${API_BASE}/databases/workspace`);
+    return (await requireOk(res)).json();
+  },
+
+  /** Opens a tab, or returns the one already open for the same target. */
+  openDbTab: async (r: DbOpenTabRequest): Promise<DbTab> => {
+    const res = await authFetch(`${API_BASE}/databases/tabs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(r),
+    });
+    return (await requireOk(res)).json();
+  },
+
+  closeDbTab: async (tabId: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/tabs/${encodeURIComponent(tabId)}`, { method: 'DELETE' }));
+  },
+
+  connectDataSource: async (id: string): Promise<DbConnectionState> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/connect`, { method: 'POST' });
+    return (await requireOk(res)).json();
+  },
+
+  disconnectDataSource: async (id: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/disconnect`, { method: 'POST' }));
+  },
+
+  listDbSchemas: async (id: string, offset: number): Promise<DbPage<DbSchemaInfo>> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/schemas?offset=${encodeURIComponent(offset)}`);
+    return (await requireOk(res)).json();
+  },
+
+  listDbObjects: async (id: string, schema: string, kind: DbObjectKind, offset: number): Promise<DbPage<DbObjectInfo>> => {
+    const q = `kind=${encodeURIComponent(kind)}&offset=${encodeURIComponent(offset)}`;
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/objects?${q}`);
+    return (await requireOk(res)).json();
+  },
+
+  /** 404 "Table not found." when it no longer exists. */
+  describeDbTable: async (id: string, schema: string, table: string): Promise<DbTableDetail> => {
+    const res = await authFetch(
+      `${API_BASE}/databases/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/objects/${encodeURIComponent(table)}`,
+    );
     return (await requireOk(res)).json();
   },
 };

@@ -1,0 +1,63 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { api } from './api.js';
+
+function respond(status: number, body?: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300, status, statusText: `HTTP ${status}`,
+    json: async () => body,
+  } as unknown as Response;
+}
+
+let calls: Array<{ url: string; method: string; body?: string }> = [];
+function stub(status: number, body?: unknown) {
+  calls = [];
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+    calls.push({ url, method: init?.method ?? 'GET', body: init?.body as string | undefined });
+    return Promise.resolve(respond(status, body));
+  }));
+}
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe('databases explorer api', () => {
+  it('getDbWorkspace GETs the workspace', async () => {
+    stub(200, { tabs: [], connections: [] });
+    expect(await api.getDbWorkspace()).toEqual({ tabs: [], connections: [] });
+    expect(calls[0]).toMatchObject({ url: '/api/databases/workspace', method: 'GET' });
+  });
+
+  it('openDbTab POSTs the request; closeDbTab DELETEs an encoded id', async () => {
+    stub(201, { id: 't1' });
+    expect(await api.openDbTab({ dataSourceId: 'a', kind: 'console' })).toEqual({ id: 't1' });
+    expect(calls[0]).toMatchObject({ url: '/api/databases/tabs', method: 'POST' });
+    expect(JSON.parse(calls[0].body!)).toEqual({ dataSourceId: 'a', kind: 'console' });
+    stub(204);
+    await api.closeDbTab('t/1');
+    expect(calls[0]).toMatchObject({ url: '/api/databases/tabs/t%2F1', method: 'DELETE' });
+  });
+
+  it('connect / disconnect POST to the encoded id', async () => {
+    stub(200, { dataSourceId: 'a b', serverVersion: '8' });
+    expect(await api.connectDataSource('a b')).toEqual({ dataSourceId: 'a b', serverVersion: '8' });
+    expect(calls[0]).toMatchObject({ url: '/api/databases/a%20b/connect', method: 'POST' });
+    stub(204);
+    await api.disconnectDataSource('a b');
+    expect(calls[0]).toMatchObject({ url: '/api/databases/a%20b/disconnect', method: 'POST' });
+  });
+
+  it('explorer reads encode every path segment', async () => {
+    stub(200, { items: [], offset: 0, hasMore: false });
+    await api.listDbSchemas('ds/1', 500);
+    expect(calls[0].url).toBe('/api/databases/ds%2F1/schemas?offset=500');
+    stub(200, { items: [], offset: 0, hasMore: false });
+    await api.listDbObjects('ds', 'my schema', 'view', 0);
+    expect(calls[0].url).toBe('/api/databases/ds/schemas/my%20schema/objects?kind=view&offset=0');
+    stub(200, { columns: [], indexes: [], foreignKeys: [] });
+    await api.describeDbTable('ds', 'a/b', 't?x#y');
+    expect(calls[0].url).toBe('/api/databases/ds/schemas/a%2Fb/objects/t%3Fx%23y');
+  });
+
+  it('a server error rejects with its message', async () => {
+    stub(502, { error: 'Access denied' });
+    await expect(api.connectDataSource('a')).rejects.toMatchObject({ name: 'ApiError', status: 502, message: 'Access denied' });
+  });
+});

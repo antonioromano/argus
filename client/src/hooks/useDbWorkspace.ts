@@ -1,0 +1,59 @@
+import { useCallback } from 'react';
+import type { Socket } from 'socket.io-client';
+import type {
+  ClientToServerEvents, DbConnectionState, DbOpenTabRequest, DbTab, DbWorkspace, ServerToClientEvents,
+} from '@argus/shared';
+import { api } from '../services/api.js';
+import { useDbLoad } from './useDbLoad.js';
+
+const EMPTY: DbWorkspace = { tabs: [], connections: [] };
+const fetchWorkspace = () => api.getDbWorkspace();
+
+/**
+ * Databases beta: the server's open database tabs and live connections.
+ * While `enabled` is false nothing is fetched or listened to. Reloads on
+ * `db:changed`; stale and disabled loads are dropped (see `useDbLoad`).
+ * `openTab` / `closeTab` / `connect` apply their result locally at once (a tab
+ * the server already had is replaced, never duplicated) and reject on failure
+ * without touching state. `error` is the raw value of the last failed load;
+ * render it through `describeError`.
+ */
+export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEvents, ClientToServerEvents>): {
+  tabs: DbTab[];
+  connections: DbConnectionState[];
+  loading: boolean;
+  error: unknown;
+  reload(): Promise<void>;
+  openTab(r: DbOpenTabRequest): Promise<DbTab>;
+  closeTab(tabId: string): Promise<void>;
+  connect(id: string): Promise<DbConnectionState>;
+} {
+  const { data, loading, error, reload, update } = useDbLoad(enabled, socket, fetchWorkspace, EMPTY);
+
+  const openTab = useCallback(async (r: DbOpenTabRequest) => {
+    const tab = await api.openDbTab(r);
+    update((w) => ({
+      ...w,
+      tabs: w.tabs.some((t) => t.id === tab.id) ? w.tabs.map((t) => (t.id === tab.id ? tab : t)) : [...w.tabs, tab],
+    }));
+    return tab;
+  }, [update]);
+
+  const closeTab = useCallback(async (tabId: string) => {
+    await api.closeDbTab(tabId);
+    update((w) => ({ ...w, tabs: w.tabs.filter((t) => t.id !== tabId) }));
+  }, [update]);
+
+  const connect = useCallback(async (id: string) => {
+    const state = await api.connectDataSource(id);
+    update((w) => ({
+      ...w,
+      connections: w.connections.some((c) => c.dataSourceId === state.dataSourceId)
+        ? w.connections.map((c) => (c.dataSourceId === state.dataSourceId ? state : c))
+        : [...w.connections, state],
+    }));
+    return state;
+  }, [update]);
+
+  return { tabs: data.tabs, connections: data.connections, loading, error, reload, openTab, closeTab, connect };
+}
