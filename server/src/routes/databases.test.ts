@@ -5,11 +5,15 @@ import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import type { DataSource, DataSourceInput, DataSourceView, DbObjectKind, DbTab, TestConnectionResult } from '@argus/shared';
 import { createDatabaseRoutes } from './databases.js';
+import { createJsonBodyParser } from '../middleware/bodyParsers.js';
 import { ConnectionManager } from '../services/db/ConnectionManager.js';
 import { DbTabService } from '../services/db/DbTabService.js';
 import type { DbTabStore } from '../persistence/DbTabStore.js';
 import { connectOptionsFor } from '../services/db/connectOptions.js';
 import type { DbConnectOptions, DbPool } from '../services/db/drivers/types.js';
+import { ConsoleTextService } from '../services/db/ConsoleTextService.js';
+import type { DbConsoleStore } from '../persistence/DbConsoleStore.js';
+import { CONSOLE_TEXT_MAX_CHARS, FULL_VALUE_MAX_BYTES } from '../services/db/limits.js';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
@@ -54,8 +58,11 @@ const service = {
 let connectError: ((o: DbConnectOptions) => Error) | null = null;
 let opened: DbConnectOptions[] = [];
 let poolsClosed = 0;
+/** Scripted rowsets for the next pool queries (the cell route); [] once exhausted. */
+let poolAnswers: unknown[][] = [];
+let poolQueries: Array<{ sql: string; params: unknown[] }> = [];
 const fakePool: DbPool = {
-  query: async () => [],
+  query: async <T>(sql: string, params: unknown[]) => { poolQueries.push({ sql, params }); return (poolAnswers.shift() ?? []) as T[]; },
   serverVersion: () => '8.0.36',
   close: async () => { poolsClosed++; },
 };
@@ -82,6 +89,13 @@ let tabSvc = newTabs();
 let removedFor: string[] = [];
 let dsChanged = 0;
 
+let consoleDisk: Record<string, string> = {};
+const newConsoleText = () => new ConsoleTextService({
+  store: { load: async () => ({ ...consoleDisk }), save: async (t: Record<string, string>) => { consoleDisk = { ...t }; } } as unknown as DbConsoleStore,
+});
+let consoleText = newConsoleText();
+let consoleCalls: string[] = [];
+
 let introspected: Array<{ fn: string; args: unknown[] }> = [];
 let tableDetail: unknown = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
 const introspect = {
@@ -98,7 +112,7 @@ let base: string;
 
 before(async () => {
   const app = express();
-  app.use(express.json());
+  app.use(createJsonBodyParser()); // the app's own limit: a full console text must fit
   app.use('/api/databases', createDatabaseRoutes({
     isEnabled: () => enabled,
     service,
@@ -119,6 +133,18 @@ before(async () => {
       close: (id) => tabSvc.close(id),
       removeForDataSource: async (id) => { removedFor.push(id); await tabSvc.removeForDataSource(id); },
     },
+    consoleText: {
+      ready: () => consoleText.ready(),
+      get: (id) => consoleText.get(id),
+      save: (id, w, t) => consoleText.save(id, w, t),
+      claim: (id, w) => consoleText.claim(id, w),
+      owners: () => consoleText.owners(),
+      remove: (id) => consoleText.remove(id),
+    },
+    consoles: {
+      closeTab: async (id) => { consoleCalls.push(`closeTab:${id}`); },
+      closeForDataSource: async (id) => { consoleCalls.push(`closeForDataSource:${id}`); },
+    },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
   }));
@@ -131,6 +157,7 @@ beforeEach(async () => {
   await connections.closeAll();
   connections = newConnections(); connectError = null; opened = []; poolsClosed = 0; closedIds = [];
   tabSvc = newTabs(); removedFor = []; introspected = []; dsChanged = 0;
+  consoleDisk = {}; consoleText = newConsoleText(); consoleCalls = []; poolAnswers = []; poolQueries = [];
   tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
 });
 
@@ -147,6 +174,9 @@ const ROUTES: Array<[string, string, unknown?]> = [
   ['GET', '/workspace'], ['POST', '/tabs', { dataSourceId: 'abc', kind: 'console' }], ['DELETE', '/tabs/t1'],
   ['POST', '/abc/connect'], ['POST', '/abc/disconnect'], ['GET', '/abc/schemas'],
   ['GET', '/abc/objects?schema=app&kind=table'], ['GET', '/abc/table?schema=app&name=t1'],
+  ['GET', '/consoles/t1'], ['PUT', '/consoles/t1', { windowId: 'w1', text: 'x' }],
+  ['POST', '/consoles/t1/claim', { windowId: 'w1' }],
+  ['POST', '/abc/cell', { schema: 'app', table: 't1', column: 'c', key: { id: 1 } }],
 ];
 
 test('flag off → 404 on every route', async () => {
@@ -196,7 +226,7 @@ test('invalid create input is a 400 from the service', async () => {
   app.use(express.json());
   app.use('/d', createDatabaseRoutes({
     isEnabled: () => true, service: bad, testConnection: async () => ({ ok: true, steps: [] }),
-    connections, tabs: tabSvc,
+    connections, tabs: tabSvc, consoleText, consoles: { closeTab: async () => {}, closeForDataSource: async () => {} },
   }));
   const s = await new Promise<Server>((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
   try {
@@ -312,6 +342,10 @@ test('flag off and exposed requests never reach a pool or the tab store', async 
   for (const [m, p, b] of ROUTES) await call(m, p, b, { 'x-forwarded-for': '1.2.3.4' });
   assert.equal(opened.length, 0);
   assert.equal(tabSvc.list().length, 0);
+  assert.deepEqual(consoleDisk, {});
+  assert.deepEqual(consoleText.owners(), {});
+  assert.deepEqual(consoleCalls, []);
+  assert.equal(poolQueries.length, 0);
 });
 
 test('GET /workspace lists tabs and live connections', async () => {
@@ -522,4 +556,197 @@ test('GET table detail: missing table → 404 Table not found.', async () => {
   assert.equal(res.status, 404);
   assert.deepEqual(await res.json(), { error: 'Table not found.' });
   assert.equal((await call('GET', '/zzz/table?schema=app&name=t1')).status, 404);
+});
+
+// ---- Console text, ownership, full cell values, console lifecycle (Plan 3a Task 5) ----
+
+const openConsole = async (ds = 'abc'): Promise<DbTab> => (await call('POST', '/tabs', { dataSourceId: ds, kind: 'console' })).json();
+
+test('GET /consoles/:tabId returns text and owner; 404 unless a console tab', async () => {
+  saved();
+  const c = await openConsole();
+  assert.deepEqual(await (await call('GET', `/consoles/${c.id}`)).json(), { text: '', owner: null });
+  const t = await (await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'app', table: 'users' })).json();
+  for (const p of [`/consoles/${t.id}`, '/consoles/nope', '/consoles/bad%20id']) {
+    const res = await call('GET', p);
+    assert.equal(res.status, 404, p);
+    assert.deepEqual(await res.json(), { error: 'Console not found.' });
+  }
+});
+
+test('PUT /consoles/:tabId saves, claims, and reports 409 / 413 / 400 / 404', async () => {
+  saved();
+  const c = await openConsole();
+  assert.equal((await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text: 'SELECT 1' })).status, 204);
+  assert.deepEqual(await (await call('GET', `/consoles/${c.id}`)).json(), { text: 'SELECT 1', owner: 'w1' });
+  assert.deepEqual(consoleDisk, { [c.id]: 'SELECT 1' });
+
+  const other = await call('PUT', `/consoles/${c.id}`, { windowId: 'w2', text: 'x' });
+  assert.equal(other.status, 409);
+  assert.deepEqual(await other.json(), { error: 'This console is open in another window.' });
+
+  const big = await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text: 'x'.repeat(CONSOLE_TEXT_MAX_CHARS + 1) });
+  assert.equal(big.status, 413);
+  assert.deepEqual(await big.json(), { error: 'This console is too long to save (256 KB at most).' });
+
+  for (const body of [{ windowId: 'w 1', text: 'x' }, { windowId: 'w'.repeat(65), text: 'x' }, { windowId: 'w1', text: 3 }, { text: 'x' }, { windowId: 'w1' }]) {
+    assert.equal((await call('PUT', `/consoles/${c.id}`, body)).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await call('PUT', '/consoles/nope', { windowId: 'w1', text: 'x' })).status, 404);
+  assert.equal(consoleDisk[c.id], 'SELECT 1');
+});
+
+test('a full console of 3-byte characters fits the app body limit', async () => {
+  saved();
+  const c = await openConsole();
+  const text = '語'.repeat(CONSOLE_TEXT_MAX_CHARS);
+  assert.equal((await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text })).status, 204);
+  assert.equal(consoleDisk[c.id], text);
+});
+
+test('POST /consoles/:tabId/claim moves ownership (last window wins); 400 / 404', async () => {
+  saved();
+  const c = await openConsole();
+  await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text: 'a' });
+  assert.equal((await call('POST', `/consoles/${c.id}/claim`, { windowId: 'w2' })).status, 204);
+  assert.equal((await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text: 'b' })).status, 409);
+  assert.deepEqual((await (await call('GET', '/workspace')).json()).owners, { [c.id]: 'w2' });
+  assert.equal((await call('POST', `/consoles/${c.id}/claim`, { windowId: '' })).status, 400);
+  assert.equal((await call('POST', '/consoles/nope/claim', { windowId: 'w1' })).status, 404);
+});
+
+test('GET /workspace owners cover only listed console tabs', async () => {
+  saved();
+  const c = await openConsole();
+  await call('POST', `/consoles/${c.id}/claim`, { windowId: 'w1' });
+  consoleText.claim('ghost', 'w9'); // ownership of a tab that is gone
+  assert.deepEqual((await (await call('GET', '/workspace')).json()).owners, { [c.id]: 'w1' });
+});
+
+test('closing a tab closes its console session and removes its text', async () => {
+  saved();
+  const c = await openConsole();
+  await call('PUT', `/consoles/${c.id}`, { windowId: 'w1', text: 'SELECT 1' });
+  assert.equal((await call('DELETE', `/tabs/${c.id}`)).status, 204);
+  assert.deepEqual(consoleCalls, [`closeTab:${c.id}`]);
+  assert.deepEqual(consoleDisk, {});
+  assert.deepEqual(consoleText.owners(), {});
+  // A missing tab touches nothing.
+  assert.equal((await call('DELETE', '/tabs/nope')).status, 404);
+  assert.deepEqual(consoleCalls, [`closeTab:${c.id}`]);
+});
+
+test('data source update, delete and disconnect close its console sessions', async () => {
+  saved();
+  await call('POST', '/abc/connect');
+  assert.equal((await call('PUT', '/abc', input({ readOnly: false }))).status, 200);
+  assert.deepEqual(consoleCalls, ['closeForDataSource:abc']);
+  assert.equal((await call('POST', '/abc/disconnect')).status, 204);
+  assert.deepEqual(consoleCalls, ['closeForDataSource:abc', 'closeForDataSource:abc']);
+  consoleCalls = [];
+  assert.equal((await call('PUT', '/zzz', input())).status, 404);
+  assert.deepEqual(consoleCalls, []);
+});
+
+test('deleting a data source closes each of its tabs and removes their text', async () => {
+  saved();
+  saved('other');
+  const a = await openConsole('abc');
+  const t = await (await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'app', table: 'users' })).json();
+  const keep = await openConsole('other');
+  await call('PUT', `/consoles/${a.id}`, { windowId: 'w1', text: 'A' });
+  await call('PUT', `/consoles/${keep.id}`, { windowId: 'w1', text: 'K' });
+  assert.equal((await call('DELETE', '/abc')).status, 204);
+  assert.deepEqual(consoleCalls.sort(), ['closeForDataSource:abc', `closeTab:${a.id}`, `closeTab:${t.id}`].sort());
+  assert.deepEqual(consoleDisk, { [keep.id]: 'K' });
+  assert.deepEqual(consoleText.owners(), { [keep.id]: 'w1' });
+});
+
+test('the /workspace orphan prune closes the orphans\' sessions and removes their text', async () => {
+  saved();
+  saved('other');
+  const a = await openConsole('abc');
+  const keep = await openConsole('other');
+  await call('PUT', `/consoles/${a.id}`, { windowId: 'w1', text: 'A' });
+  await call('PUT', `/consoles/${keep.id}`, { windowId: 'w1', text: 'K' });
+  items = items.filter((d) => d.id !== 'abc'); // gone, tabs left behind
+  const ws = await (await call('GET', '/workspace')).json();
+  assert.deepEqual(ws.tabs.map((x: DbTab) => x.id), [keep.id]);
+  assert.deepEqual(consoleCalls, [`closeTab:${a.id}`]);
+  assert.deepEqual(consoleDisk, { [keep.id]: 'K' });
+  assert.deepEqual(ws.owners, { [keep.id]: 'w1' });
+});
+
+// Full cell values. The pool answers OCTET_LENGTH first, then the value.
+const cellTable = { columns: [
+  { name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null },
+  { name: 'body', type: 'mediumtext', nullable: true, primaryKey: false, defaultValue: null },
+], indexes: [], foreignKeys: [] };
+const cellReq = (over: Record<string, unknown> = {}) => ({ schema: 'app', table: 'posts', column: 'body', key: { id: 5 }, ...over });
+
+test('POST /:id/cell returns the full value by primary key', async () => {
+  saved();
+  tableDetail = cellTable;
+  poolAnswers = [[{ len: 5 }], [{ v: 'hello' }]];
+  const res = await call('POST', '/abc/cell', cellReq());
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { kind: 'text', value: 'hello', bytes: 5 });
+  assert.deepEqual(introspected, [{ fn: 'describeTable', args: ['app', 'posts'] }]);
+  assert.deepEqual(poolQueries.map((q) => q.params), [[5], [5]]);
+});
+
+test('POST /:id/cell: 404 row, 409 no key, 413 too large, 404 table', async () => {
+  saved();
+  tableDetail = cellTable;
+  poolAnswers = [[]];
+  let res = await call('POST', '/abc/cell', cellReq());
+  assert.equal(res.status, 404);
+  assert.deepEqual(await res.json(), { error: 'Row not found.' });
+
+  res = await call('POST', '/abc/cell', cellReq({ key: { other: 1 } }));
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { error: 'This value can’t be looked up: the table has no primary key in this result.' });
+
+  poolAnswers = [[{ len: FULL_VALUE_MAX_BYTES + 1 }]];
+  res = await call('POST', '/abc/cell', cellReq());
+  assert.equal(res.status, 413);
+  assert.deepEqual(await res.json(), { error: 'This value is larger than 16 MB. Export it instead.' });
+
+  tableDetail = null;
+  res = await call('POST', '/abc/cell', cellReq());
+  assert.equal(res.status, 404);
+  assert.deepEqual(await res.json(), { error: 'Table not found.' });
+  assert.equal((await call('POST', '/zzz/cell', cellReq())).status, 404);
+});
+
+test('POST /:id/cell validates the body before any query', async () => {
+  saved();
+  tableDetail = cellTable;
+  const bad = [
+    cellReq({ schema: '' }), cellReq({ table: 'x'.repeat(65) }), cellReq({ column: 7 }), cellReq({ key: null }),
+    cellReq({ key: [5] }), cellReq({ key: { id: { kind: 'binary' } } }), cellReq({ key: { id: true } }),
+    cellReq({ key: { ['x'.repeat(65)]: 1 } }), cellReq({ key: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`k${i}`, i])) }),
+  ];
+  for (const b of bad) assert.equal((await call('POST', '/abc/cell', b)).status, 400, JSON.stringify(b).slice(0, 80));
+  assert.equal(introspected.length, 0);
+  assert.equal(poolQueries.length, 0);
+  // A '__proto__' key is just a column the table doesn't have.
+  const proto = await fetch(`${base}/abc/cell`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: '{"schema":"app","table":"posts","column":"body","key":{"__proto__":null,"id":5}}' });
+  assert.equal(proto.status, 409);
+});
+
+test('POST /:id/cell: a query error is a 502 without the password', async () => {
+  saved();
+  tableDetail = cellTable;
+  const orig = fakePool.query;
+  fakePool.query = async () => { throw new Error(`boom ${PASSWORD}`); };
+  try {
+    const res = await call('POST', '/abc/cell', cellReq());
+    assert.equal(res.status, 502);
+    const text = await res.text();
+    assert.ok(!text.includes(PASSWORD), text);
+  } finally {
+    fakePool.query = orig;
+  }
 });

@@ -38,6 +38,7 @@ import { mysqlDriver } from './services/db/drivers/mysql.js';
 import { createDbWiring } from './services/db/dbWiring.js';
 import { connectOptionsFor } from './services/db/connectOptions.js';
 import { DbTabStore } from './persistence/DbTabStore.js';
+import { DbConsoleStore } from './persistence/DbConsoleStore.js';
 import { DB_LOCAL_ROOM } from './socket/rooms.js';
 import { createActivityRoutes } from './routes/activity.js';
 import { cleanupOldHandoffs, typeWhenReady } from './services/handoff.js';
@@ -583,7 +584,9 @@ const dbWiring = createDbWiring({
     const { hasPassword: _p, hasSshPassphrase: _s, ...ds } = view;
     return connectOptionsFor(ds, dataSourceService.resolveSecrets(id).password);
   },
+  dataSource: (id) => dataSourceService.get(id),
   tabStore: new DbTabStore(path.join(dataDir, 'dbtabs.json')),
+  consoleStore: new DbConsoleStore(path.join(dataDir, 'dbconsoles.json')),
 });
 app.use('/api/databases', createDatabaseRoutes({
   isEnabled: isDatabaseEnabled,
@@ -591,6 +594,8 @@ app.use('/api/databases', createDatabaseRoutes({
   testConnection: (ds, s) => testConnection(ds, s, mysqlDriver),
   connections: dbWiring.connections,
   tabs: dbWiring.tabs,
+  consoleText: dbWiring.consoleText,
+  consoles: dbWiring.consoles,
   onDataSourcesChanged: dbWiring.notifyChanged,
 }));
 // Pass the mutable options object directly so the filesystem route reads the current

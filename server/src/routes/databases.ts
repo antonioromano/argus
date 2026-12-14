@@ -1,6 +1,6 @@
 import { Router, type Response } from 'express';
 import type {
-  DataSource, DataSourceInput, DataSourceListResponse, DbConnectionState, DbObjectKind, DbOpenTabRequest,
+  DataSource, DataSourceInput, DataSourceListResponse, DbCellRequest, DbConnectionState, DbObjectKind, DbOpenTabRequest,
   DbWorkspace, TestConnectionResult,
 } from '@argus/shared';
 import { asyncHandler } from '../middleware/errorHandler.js';
@@ -11,6 +11,9 @@ import type { DataSourceService } from '../services/db/DataSourceService.js';
 import { DbConnectError, type ConnectionManager } from '../services/db/ConnectionManager.js';
 import type { DbTabService } from '../services/db/DbTabService.js';
 import * as realIntrospect from '../services/db/introspect.js';
+import type { ConsoleTextService } from '../services/db/ConsoleTextService.js';
+import type { ConsoleService } from '../services/db/ConsoleService.js';
+import { fetchCellValue, type CellLookup } from '../services/db/cellValue.js';
 
 /** Beta Databases wiring. `isEnabled` false → every route 404s. */
 export interface DatabaseRouteDeps {
@@ -19,6 +22,9 @@ export interface DatabaseRouteDeps {
   testConnection: (ds: DataSource, secrets: { password: string | null }) => Promise<TestConnectionResult>;
   connections: Pick<ConnectionManager, 'acquire' | 'use' | 'state' | 'close'>;
   tabs: Pick<DbTabService, 'ready' | 'list' | 'open' | 'close' | 'removeForDataSource'>;
+  consoleText: Pick<ConsoleTextService, 'ready' | 'get' | 'save' | 'claim' | 'owners' | 'remove'>;
+  /** Console / table-tab sessions: closed with their tab, and when their data source changes or goes. */
+  consoles: Pick<ConsoleService, 'closeTab' | 'closeForDataSource'>;
   /** Defaults to `services/db/introspect`; tests pass fakes. */
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   /** After a successful create / update / delete; production wires the gated `db:changed`. */
@@ -29,6 +35,33 @@ const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const NOT_FOUND = 'Data source not found.';
 /** Schema / table names: decoded by Express, then only ever bound as SQL parameters. */
 const isName = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 64;
+const WINDOW_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const isWindowId = (v: unknown): v is string => typeof v === 'string' && WINDOW_ID_RE.test(v);
+/** Most key columns a cell lookup accepts (MySQL allows 16 per index; this only bounds the body). */
+const MAX_KEY_COLUMNS = 64;
+const CONSOLE_NOT_FOUND = 'Console not found.';
+const CELL_ERRORS: Record<Exclude<CellLookup, object>, [number, string]> = {
+  'not-found': [404, 'Row not found.'],
+  'no-key': [409, 'This value can’t be looked up: the table has no primary key in this result.'],
+  'too-large': [413, 'This value is larger than 16 MB. Export it instead.'],
+};
+
+/** A `DbCellRequest` body, or null. Key values are what the grid holds: strings, numbers, NULL. */
+function parseCellRequest(body: unknown): DbCellRequest | null {
+  const b = body as Partial<DbCellRequest> | null;
+  if (!b || typeof b !== 'object' || !isName(b.schema) || !isName(b.table) || !isName(b.column)) return null;
+  const key = b.key as unknown;
+  if (!key || typeof key !== 'object' || Array.isArray(key)) return null;
+  const entries = Object.entries(key as Record<string, unknown>);
+  if (entries.length === 0 || entries.length > MAX_KEY_COLUMNS) return null;
+  for (const [k, v] of entries) {
+    if (!isName(k)) return null;
+    if (v !== null && typeof v !== 'string' && !(typeof v === 'number' && Number.isFinite(v))) return null;
+  }
+  // fromEntries defines own properties: a '__proto__' key stays a (missing) column name.
+  const out = Object.fromEntries(entries) as DbCellRequest['key'];
+  return { schema: b.schema, table: b.table, column: b.column, key: out };
+}
 
 /** `?offset=`: absent → 0; anything but one non-negative safe integer → null. */
 function parseOffset(raw: unknown): number | null {
@@ -64,7 +97,7 @@ function sameTarget(a: DataSource, b: DataSource): boolean {
  */
 export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   const router = Router();
-  const { service, connections, tabs } = deps;
+  const { service, connections, tabs, consoleText, consoles } = deps;
   const introspect = deps.introspect ?? realIntrospect;
   const dataSourcesChanged = () => deps.onDataSourcesChanged?.();
   /** The saved data source for a route id, or a 404 already sent. */
@@ -72,6 +105,30 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     if (ID_RE.test(id) && service.get(id)) return true;
     res.status(404).json({ error: NOT_FOUND });
     return false;
+  };
+  /** A listed console tab (of a data source that still exists), or a 404 already sent. */
+  const consoleTab = (res: Response, tabId: string): boolean => {
+    const tab = ID_RE.test(tabId) ? tabs.list().find((t) => t.id === tabId) : undefined;
+    if (tab?.kind === 'console' && service.get(tab.dataSourceId)) return true;
+    res.status(404).json({ error: CONSOLE_NOT_FOUND });
+    return false;
+  };
+  /**
+   * A closed tab's session and console text. Best effort: the tab is already gone,
+   * so a failure here (a disk write) is logged, never turned into an error response.
+   */
+  const forgetTab = async (tabId: string): Promise<void> => {
+    const results = await Promise.allSettled([consoles.closeTab(tabId), consoleText.remove(tabId)]);
+    for (const r of results) if (r.status === 'rejected') console.warn('[databases] tab cleanup failed:', r.reason);
+  };
+  /**
+   * Remove a data source's tabs, then close each one's session and drop its text.
+   * `removeForDataSource` returns nothing, so the ids are collected first.
+   */
+  const removeTabsOf = async (dataSourceId: string): Promise<void> => {
+    const ids = tabs.list().filter((t) => t.dataSourceId === dataSourceId).map((t) => t.id);
+    await tabs.removeForDataSource(dataSourceId);
+    await Promise.all(ids.map(forgetTab));
   };
 
   router.use(asyncHandler(async (req, res, next) => {
@@ -83,7 +140,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(404).json({ error: 'Databases are a beta feature that is switched off.' });
       return;
     }
-    await Promise.all([service.ready(), tabs.ready()]);
+    await Promise.all([service.ready(), tabs.ready(), consoleText.ready()]);
     next();
   }));
 
@@ -99,13 +156,14 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     // response is filtered either way and the next read tries again.
     const orphans = new Set(tabs.list().filter((t) => !service.get(t.dataSourceId)).map((t) => t.dataSourceId));
     for (const id of orphans) {
-      try { await tabs.removeForDataSource(id); } catch { /* retried on the next read */ }
+      try { await removeTabsOf(id); } catch { /* retried on the next read */ }
     }
+    const listed = tabs.list().filter((t) => service.get(t.dataSourceId));
+    const consoleIds = new Set(listed.filter((t) => t.kind === 'console').map((t) => t.id));
     const body: DbWorkspace = {
-      tabs: tabs.list().filter((t) => service.get(t.dataSourceId)),
+      tabs: listed,
       connections: connections.state(),
-      // Console ownership arrives with the console service; none until then.
-      owners: {},
+      owners: Object.fromEntries(Object.entries(consoleText.owners()).filter(([tabId]) => consoleIds.has(tabId))),
     };
     res.json(body);
   }));
@@ -125,12 +183,50 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   }));
 
   router.delete('/tabs/:tabId', asyncHandler(async (req, res) => {
-    if (!ID_RE.test(req.params.tabId) || !(await tabs.close(req.params.tabId))) {
+    const tabId = req.params.tabId;
+    if (!ID_RE.test(tabId) || !(await tabs.close(tabId))) {
       res.status(404).json({ error: 'Tab not found.' });
+      return;
+    }
+    await forgetTab(tabId);
+    res.status(204).end();
+  }));
+
+  // Console text and ownership ("last window wins"). Only for listed console tabs.
+  router.get('/consoles/:tabId', (req, res) => {
+    if (!consoleTab(res, req.params.tabId)) return;
+    res.json(consoleText.get(req.params.tabId));
+  });
+
+  router.put('/consoles/:tabId', asyncHandler(async (req, res) => {
+    const { windowId, text } = (req.body ?? {}) as { windowId?: unknown; text?: unknown };
+    if (!isWindowId(windowId)) {
+      res.status(400).json({ error: 'Invalid window id.' });
+      return;
+    }
+    if (typeof text !== 'string') {
+      res.status(400).json({ error: 'Text must be a string.' });
+      return;
+    }
+    if (!consoleTab(res, req.params.tabId)) return;
+    const r = await consoleText.save(req.params.tabId, windowId, text);
+    if (!r.ok) {
+      res.status(r.status).json({ error: r.error });
       return;
     }
     res.status(204).end();
   }));
+
+  router.post('/consoles/:tabId/claim', (req, res) => {
+    const { windowId } = (req.body ?? {}) as { windowId?: unknown };
+    if (!isWindowId(windowId)) {
+      res.status(400).json({ error: 'Invalid window id.' });
+      return;
+    }
+    if (!consoleTab(res, req.params.tabId)) return;
+    consoleText.claim(req.params.tabId, windowId);
+    res.status(204).end();
+  });
 
   router.post('/test', asyncHandler(async (req, res) => {
     const body = (req.body ?? {}) as Partial<DataSourceInput> & { id?: unknown };
@@ -172,8 +268,9 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(r.status).json({ error: r.error });
       return;
     }
-    // The open pool was made for the old target and password.
-    await connections.close(req.params.id);
+    // The open pool and sessions were made for the old target, password and
+    // read-only setting: a session must never outlive a readOnly turned on.
+    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id)]);
     dataSourcesChanged();
     res.json(r.dataSource);
   }));
@@ -183,8 +280,8 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(404).json({ error: 'Data source not found.' });
       return;
     }
-    await connections.close(req.params.id);
-    await tabs.removeForDataSource(req.params.id);
+    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id)]);
+    await removeTabsOf(req.params.id);
     dataSourcesChanged();
     res.status(204).end();
   }));
@@ -215,7 +312,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(404).json({ error: NOT_FOUND });
       return;
     }
-    await connections.close(req.params.id);
+    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id)]);
     res.status(204).end();
   }));
 
@@ -279,6 +376,36 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
         return;
       }
       res.json(detail);
+    } catch (err) {
+      sendDbError(res, err);
+    }
+  }));
+
+  // The full value of one cell, by the primary key of its table (names in the
+  // body, so dot-only names never meet URL parsing). Runs on the metadata pool.
+  router.post('/:id/cell', asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const cell = parseCellRequest(req.body);
+    if (!cell) {
+      res.status(400).json({ error: 'Invalid cell request.' });
+      return;
+    }
+    if (!known(res, id)) return;
+    try {
+      const r = await connections.use(id, async (pool) => {
+        const detail = await introspect.describeTable(pool, cell.schema, cell.table);
+        return detail ? fetchCellValue(pool, cell, detail) : null;
+      });
+      if (r === null) {
+        res.status(404).json({ error: 'Table not found.' });
+        return;
+      }
+      if (typeof r === 'string') {
+        const [status, error] = CELL_ERRORS[r];
+        res.status(status).json({ error });
+        return;
+      }
+      res.json(r);
     } catch (err) {
       sendDbError(res, err);
     }

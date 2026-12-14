@@ -1,6 +1,12 @@
+import type { DataSource } from '@argus/shared';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
+import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import { ConnectionManager } from './ConnectionManager.js';
 import { DbTabService } from './DbTabService.js';
+import { ConsoleService } from './ConsoleService.js';
+import { ConsoleTextService } from './ConsoleTextService.js';
+import { describeTable } from './introspect.js';
+import { KILL_TIMEOUT_MS } from './limits.js';
 import type { DbConnectOptions, DbDriver } from './drivers/types.js';
 
 export interface DbWiringDeps {
@@ -8,20 +14,26 @@ export interface DbWiringDeps {
   isEnabled: () => boolean;
   /** Payload-less `db:changed` to the local-only room. Never a broadcast. */
   emitChanged: () => void;
-  driver: Pick<DbDriver, 'openPool'>;
+  driver: Pick<DbDriver, 'openPool' | 'openSession'>;
   resolve: (id: string) => DbConnectOptions | null;
+  /** The saved data source (index.ts passes `dataSourceService.get`). */
+  dataSource: (id: string) => Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'> | undefined;
   tabStore: DbTabStore;
+  consoleStore: DbConsoleStore;
 }
 
 /**
- * The server's database explorer state: pools and open tabs. Either changing
- * (or a saved data source changing, via `notifyChanged`) emits `db:changed`, but only while the beta is on. `applyBeta` runs on every
- * config change: with the beta off, every pool is closed at once instead of
- * waiting for the idle timer.
+ * The server's database state: pools, open tabs, console text and ownership,
+ * and console sessions. A pool, tab or owner changing (or a saved data source
+ * changing, via `notifyChanged`) emits `db:changed`, but only while the beta is
+ * on. `applyBeta` runs on every config change: with the beta off, every pool is
+ * closed at once instead of waiting for the idle timer.
  */
 export function createDbWiring(deps: DbWiringDeps): {
   connections: ConnectionManager;
   tabs: DbTabService;
+  consoleText: ConsoleTextService;
+  consoles: ConsoleService;
   applyBeta: () => Promise<void>;
   /** `db:changed` for a data source create / update / delete; gated like the rest. */
   notifyChanged: () => void;
@@ -29,8 +41,20 @@ export function createDbWiring(deps: DbWiringDeps): {
   const changed = () => { if (deps.isEnabled()) deps.emitChanged(); };
   const connections = new ConnectionManager({ driver: deps.driver, resolve: deps.resolve, onChange: changed });
   const tabs = new DbTabService({ store: deps.tabStore, onChange: changed });
+  const consoleText = new ConsoleTextService({ store: deps.consoleStore, onChange: changed });
+  const consoles = new ConsoleService({
+    driver: deps.driver,
+    resolve: deps.resolve,
+    dataSource: deps.dataSource,
+    tab: (tabId) => tabs.list().find((t) => t.id === tabId),
+    ownerOf: (tabId) => consoleText.ownerOf(tabId),
+    primaryKey: (id, schema, table) => connections.use(id, async (pool) =>
+      ((await describeTable(pool, schema, table))?.columns ?? []).filter((c) => c.primaryKey).map((c) => c.name)),
+    // KILL QUERY goes over the side connection (the metadata pool), never the session itself.
+    kill: async (id, threadId) => { await connections.use(id, (pool) => pool.query('KILL QUERY ?', [threadId], KILL_TIMEOUT_MS)); },
+  });
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await connections.closeAll();
   };
-  return { connections, tabs, applyBeta, notifyChanged: changed };
+  return { connections, tabs, consoleText, consoles, applyBeta, notifyChanged: changed };
 }
