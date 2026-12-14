@@ -15,20 +15,24 @@ function isSsh(v: unknown): v is DataSourceSsh {
     && (s.hostKeyFingerprint === undefined || isStr(s.hostKeyFingerprint));
 }
 
-function isDataSource(v: unknown): v is DataSource {
+/** First failing rule as a user-facing message, or null when valid. */
+export function validateDataSource(v: unknown): string | null {
   const d = v as DataSource;
-  return !!d && typeof d === 'object'
-    && isStr(d.id) && ID_RE.test(d.id)
-    && isStr(d.name) && d.name.length >= 1 && d.name.length <= 80
-    && d.engine === 'mysql'
-    && isStr(d.host) && d.host.length > 0
-    && isPort(d.port)
-    && isStr(d.user)
-    && (d.database === undefined || isStr(d.database))
-    && COLORS.has(d.color)
-    && typeof d.readOnly === 'boolean'
-    && (d.ssh === undefined || isSsh(d.ssh));
+  if (!d || typeof d !== 'object') return 'Data source must be an object.';
+  if (!isStr(d.id) || !ID_RE.test(d.id)) return 'Invalid data source id.';
+  if (!isStr(d.name) || d.name.length < 1 || d.name.length > 80) return 'Name must be 1 to 80 characters.';
+  if (d.engine !== 'mysql') return 'Unsupported engine.';
+  if (!isStr(d.host) || d.host.length === 0) return 'Host is required.';
+  if (!isPort(d.port)) return 'Port must be between 1 and 65535.';
+  if (!isStr(d.user)) return 'User is required.';
+  if (d.database !== undefined && !isStr(d.database)) return 'Database must be a string.';
+  if (!COLORS.has(d.color)) return 'Invalid color.';
+  if (typeof d.readOnly !== 'boolean') return 'readOnly must be a boolean.';
+  if (d.ssh !== undefined && !isSsh(d.ssh)) return 'Invalid SSH settings.';
+  return null;
 }
+
+const isDataSource = (v: unknown): v is DataSource => validateDataSource(v) === null;
 
 /** Copy only the DataSource keys: a caller's extra fields (a password) never reach disk. */
 function strip(d: DataSource): DataSource {

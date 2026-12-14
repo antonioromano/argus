@@ -1,0 +1,115 @@
+import { randomUUID } from 'crypto';
+import type { DataSource, DataSourceInput, DataSourceView } from '@argus/shared';
+import { DataSourceStore, validateDataSource } from '../../persistence/DataSourceStore.js';
+import type { SecretStore } from './secrets.js';
+
+export type DataSourceResult =
+  | { ok: true; dataSource: DataSourceView }
+  | { ok: false; status: 400 | 404 | 503; error: string };
+
+const KEYCHAIN_UNAVAILABLE = 'Keychain unavailable: passwords can’t be saved.';
+const pwAccount = (id: string) => `${id}:password`;
+const sshAccount = (id: string) => `${id}:ssh-passphrase`;
+
+/** CRUD for saved connections. Metadata goes to the store, secrets to the Keychain. */
+export class DataSourceService {
+  private items: DataSource[] = [];
+  private loaded: Promise<void> | null = null;
+  private store: DataSourceStore;
+  private secrets: () => SecretStore;
+  private newId: () => string;
+
+  constructor(deps: { store: DataSourceStore; secrets: () => SecretStore; newId?: () => string }) {
+    this.store = deps.store;
+    this.secrets = deps.secrets;
+    this.newId = deps.newId ?? randomUUID;
+  }
+
+  ready(): Promise<void> {
+    this.loaded ??= this.store.load().then((l) => { this.items = l; });
+    return this.loaded;
+  }
+
+  private view(d: DataSource): DataSourceView {
+    const s = this.secrets();
+    return { ...d, hasPassword: s.get(pwAccount(d.id)) !== null, hasSshPassphrase: s.get(sshAccount(d.id)) !== null };
+  }
+
+  list(): DataSourceView[] {
+    return this.items.map((d) => this.view(d));
+  }
+
+  get(id: string): DataSourceView | undefined {
+    const d = this.items.find((x) => x.id === id);
+    return d ? this.view(d) : undefined;
+  }
+
+  create(input: DataSourceInput): Promise<DataSourceResult> {
+    return this.save(this.newId(), input, null);
+  }
+
+  update(id: string, input: DataSourceInput): Promise<DataSourceResult> {
+    const existing = this.items.find((x) => x.id === id);
+    if (!existing) return Promise.resolve({ ok: false, status: 404, error: 'Data source not found.' });
+    return this.save(id, input, existing);
+  }
+
+  private async save(id: string, input: DataSourceInput, existing: DataSource | null): Promise<DataSourceResult> {
+    const { password, sshPassphrase, ...rest } = input;
+    const meta = { ...rest, id } as DataSource;
+    const invalid = validateDataSource(meta);
+    if (invalid) return { ok: false, status: 400, error: invalid };
+
+    const secrets = this.secrets();
+    const writes: [string, string | undefined][] = [[pwAccount(id), password], [sshAccount(id), sshPassphrase]];
+    // Setting a secret needs a usable Keychain; clearing one never does.
+    if (!secrets.available && writes.some(([, v]) => v)) {
+      return { ok: false, status: 503, error: KEYCHAIN_UNAVAILABLE };
+    }
+    // Snapshot for rollback, so a failed write or save leaves nothing half-applied.
+    const before = writes.map(([a]) => [a, secrets.get(a)] as const);
+    const rollback = () => {
+      for (const [a, v] of before) {
+        try { if (v === null) secrets.remove(a); else secrets.set(a, v); } catch { /* best effort */ }
+      }
+    };
+    try {
+      for (const [account, value] of writes) {
+        if (value === undefined) continue;
+        if (value === '') secrets.remove(account);
+        else secrets.set(account, value);
+      }
+    } catch (err) {
+      rollback();
+      console.warn('[DataSourceService] secret write failed:', err);
+      return { ok: false, status: 503, error: KEYCHAIN_UNAVAILABLE };
+    }
+    const next = existing ? this.items.map((x) => (x.id === id ? meta : x)) : [...this.items, meta];
+    try {
+      await this.store.save(next);
+    } catch (err) {
+      rollback();
+      throw err;
+    }
+    this.items = next;
+    return { ok: true, dataSource: this.view(meta) };
+  }
+
+  async remove(id: string): Promise<boolean> {
+    if (!this.items.some((x) => x.id === id)) return false;
+    const next = this.items.filter((x) => x.id !== id);
+    await this.store.save(next);
+    this.items = next;
+    const s = this.secrets();
+    for (const a of [pwAccount(id), sshAccount(id)]) {
+      try { s.remove(a); } catch (err) { console.warn('[DataSourceService] secret cleanup failed:', err); }
+    }
+    return true;
+  }
+
+  /** Server-internal only: never routed. */
+  resolveSecrets(id: string): { password: string | null; sshPassphrase: string | null } {
+    const s = this.secrets();
+    return { password: s.get(pwAccount(id)), sshPassphrase: s.get(sshAccount(id)) };
+  }
+}
