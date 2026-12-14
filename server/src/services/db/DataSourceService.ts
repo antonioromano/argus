@@ -15,6 +15,7 @@ const sshAccount = (id: string) => `${id}:ssh-passphrase`;
 export class DataSourceService {
   private items: DataSource[] = [];
   private loaded: Promise<void> | null = null;
+  private chain: Promise<unknown> = Promise.resolve();
   private store: DataSourceStore;
   private secrets: () => SecretStore;
   private newId: () => string;
@@ -44,14 +45,23 @@ export class DataSourceService {
     return d ? this.view(d) : undefined;
   }
 
+  /** Run writes one at a time, each starting from the state the previous one left. */
+  private locked<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(async () => { await this.ready(); return fn(); });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
   create(input: DataSourceInput): Promise<DataSourceResult> {
-    return this.save(this.newId(), input, null);
+    return this.locked(() => this.save(this.newId(), input, null));
   }
 
   update(id: string, input: DataSourceInput): Promise<DataSourceResult> {
-    const existing = this.items.find((x) => x.id === id);
-    if (!existing) return Promise.resolve({ ok: false, status: 404, error: 'Data source not found.' });
-    return this.save(id, input, existing);
+    return this.locked(async () => {
+      const existing = this.items.find((x) => x.id === id);
+      if (!existing) return { ok: false, status: 404, error: 'Data source not found.' } as const;
+      return this.save(id, input, existing);
+    });
   }
 
   private async save(id: string, input: DataSourceInput, existing: DataSource | null): Promise<DataSourceResult> {
@@ -59,6 +69,9 @@ export class DataSourceService {
     const meta = { ...rest, id } as DataSource;
     const invalid = validateDataSource(meta);
     if (invalid) return { ok: false, status: 400, error: invalid };
+    for (const v of [password, sshPassphrase]) {
+      if (v !== undefined && typeof v !== 'string') return { ok: false, status: 400, error: 'Secrets must be strings.' };
+    }
 
     const secrets = this.secrets();
     const writes: [string, string | undefined][] = [[pwAccount(id), password], [sshAccount(id), sshPassphrase]];
@@ -95,16 +108,18 @@ export class DataSourceService {
     return { ok: true, dataSource: this.view(meta) };
   }
 
-  async remove(id: string): Promise<boolean> {
-    if (!this.items.some((x) => x.id === id)) return false;
-    const next = this.items.filter((x) => x.id !== id);
-    await this.store.save(next);
-    this.items = next;
-    const s = this.secrets();
-    for (const a of [pwAccount(id), sshAccount(id)]) {
-      try { s.remove(a); } catch (err) { console.warn('[DataSourceService] secret cleanup failed:', err); }
-    }
-    return true;
+  remove(id: string): Promise<boolean> {
+    return this.locked(async () => {
+      if (!this.items.some((x) => x.id === id)) return false;
+      const next = this.items.filter((x) => x.id !== id);
+      await this.store.save(next);
+      this.items = next;
+      const s = this.secrets();
+      for (const a of [pwAccount(id), sshAccount(id)]) {
+        try { s.remove(a); } catch (err) { console.warn('[DataSourceService] secret cleanup failed:', err); }
+      }
+      return true;
+    });
   }
 
   /** Server-internal only: never routed. */
