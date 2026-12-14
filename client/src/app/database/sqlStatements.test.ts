@@ -68,7 +68,12 @@ describe('splitSql respects quotes and comments', () => {
     expect(splitSql('   \n\t')).toEqual([]);
   });
 
-  it('includes a last statement without ;', () => {
+  it('executable and hint comments count as code (mysqldump output is kept)', () => {
+    expect(sqls('/*!40101 SET NAMES utf8 */;\n/*M!100000 SET x = 1 */;')).toEqual(['/*!40101 SET NAMES utf8 */', '/*M!100000 SET x = 1 */']);
+    expect(sqls('/*+ hint */; /* plain */;')).toEqual(['/*+ hint */']);
+  });
+
+    it('includes a last statement without ;', () => {
     expect(sqls('SELECT 1;\nSELECT 2\n')).toEqual(['SELECT 1', 'SELECT 2']);
   });
 

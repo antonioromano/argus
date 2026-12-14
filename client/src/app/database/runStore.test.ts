@@ -325,7 +325,17 @@ describe('fetchMore and cancel', () => {
     expect(socket.emitted).toHaveLength(n);
   });
 
-  it('cancel emits db:cancel only while something runs', async () => {
+  it('run refuses during a Load more, keeping the loaded rows and the in-flight run', async () => {
+    const { store, runId } = await withPage();
+    void store.fetchMore(0);
+    const n = socket.emitted.length;
+    expect(await store.run(['SELECT 2'])).toEqual({ ok: false, error: 'A statement is already running in this console.' });
+    expect(socket.emitted).toHaveLength(n);
+    expect(store.getSnapshot().runId).toBe(runId);
+    expect(store.getSnapshot().results[0].rows).toHaveLength(500);
+  });
+
+    it('cancel emits db:cancel only while something runs', async () => {
     const store = registry.storeFor('tab-1');
     store.cancel();
     expect(socket.emitted).toHaveLength(0);
@@ -394,7 +404,10 @@ describe('DbRunRegistry', () => {
     socket.fire('disconnect');
     await expect(p).resolves.toMatchObject({ ok: false });
     expect(a.getSnapshot().running).toBe(false);
-    expect(a.getSnapshot().results[0]).toMatchObject({ status: 'error' });
+    expect(a.getSnapshot().results[0]).toMatchObject({
+      status: 'error',
+      message: 'Connection lost. The statement may have run, so check before you run it again.',
+    });
     // A late ack after the loss changes nothing.
     socket.last('db:run').ack!({ ok: true });
     expect(a.getSnapshot().running).toBe(false);

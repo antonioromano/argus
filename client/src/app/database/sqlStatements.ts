@@ -10,7 +10,9 @@
  * - `` `…` `` is an identifier (doubled backtick escapes).
  * - `#` and `-- ` comments run to the end of the line. `--` starts a comment only before an
  *   ASCII char <= 0x20 (space, tab, newline, control) or the end of the text: `--x` is code.
- * - `/* … *\/` is skipped (to the end of the text when unterminated).
+ * - `/* … *\/` is skipped (to the end of the text when unterminated). An executable or hint
+ *   comment (`/*!`, `/*M!`, `/*+`) is skipped for `;` but counts as code, so a statement made
+ *   only of one is kept.
  * Statements that hold nothing but whitespace and comments are dropped.
  */
 
@@ -78,6 +80,9 @@ function scan(text: string, backslash: boolean): Scan {
     }
     if (c === '/' && text[i + 1] === '*') {
       const end = text.indexOf('*/', i + 2);
+      // `/*! */`, `/*M! */` and `/*+ */` may run on the server (mysqldump's `/*!40101 SET … */`):
+      // a statement made of one is code, and the server classifier decides about it.
+      if (/^\/\*(?:!|M!|\+)/.test(text.slice(i, i + 4))) hasCode = true;
       i = end < 0 ? n : end + 2;
       continue;
     }

@@ -64,6 +64,7 @@ export const RUN_MESSAGES = {
   busy: 'A statement is already running in this console.',
   disconnected: 'Not connected to Argus. Try again.',
   connectionLost: 'Connection lost.',
+  connectionLostMidStatement: 'Connection lost. The statement may have run, so check before you run it again.',
   closed: 'This tab is closed.',
   confirmStale: 'The statements changed after you were asked. Run them again.',
   nothingMore: 'There are no more rows to load.',
@@ -188,7 +189,7 @@ export class RunStore {
    */
   run(statements?: string[], confirmed = false): Promise<DbRunAck> {
     if (this.disposed) return Promise.resolve({ ok: false, error: RUN_MESSAGES.closed });
-    if (this.state.running) return Promise.resolve({ ok: false, error: RUN_MESSAGES.busy });
+    if (this.busy()) return Promise.resolve({ ok: false, error: RUN_MESSAGES.busy });
     if (confirmed) {
       const p = this.state.pendingConfirm;
       if (!p || !statements || !sameList(p.statements, statements) || p.text !== this.text) {
@@ -248,7 +249,7 @@ export class RunStore {
   /** Stops the run or Load more in progress, if any. */
   cancel(): void {
     const { runId } = this.state;
-    if (!runId || !(this.state.running || this.state.results.some((r) => r.loadingMore))) return;
+    if (!runId || !this.busy()) return;
     this.socket.emit('db:cancel', { tabId: this.tabId, runId });
   }
 
@@ -269,7 +270,8 @@ export class RunStore {
       ...this.state,
       running: false,
       results: this.state.results.map((r) => {
-        if (r.status === 'running') return { ...r, status: 'error', loadingMore: false, message: RUN_MESSAGES.connectionLost };
+        // A write may have committed before the connection went: say so.
+        if (r.status === 'running') return { ...r, status: 'error', loadingMore: false, message: RUN_MESSAGES.connectionLostMidStatement };
         if (r.loadingMore) return { ...r, loadingMore: false, message: RUN_MESSAGES.connectionLost };
         return r;
       }),
@@ -306,6 +308,11 @@ export class RunStore {
         resolve(a);
       });
     });
+  }
+
+  /** A run or a Load more is in flight: a new run would wipe the rows and orphan its events. */
+  private busy(): boolean {
+    return this.state.running || this.state.results.some((r) => r.loadingMore);
   }
 
   private settleAcks(error: string): void {
