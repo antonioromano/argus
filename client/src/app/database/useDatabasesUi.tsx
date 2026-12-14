@@ -77,8 +77,20 @@ export function useDatabasesUi(
   const db = useDataSources(enabled, socket);
   const { dataSources, create, update, remove } = db;
   const ws = useDbWorkspace(enabled, socket);
-  const { tabs, connections, openTab, closeTab, connect, disconnect } = ws;
-  // `tabs` goes in as is: a copy per render makes useDbSurface re-render forever.
+  const { tabs: wsTabs, connections, openTab, closeTab, connect, disconnect } = ws;
+  // Tabs whose data source is gone are dropped here, not when the workspace
+  // reloads: a delete (here or in another window) updates the source list
+  // first, and useDbSurface must move to a neighbour before `orphaned` sends
+  // the window to Sessions. Skipped while the source list is loading or failed
+  // (its contents can't be trusted then). Memoized, and the workspace's own
+  // array when nothing is dropped: a copy per render makes useDbSurface
+  // re-render forever.
+  const sourcesKnown = !db.loading && (db.error === null || db.error === undefined);
+  const tabs = useMemo(() => {
+    if (!sourcesKnown) return wsTabs;
+    const ids = new Set(dataSources.map((d) => d.id));
+    return wsTabs.every((t) => ids.has(t.dataSourceId)) ? wsTabs : wsTabs.filter((t) => ids.has(t.dataSourceId));
+  }, [wsTabs, dataSources, sourcesKnown]);
   const baseSurface = useDbSurface(enabled, tabs, !ws.loading);
   const { showSessions } = baseSurface;
 

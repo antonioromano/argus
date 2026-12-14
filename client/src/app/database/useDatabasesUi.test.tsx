@@ -188,6 +188,53 @@ describe('useDatabasesUi', () => {
     expect(ui().surface.surface).toBe('sessions');
   });
 
+  const deleteRow = async (name: string) => {
+    const row = [...container.querySelectorAll('[data-testid="datasource-row"]')].find((r) => r.textContent?.includes(name))!;
+    act(() => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 1, clientY: 1 })); });
+    await clickEl([...document.querySelectorAll('[role="menuitem"]')].find((e) => e.textContent?.trim() === 'Delete')!);
+    await act(async () => { button('Delete')!.click(); });
+    await flush();
+  };
+
+  it('deleting the active tab’s data source moves to another source’s tab before the workspace reloads', async () => {
+    mocks.list.mockResolvedValue([view('a'), view('b')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1', 'a'), tab('t2', 'b')], ['a', 'b']));
+    await mount();
+    act(() => ui().surface.showDatabase('t2'));
+    await deleteRow('b');
+    expect(mocks.remove).toHaveBeenCalledWith('b');
+    // No db:changed yet: the workspace still lists t2.
+    expect(ui().surface.surface).toBe('database');
+    expect(ui().surface.activeTabId).toBe('t1');
+  });
+
+  it('deleting the only data source returns to Sessions', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1', 'a')], ['a']));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await deleteRow('a');
+    expect(ui().surface.surface).toBe('sessions');
+    expect(ui().databaseView).toBeNull();
+  });
+
+  it('another window: the source list reloading before the workspace still moves to a neighbour', async () => {
+    mocks.list.mockResolvedValue([view('a'), view('b')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1', 'a'), tab('t2', 'b')], ['a', 'b']));
+    await mount();
+    act(() => ui().surface.showDatabase('t2'));
+    // b deleted elsewhere: the list already drops it, the workspace read is still stale.
+    mocks.list.mockResolvedValue([view('a')]);
+    await act(async () => { socket.fire('db:changed'); });
+    await flush();
+    expect(ui().surface.surface).toBe('database');
+    expect(ui().surface.activeTabId).toBe('t1');
+    mocks.workspace.mockResolvedValue(ws([tab('t1', 'a')], ['a']));
+    await act(async () => { socket.fire('db:changed'); });
+    await flush();
+    expect(ui().surface.activeTabId).toBe('t1');
+  });
+
   it('New console… with one data source opens a console and shows the Database surface', async () => {
     mocks.list.mockResolvedValue([view('a')]);
     mocks.workspace.mockResolvedValue(ws([], ['a']));
