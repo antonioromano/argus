@@ -3664,8 +3664,22 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
   font-size: var(--t-eyebrow);
   letter-spacing: var(--tracking-eye);
 }
-/* Reserved for "connected"; idle until live connections land. */
+/* Idle dot; green while the source has a live connection. */
 .argus-db-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--line-3); }
+.argus-db-dot[data-connected] { background: var(--ok); }
+.argus-db-chevron { display: inline-flex; flex-shrink: 0; color: var(--fg-3); transition: transform var(--dur-fast) var(--ease); }
+.argus-db-chevron[data-open] { transform: rotate(90deg); }
+/* An expanded source's tabs and New console row, indented under its name. */
+.argus-db-children { display: flex; flex-direction: column; padding-left: var(--s-4); }
+.argus-db-children .argus-inline-surface-error { padding: var(--s-1) var(--s-2); }
+.argus-db-status { padding: var(--row-pad-y) var(--s-2); color: var(--fg-3); font-size: var(--t-sm); }
+.argus-db-tab { color: var(--fg-2); }
+.argus-db-tab[aria-current="true"] { background: var(--bg-3); color: var(--fg-0); }
+/* The × is always laid out (reserved space) and only fades in on hover/focus. */
+.argus-db-tab .argus-db-tab-close { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.argus-db-tab:hover .argus-db-tab-close,
+.argus-db-tab:focus-within .argus-db-tab-close { opacity: 1; }
+.argus-db-new-console { color: var(--fg-2); }
 .argus-db-pick { border: 0; background: transparent; font: inherit; width: 100%; box-sizing: border-box; text-align: left; }
 .argus-db-port { width: 96px; flex-shrink: 0; }
 .argus-db-link { font-size: var(--t-caption); }

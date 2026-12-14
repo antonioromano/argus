@@ -16,6 +16,11 @@ import { DataSourcePicker } from './DataSourcePicker.js';
 /** `opening` counts openings, so reopening the same source (Test Connection again) remounts the sheet. */
 type SheetState = { initial?: DataSourceView; autoTest?: boolean; opening: number };
 
+// Inert until the database surface is wired (Task 11): no tabs, no connections, nothing expanded.
+const NO_EXPANDED: ReadonlySet<string> = new Set();
+const NO_ERRORS: Readonly<Record<string, unknown>> = {};
+const noop = () => {};
+
 /**
  * Databases beta wiring for the app shell: the sidebar section, the data
  * source sheet, the picker behind "Edit data source…", the delete
@@ -91,6 +96,16 @@ export function useDatabasesUi(
       onEdit={openEdit}
       onTest={openTest}
       onDelete={setPendingDelete}
+      connections={[]}
+      tabs={[]}
+      activeTabId={null}
+      expanded={NO_EXPANDED}
+      connectErrors={NO_ERRORS}
+      onToggleExpand={noop}
+      onOpenTab={noop}
+      onCloseTab={noop}
+      onNewConsole={noop}
+      onDisconnect={noop}
     />
   );
 

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DataSourceView } from '@argus/shared';
+import type { DataSourceView, DbConnectionState, DbTab } from '@argus/shared';
 import { DatabasesSection } from './DatabasesSection.js';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
@@ -19,11 +19,44 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); document.body.innerHTML = ''; });
 
-function render(dataSources: DataSourceView[]) {
-  const h = { onNew: vi.fn(), onEdit: vi.fn(), onTest: vi.fn(), onDelete: vi.fn() };
-  act(() => root.render(<DatabasesSection dataSources={dataSources} {...h} />));
+const tab = (id: string, dataSourceId: string, over: Partial<DbTab> = {}): DbTab => ({
+  id, dataSourceId, kind: 'table', title: id, createdAt: 1, ...over,
+});
+const conn = (dataSourceId: string): DbConnectionState => ({ dataSourceId, serverVersion: '8.0.36' });
+
+interface Extra {
+  connections?: DbConnectionState[];
+  tabs?: DbTab[];
+  activeTabId?: string | null;
+  expanded?: string[];
+  connectErrors?: Record<string, unknown>;
+}
+
+function render(dataSources: DataSourceView[], extra: Extra = {}) {
+  const h = {
+    onNew: vi.fn(), onEdit: vi.fn(), onTest: vi.fn(), onDelete: vi.fn(),
+    onToggleExpand: vi.fn(), onOpenTab: vi.fn(), onCloseTab: vi.fn(), onNewConsole: vi.fn(), onDisconnect: vi.fn(),
+  };
+  act(() => root.render(
+    <DatabasesSection
+      dataSources={dataSources}
+      connections={extra.connections ?? []}
+      tabs={extra.tabs ?? []}
+      activeTabId={extra.activeTabId ?? null}
+      expanded={new Set(extra.expanded ?? [])}
+      connectErrors={extra.connectErrors ?? {}}
+      {...h}
+    />,
+  ));
   return h;
 }
+const tabRows = () => [...container.querySelectorAll('[data-testid="db-tab-row"]')] as HTMLElement[];
+const openMenu = () => act(() => {
+  rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 }));
+});
+const menuLabels = () => [...document.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent?.trim());
+const menuItem = (label: string) =>
+  [...document.querySelectorAll('[role="menuitem"]')].find((e) => e.textContent?.trim() === label) as HTMLElement;
 const rows = () => [...container.querySelectorAll('[data-testid="datasource-row"]')] as HTMLElement[];
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label || b.getAttribute('aria-label') === label) as HTMLButtonElement | undefined;
@@ -56,23 +89,91 @@ describe('DatabasesSection', () => {
     expect(h.onNew).toHaveBeenCalledTimes(1);
   });
 
-  it('clicking a row edits it', () => {
+  it('clicking a row toggles its expansion', () => {
     const a = view('a');
     const h = render([a]);
+    expect(rows()[0].getAttribute('aria-expanded')).toBe('false');
     act(() => rows()[0].click());
-    expect(h.onEdit).toHaveBeenCalledWith(a);
+    expect(h.onToggleExpand).toHaveBeenCalledWith(a);
+    expect(h.onEdit).not.toHaveBeenCalled();
   });
 
-  it('the row menu offers Edit…, Test Connection and Delete', () => {
+  it('an expanded source lists only its own tabs, then New console', () => {
+    const a = view('a'); const b = view('b');
+    const h = render([a, b], {
+      connections: [conn('a')],
+      expanded: ['a'],
+      tabs: [tab('users', 'a'), tab('Console 1', 'a', { kind: 'console' }), tab('orders', 'b')],
+    });
+    expect(rows()[0].getAttribute('aria-expanded')).toBe('true');
+    expect(tabRows().map((r) => r.textContent)).toEqual(['users', 'Console 1']);
+    act(() => button('New console')!.click());
+    expect(h.onNewConsole).toHaveBeenCalledWith(a);
+  });
+
+  it('clicking a tab row opens it; its × closes it without opening', () => {
+    const users = tab('users', 'a');
+    const h = render([view('a')], { connections: [conn('a')], expanded: ['a'], tabs: [users] });
+    act(() => tabRows()[0].click());
+    expect(h.onOpenTab).toHaveBeenCalledWith(users);
+    h.onOpenTab.mockClear();
+    act(() => button('Close users')!.click());
+    expect(h.onCloseTab).toHaveBeenCalledWith(users);
+    expect(h.onOpenTab).not.toHaveBeenCalled();
+  });
+
+  it('highlights only the active tab', () => {
+    render([view('a')], {
+      connections: [conn('a')], expanded: ['a'], tabs: [tab('t1', 'a'), tab('t2', 'a')], activeTabId: 't2',
+    });
+    expect(tabRows().map((r) => r.getAttribute('aria-current'))).toEqual([null, 'true']);
+  });
+
+  it('the dot has data-connected only for connected sources', () => {
+    render([view('a'), view('b')], { connections: [conn('b')] });
+    const dots = rows().map((r) => r.querySelector('.argus-db-dot')!.getAttribute('data-connected'));
+    expect(dots).toEqual([null, 'true']);
+  });
+
+  it('an expanded source that is not connected yet shows Connecting…', () => {
+    render([view('a')], { expanded: ['a'] });
+    expect(container.textContent).toContain('Connecting…');
+    expect(tabRows()).toEqual([]);
+  });
+
+  it('connect failure shows retry', () => {
+    const a = view('a');
+    const h = render([a], { expanded: ['a'], connectErrors: { a: new Error('ECONNREFUSED 10.0.0.1:3306') } });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t connect');
+    expect(container.textContent).not.toContain('Connecting…');
+    act(() => button('Retry')!.click());
+    expect(h.onToggleExpand).toHaveBeenCalledWith(a);
+  });
+
+  it('the row menu offers Edit…, Test Connection, New Console and Delete', () => {
     const a = view('a');
     const h = render([a]);
-    act(() => { rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 })); });
-    const labels = [...document.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent?.trim());
-    expect(labels).toEqual(['Edit…', 'Test Connection', 'Delete']);
-    act(() => (document.querySelectorAll('[role="menuitem"]')[1] as HTMLElement).click());
+    openMenu();
+    expect(menuLabels()).toEqual(['Edit…', 'Test Connection', 'New Console', 'Delete']);
+    act(() => menuItem('Edit…').click());
+    expect(h.onEdit).toHaveBeenCalledWith(a);
+    openMenu();
+    act(() => menuItem('Test Connection').click());
     expect(h.onTest).toHaveBeenCalledWith(a);
-    act(() => { rows()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 })); });
-    act(() => (document.querySelectorAll('[role="menuitem"]')[2] as HTMLElement).click());
+    openMenu();
+    act(() => menuItem('New Console').click());
+    expect(h.onNewConsole).toHaveBeenCalledWith(a);
+    openMenu();
+    act(() => menuItem('Delete').click());
     expect(h.onDelete).toHaveBeenCalledWith(a);
+  });
+
+  it('the row menu adds Disconnect only while connected', () => {
+    const a = view('a');
+    const h = render([a], { connections: [conn('a')] });
+    openMenu();
+    expect(menuLabels()).toEqual(['Edit…', 'Test Connection', 'New Console', 'Disconnect', 'Delete']);
+    act(() => menuItem('Disconnect').click());
+    expect(h.onDisconnect).toHaveBeenCalledWith(a);
   });
 });

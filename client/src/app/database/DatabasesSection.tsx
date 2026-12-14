@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { Pencil, Plug, Plus, Trash2 } from 'lucide-react';
-import type { DataSourceView } from '@argus/shared';
+import type { KeyboardEvent } from 'react';
+import { ChevronRight, Pencil, Plug, Plus, SquareTerminal, Table2, Trash2, Unplug, X } from 'lucide-react';
+import type { DataSourceView, DbConnectionState, DbTab } from '@argus/shared';
 import { IconButton } from '../../components/primitives/IconButton.js';
-import { ContextMenu } from '../../components/primitives/ContextMenu.js';
+import { Icon } from '../../components/primitives/Icon.js';
+import { ContextMenu, type ContextMenuEntry } from '../../components/primitives/ContextMenu.js';
 import { Tooltip } from '../../components/primitives/Tooltip.js';
 import { InlineErrorState } from '../../components/primitives/States.js';
 import { Row, Spacer, Text } from '../../components/primitives/Layout.js';
@@ -12,19 +14,99 @@ interface DatabasesSectionProps {
   /** The last failed load, if any (rendered through describeError). */
   error?: unknown;
   onRetry?: () => void;
+  /** Live connections: a source listed here gets the green dot and Disconnect. */
+  connections: DbConnectionState[];
+  /** Every open database tab; each source lists its own under it. */
+  tabs: DbTab[];
+  /** Highlighted only while the surface is Database (the caller passes null otherwise). */
+  activeTabId: string | null;
+  expanded: ReadonlySet<string>;
+  /** The last failed connect per data source id (rendered through describeError). */
+  connectErrors: Readonly<Record<string, unknown>>;
   onNew: () => void;
   onEdit: (ds: DataSourceView) => void;
   onTest: (ds: DataSourceView) => void;
   onDelete: (ds: DataSourceView) => void;
+  /** Expanding a disconnected source connects it (the caller does it); also Retry after a failed connect. */
+  onToggleExpand: (ds: DataSourceView) => void;
+  onOpenTab: (tab: DbTab) => void;
+  onCloseTab: (tab: DbTab) => void;
+  onNewConsole: (ds: DataSourceView) => void;
+  onDisconnect: (ds: DataSourceView) => void;
 }
 
+/** Enter / Space activate a `role="button"` row, like a click. */
+const activateOnKey = (run: () => void) => (e: KeyboardEvent) => {
+  if (e.target !== e.currentTarget) return;
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); run(); }
+};
+
 /**
- * Databases beta: the sidebar section listing saved data sources. Rows change
- * background on hover only; the header's ＋ is always laid out and only fades
- * in, so nothing reflows.
+ * Databases beta: the sidebar section listing saved data sources. A row click
+ * expands the source to its open tabs and a New console row. Rows change
+ * background on hover only; hover-revealed controls (the header ＋, a tab's ×)
+ * are always laid out and only fade in, so nothing reflows.
  */
-export function DatabasesSection({ dataSources, error, onRetry, onNew, onEdit, onTest, onDelete }: DatabasesSectionProps) {
+export function DatabasesSection({
+  dataSources, error, onRetry, connections, tabs, activeTabId, expanded, connectErrors,
+  onNew, onEdit, onTest, onDelete, onToggleExpand, onOpenTab, onCloseTab, onNewConsole, onDisconnect,
+}: DatabasesSectionProps) {
   const [menu, setMenu] = useState<{ x: number; y: number; ds: DataSourceView } | null>(null);
+  const connected = new Set(connections.map((c) => c.dataSourceId));
+
+  const menuItems = (ds: DataSourceView): ContextMenuEntry[] => [
+    { id: 'edit', label: 'Edit…', icon: Pencil, onClick: () => onEdit(ds) },
+    { id: 'test', label: 'Test Connection', icon: Plug, onClick: () => onTest(ds) },
+    { id: 'new-console', label: 'New Console', icon: SquareTerminal, onClick: () => onNewConsole(ds) },
+    ...(connected.has(ds.id) ? [{ id: 'disconnect', label: 'Disconnect', icon: Unplug, onClick: () => onDisconnect(ds) }] : []),
+    { separator: true },
+    { id: 'delete', label: 'Delete', icon: Trash2, danger: true, onClick: () => onDelete(ds) },
+  ];
+
+  const renderChildren = (ds: DataSourceView) => {
+    const connectError = connectErrors[ds.id];
+    if (connectError !== undefined && connectError !== null) {
+      return (
+        <div className="argus-db-children">
+          <InlineErrorState error={connectError} fallbackTitle="Couldn’t connect" onRetry={() => onToggleExpand(ds)} />
+        </div>
+      );
+    }
+    if (!connected.has(ds.id)) {
+      return <div className="argus-db-children"><div className="argus-db-status">Connecting…</div></div>;
+    }
+    return (
+      <div className="argus-db-children" role="group" aria-label={`${ds.name} tabs`}>
+        {tabs.filter((t) => t.dataSourceId === ds.id).map((t) => (
+          <div
+            key={t.id}
+            role="button"
+            tabIndex={0}
+            data-testid="db-tab-row"
+            aria-current={t.id === activeTabId || undefined}
+            className="argus-db-row argus-db-tab"
+            onClick={() => onOpenTab(t)}
+            onKeyDown={activateOnKey(() => onOpenTab(t))}
+          >
+            <Icon icon={t.kind === 'console' ? SquareTerminal : Table2} size="sm" aria-hidden="true" />
+            <Text truncate className="argus-db-name">{t.title}</Text>
+            <IconButton
+              icon={X}
+              label={`Close ${t.title}`}
+              size="sm"
+              tooltip={false}
+              className="argus-db-tab-close"
+              onClick={(e) => { e.stopPropagation(); onCloseTab(t); }}
+            />
+          </div>
+        ))}
+        <button type="button" className="argus-db-row argus-db-pick argus-db-new-console" onClick={() => onNewConsole(ds)}>
+          <Icon icon={Plus} size="sm" aria-hidden="true" />
+          <Text truncate className="argus-db-name">New console</Text>
+        </button>
+      </div>
+    );
+  };
 
   return (
     <section className="argus-db-section" aria-label="Databases">
@@ -44,42 +126,43 @@ export function DatabasesSection({ dataSources, error, onRetry, onNew, onEdit, o
       ) : (
         dataSources.map((ds) => {
           const prod = ds.color === 'prod';
+          const isOpen = expanded.has(ds.id);
+          const isConnected = connected.has(ds.id);
           return (
-            <Tooltip key={ds.id} content={`${ds.user}@${ds.host}:${ds.port}`} position="right">
-              <div
-                role="button"
-                tabIndex={0}
-                data-testid="datasource-row"
-                data-prod={prod || undefined}
-                className="argus-db-row"
-                onClick={() => onEdit(ds)}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onEdit(ds); } }}
-                onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, ds }); }}
-              >
-                <span className="argus-db-engine" aria-label="MySQL">My</span>
-                <Text truncate className="argus-db-name">{ds.name}</Text>
-                {prod && <span className="argus-db-prod">PROD</span>}
-                {/* Reserved for "connected" (live connections arrive with the explorer). */}
-                <span className="argus-db-dot" aria-hidden="true" />
-              </div>
-            </Tooltip>
+            <div key={ds.id}>
+              <Tooltip content={`${ds.user}@${ds.host}:${ds.port}`} position="right">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={isOpen}
+                  data-testid="datasource-row"
+                  data-prod={prod || undefined}
+                  className="argus-db-row"
+                  onClick={() => onToggleExpand(ds)}
+                  onKeyDown={activateOnKey(() => onToggleExpand(ds))}
+                  onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, ds }); }}
+                >
+                  <span className="argus-db-chevron" data-open={isOpen || undefined} aria-hidden="true">
+                    <Icon icon={ChevronRight} size="sm" />
+                  </span>
+                  <span className="argus-db-engine" aria-label="MySQL">My</span>
+                  <Text truncate className="argus-db-name">{ds.name}</Text>
+                  {prod && <span className="argus-db-prod">PROD</span>}
+                  <span
+                    className="argus-db-dot"
+                    data-connected={isConnected || undefined}
+                    role="img"
+                    aria-label={isConnected ? 'Connected' : 'Not connected'}
+                  />
+                </div>
+              </Tooltip>
+              {isOpen && renderChildren(ds)}
+            </div>
           );
         })
       )}
 
-      {menu && (
-        <ContextMenu
-          x={menu.x}
-          y={menu.y}
-          onClose={() => setMenu(null)}
-          items={[
-            { id: 'edit', label: 'Edit…', icon: Pencil, onClick: () => onEdit(menu.ds) },
-            { id: 'test', label: 'Test Connection', icon: Plug, onClick: () => onTest(menu.ds) },
-            { separator: true },
-            { id: 'delete', label: 'Delete', icon: Trash2, danger: true, onClick: () => onDelete(menu.ds) },
-          ]}
-        />
-      )}
+      {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={menuItems(menu.ds)} />}
     </section>
   );
 }
