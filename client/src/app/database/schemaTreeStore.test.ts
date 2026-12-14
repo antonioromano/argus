@@ -333,9 +333,8 @@ describe('SchemaTreeStore', () => {
   it('forgetTables drops every table detail, reloads the expanded ones, and a describe in flight lands nowhere', async () => {
     const first = deferred<DbTableDetail>();
     const wide: DbTableDetail = { ...detail, columns: [...detail.columns, { name: 'v', type: 'int', nullable: false, primaryKey: true, defaultValue: null }] };
-    const f = fakes();
-    f.table.mockImplementationOnce(() => first.promise).mockResolvedValue(wide);
-    const store = new SchemaTreeStore(f);
+    const table = vi.fn<SchemaTreeFetchers['table']>().mockImplementationOnce(() => first.promise).mockResolvedValue(wide);
+    const store = new SchemaTreeStore(fakes({ table }));
     const shown = tableKey('app', 'shown');
     const other = tableKey('app', 'other');
     void store.describe('app', 'other'); // in flight across the forget
