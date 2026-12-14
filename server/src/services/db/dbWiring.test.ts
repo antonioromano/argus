@@ -345,7 +345,7 @@ test("changes uses the wiring's driver", async () => {
   const r = await w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
   assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
   assert.deepEqual(sessionInits, [{ maxExecutionMs: 60000, readOnly: false }]);
-  assert.deepEqual(runs.slice(1), ['START TRANSACTION', 'DELETE FROM `s`.`t` WHERE `id` = ?', 'COMMIT']);
+  assert.deepEqual(runs.slice(2), ['START TRANSACTION', 'DELETE FROM `s`.`t` WHERE `id` = ?', 'COMMIT']);
   await w.connections.closeAll();
 });
 

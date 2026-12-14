@@ -333,6 +333,9 @@ test('openMysqlSession config: buildMysqlConfig plus arrays, literal dates and n
     bigNumberStrings: true,
     jsonStrings: true,
     multipleStatements: false,
+    // Pinned, not left to mysql2's defaults: a grid edit setting a cell to its stored value must
+    // count the matched row (1), not the changed rows (0), or the changeset rolls back.
+    flags: ['FOUND_ROWS'],
   });
 });
 

@@ -352,3 +352,28 @@ test('changeset integration: a timeout during a row-lock wait is killed, rolled 
     await h.cleanup();
   }
 });
+
+test('changeset integration: a same-value update on its own is applied (FOUND_ROWS pinned)', { skip: !url, timeout: 30000 }, async () => {
+  const schema = `argus_it_sv_${process.pid}`;
+  const h = await changesetHarness(schema);
+  try {
+    const r = await h.svc.submit('ds', { schema, table: 't', changes: [{ op: 'update', key: { id: 2 }, set: { name: 'b', n: '2.00' }, original: { name: 'b', n: '2.00' } }] });
+    assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('changeset integration: a BIGINT UNSIGNED key past 2^53 deletes exactly its row', { skip: !url, timeout: 30000 }, async () => {
+  const schema = `argus_it_bi_${process.pid}`;
+  const h = await changesetHarness(schema);
+  try {
+    await h.side.query(`CREATE TABLE \`${schema}\`.b (id BIGINT UNSIGNED PRIMARY KEY, v INT) ENGINE=InnoDB`);
+    await h.side.query(`INSERT INTO \`${schema}\`.b VALUES (18446744073709551614, 1), (18446744073709551615, 2)`);
+    const r = await h.svc.submit('ds', { schema, table: 'b', changes: [{ op: 'delete', key: { id: '18446744073709551615' } }] });
+    assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
+    assert.deepEqual(await h.read(`SELECT id FROM \`${schema}\`.b`), [['18446744073709551614']]);
+  } finally {
+    await h.cleanup();
+  }
+});

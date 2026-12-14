@@ -15,6 +15,7 @@ export const CHANGESET_MESSAGES = {
   timeout: `Stopped after ${Math.round(CHANGESET_TIMEOUT_MS / 1000)} s, so nothing was saved.`,
   dropped: 'The connection dropped while saving. Reload to see what was saved.',
   closed: 'The connection was closed, so nothing was saved.',
+  busy: 'A save is already running for this table.',
 } as const;
 
 export type ChangesetOutcome = { status: 200; body: DbChangesetResponse } | { status: 400 | 404 | 409; error: string };
@@ -59,7 +60,13 @@ const isFatal = (err: unknown): boolean => (err as { fatal?: unknown } | null)?.
  * Applies a grid's changes (Plan 4): planned by `planChangeset`, run on a fresh writable session
  * (never the metadata pool or a console's) inside one transaction, each statement affecting exactly
  * one row, else everything rolls back. Only the planned `sql` with its `params` is executed; the
- * preview text (`displaySql`) never is.
+ * preview text (`displaySql`) never is. One save per table at a time.
+ *
+ * Time zone: the values a grid sends were read in its reading session's `time_zone`; this session
+ * uses the server's. They match unless a console ran `SET time_zone` (ruling G16). Then a TIMESTAMP
+ * original fails safe (its `<=>` check matches 0 rows → rolled back). A TIMESTAMP primary key under
+ * a shifted zone would name a different instant: a documented residual (the 0-row check still
+ * refuses a key that names no row, but not one that happens to name another).
  *
  * A stop (the deadline, or a close path) sends KILL QUERY over an already-open metadata pool when
  * the session can be killed by id, then destroys the session: the server rolls the open
@@ -68,6 +75,12 @@ const isFatal = (err: unknown): boolean => (err as { fatal?: unknown } | null)?.
  */
 export class ChangesetService {
   private readonly runs = new Set<Run>();
+  /**
+   * Tables with a submit in flight, by data source, schema and table: a double-click or a retry
+   * must never run a second transaction (on an AUTO_INCREMENT table with no unique key, its
+   * inserts would land twice).
+   */
+  private readonly saving = new Set<string>();
   private readonly timeoutMs: number;
 
   constructor(private readonly deps: ChangesetServiceDeps) {
@@ -81,6 +94,7 @@ export class ChangesetService {
     // Registered before the describe, so a close path during it stops the submit before any session opens.
     const run = this.newRun(dataSourceId);
     this.runs.add(run);
+    let held: string | null = null;
     try {
       const detail = await this.deps.describe(dataSourceId, req.schema, req.table);
       if (!detail) return { status: 404, error: CHANGESET_MESSAGES.tableNotFound };
@@ -91,6 +105,10 @@ export class ChangesetService {
         return { status: 200, body: { kind: 'confirm', target: ds.name, ...plan.counts } };
       }
       if (run.stop) return { status: 200, body: failed(null, CHANGESET_MESSAGES.closed) };
+      const table = JSON.stringify([dataSourceId, req.schema, req.table]);
+      if (this.saving.has(table)) return { status: 409, error: CHANGESET_MESSAGES.busy };
+      this.saving.add(table);
+      held = table;
       let opts: DbConnectOptions | null;
       try {
         opts = this.deps.resolve(dataSourceId);
@@ -105,6 +123,7 @@ export class ChangesetService {
       };
     } finally {
       this.runs.delete(run);
+      if (held) this.saving.delete(held);
     }
   }
 
@@ -153,8 +172,11 @@ export class ChangesetService {
         try { await exec('ROLLBACK'); } catch { s.destroy(); }
       };
       try {
-        // max_execution_time only bounds SELECTs; a row lock wait is bounded here (an old server may refuse it).
-        await exec(`SET SESSION innodb_lock_wait_timeout = ${LOCK_WAIT_TIMEOUT_S}`).catch((err) => { if (run.stop) throw err; });
+        // max_execution_time only bounds SELECTs; lock waits are bounded here (an old server may refuse it).
+        // Row locks (InnoDB) and metadata locks (a console's ALTER on the table) are each bounded.
+        for (const v of ['innodb_lock_wait_timeout', 'lock_wait_timeout']) {
+          await exec(`SET SESSION ${v} = ${LOCK_WAIT_TIMEOUT_S}`).catch((err) => { if (run.stop) throw err; });
+        }
         await exec('START TRANSACTION');
         for (const st of statements) {
           let out: DbRunOutcome;

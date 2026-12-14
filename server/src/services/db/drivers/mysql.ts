@@ -194,6 +194,9 @@ export async function openMysqlSession(
     bigNumberStrings: true,
     jsonStrings: true,
     multipleStatements: false,
+    // Pinned rather than left to mysql2's defaults: affectedRows counts matched rows, so a grid
+    // edit that sets a cell to its stored value is 1 row, not 0 (which would roll the Submit back).
+    flags: ['FOUND_ROWS'],
   });
   let open = true;
   /** Settles the run in flight when the session is closed or destroyed under it. */

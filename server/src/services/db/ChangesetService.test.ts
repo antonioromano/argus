@@ -74,6 +74,7 @@ test('changeset: statements run in order inside START TRANSACTION / COMMIT on a 
   assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 1, inserted: 1, deleted: 1 } });
   assert.deepEqual(h.runs, [
     'SET SESSION innodb_lock_wait_timeout = 15',
+    'SET SESSION lock_wait_timeout = 15',
     'START TRANSACTION',
     'DELETE FROM `s`.`t` WHERE `id` = ? ["2"]',
     'UPDATE `s`.`t` SET `name` = ? WHERE `id` = ? AND `name` <=> ? ["a","1","old"]',
@@ -236,4 +237,40 @@ test('changeset: closeForDataSource stops only that data source; one closed befo
   assert.deepEqual(failed(await a), { kind: 'failed', change: null, error: CHANGESET_MESSAGES.closed });
   assert.equal(failed(await b).error, 'never', 'ds2 went on to open its session');
   assert.equal(opened, 1);
+});
+
+test('changeset: one save per table at a time; a second submit is 409 until the first settles', async () => {
+  let release!: (o: DbRunOutcome) => void;
+  const h = harness({ script: (sql) => (sql.startsWith('UPDATE') ? new Promise<DbRunOutcome>((r) => { release = r; }) : Promise.resolve(ok1)) });
+  const first = h.svc.submit('ds1', req([upd(1, 'a')]));
+  for (let i = 0; i < 20 && !h.runs.some((s) => s.startsWith('UPDATE')); i++) await new Promise((r) => setImmediate(r));
+  const busy = { status: 409, error: 'A save is already running for this table.' };
+  assert.deepEqual(await h.svc.submit('ds1', req([ins('dup')])), busy);
+  // A preview and another table are not blocked.
+  assert.equal((await h.svc.submit('ds1', req([upd(1, 'a')], { dryRun: true }))).status, 200);
+  assert.equal(h.state.opened, 1, 'the refused submit opened no session');
+  release(ok1);
+  assert.deepEqual(await first, { status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
+  assert.equal((await h.svc.submit('ds1', req([ins('next')]))).status, 200, 'released after success');
+});
+
+test('changeset: the table is released after a failure, a timeout and a close', async () => {
+  const failing = harness({ script: (sql) => Promise.resolve(sql.startsWith('UPDATE') ? { kind: 'ok', affectedRows: 0, info: '' } : ok1) });
+  failed(await failing.svc.submit('ds1', req([upd(1, 'a')])));
+  failed(await failing.svc.submit('ds1', req([upd(1, 'a')])));
+
+  const slow = harness({ timeoutMs: 20, script: (sql) => (sql.startsWith('UPDATE') ? 'hang' : Promise.resolve(ok1)) });
+  failed(await slow.svc.submit('ds1', req([upd(1, 'a')])));
+  assert.equal(failed(await slow.svc.submit('ds1', req([upd(1, 'a')]))).error, CHANGESET_MESSAGES.timeout, 'not a 409');
+
+  const closing = harness({ script: (sql) => (sql.startsWith('UPDATE') ? 'hang' : Promise.resolve(ok1)) });
+  const pending = closing.svc.submit('ds1', req([upd(1, 'a')]));
+  for (let i = 0; i < 20 && !closing.runs.some((s) => s.startsWith('UPDATE')); i++) await new Promise((r) => setImmediate(r));
+  await closing.svc.closeAll();
+  failed(await pending);
+  const again = closing.svc.submit('ds1', req([upd(1, 'a')]));
+  for (let i = 0; i < 20 && closing.runs.filter((s) => s.startsWith('UPDATE')).length < 2; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(closing.runs.filter((s) => s.startsWith('UPDATE')).length, 2, 'the second submit ran');
+  await closing.svc.closeAll();
+  failed(await again);
 });
