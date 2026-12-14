@@ -88,3 +88,21 @@ test('testConnection fails the connect step within timeout against a silent serv
     await new Promise((r) => server.close(r));
   }
 });
+
+test('testConnection bounds a stalled query and destroys the connection', async () => {
+  let destroyed = 0;
+  const conn: DbConnection = {
+    query: () => new Promise(() => {}),
+    serverVersion: () => 'x',
+    close: () => new Promise(() => {}),
+    destroy: () => { destroyed++; },
+  };
+  const driver: DbDriver = { connect: async () => conn };
+  const t0 = Date.now();
+  const r = await testConnection({ ...ds, options: { connectTimeoutMs: 200 } }, { password: 'pw' }, driver);
+  assert.ok(Date.now() - t0 < 2000);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.steps.map((s) => [s.id, s.ok]), [['connect', true], ['login', true], ['query', false]]);
+  assert.match(r.steps[2].error ?? '', /timed out/i);
+  assert.equal(destroyed, 1);
+});

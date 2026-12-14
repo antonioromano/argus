@@ -1,4 +1,5 @@
 import type { DataSource, TestConnectionResult, TestConnectionStep } from '@argus/shared';
+import { withDeadline } from './deadline.js';
 import type { DbConnection, DbDriver } from './drivers/types.js';
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
@@ -19,6 +20,7 @@ export async function testConnection(
 ): Promise<TestConnectionResult> {
   const steps: TestConnectionStep[] = [];
   const t0 = Date.now();
+  const timeoutMs = ds.options?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   let conn: DbConnection;
   try {
     conn = await driver.connect({
@@ -28,7 +30,7 @@ export async function testConnection(
       password: secrets.password,
       database: ds.database,
       tls: ds.options?.tls,
-      connectTimeoutMs: ds.options?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+      connectTimeoutMs: timeoutMs,
     });
   } catch (err) {
     const ms = Date.now() - t0;
@@ -46,15 +48,16 @@ export async function testConnection(
     steps.push({ id: 'connect', ok: true, ms: connectMs }, { id: 'login', ok: true, ms: connectMs });
     const q0 = Date.now();
     try {
-      await conn.query('SELECT 1');
+      await withDeadline(conn.query('SELECT 1'), timeoutMs, `Query timed out after ${timeoutMs} ms`);
       steps.push({ id: 'query', ok: true, ms: Date.now() - q0 });
     } catch (err) {
+      conn.destroy?.(); // a stalled server must not keep the socket (or close()) hanging
       steps.push({ id: 'query', ok: false, ms: Date.now() - q0, error: describe(err, secrets.password) });
       return { ok: false, steps };
     }
     return { ok: true, steps, serverVersion: conn.serverVersion() };
   } finally {
-    await conn.close().catch(() => {});
+    await withDeadline(conn.close(), 1000, 'close timed out').catch(() => {});
   }
 }
 
