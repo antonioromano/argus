@@ -43,6 +43,9 @@ export function searchSettings(query: string, config: AppConfig = DEFAULT_CONFIG
     const rank = rankOf(setting, q, config);
     if (rank === null) continue;
     const hidden = !isSettingVisible(setting, config);
+    // Hidden with no toggle on its pane to reveal it (a beta's shortcut while
+    // the beta is off): not there to find.
+    if (hidden && !setting.revealVia) continue;
     const reveal = hidden && setting.revealVia ? SETTINGS_BY_ID[setting.revealVia] : undefined;
     hits.push({ setting, rank, hidden, revealVia: reveal });
   }

@@ -391,7 +391,7 @@ function DesktopInner() {
   const [chainSession, setChainSession] = useState<SessionInfo | null>(null);
 
   // Resolved keyboard shortcuts (registry defaults + user overrides from config).
-  const shortcuts = useShortcuts(config?.keyboardShortcuts);
+  const shortcuts = useShortcuts(config?.keyboardShortcuts, config);
 
   // Mirror them into the Electron app menu. The menu items are what deliver
   // these shortcuts to a native terminal tile — its overlay is a child
@@ -1219,6 +1219,10 @@ function DesktopInner() {
     inspectorShown,
     toggleInspector,
     scopedHandler,
+    // Databases beta: wired to the database surface with the app wiring.
+    databaseAvailable: false,
+    databaseShown: false,
+    toggleDatabase: () => {},
     inspectorSide,
     switchInspectorSide,
     openBroadcast: () => openBroadcast([]),
@@ -1693,6 +1697,7 @@ function DesktopInner() {
         <ShortcutsSheet
           resolved={shortcuts.resolved}
           conflicts={shortcuts.conflicts}
+          hidden={shortcuts.hidden}
           overrides={config?.keyboardShortcuts}
           onClose={app.closeOverlay}
           onCustomize={(pane) => app.openOverlay({ kind: 'settings', initialTab: pane })}

@@ -1125,6 +1125,12 @@ body {
 .argus-viewctl-seg:hover { background: var(--bg-3); color: var(--fg-1); }
 .argus-viewctl-seg[aria-pressed="true"] { background: var(--bg-3); color: var(--fg-0); }
 .argus-viewctl-count { color: var(--fg-3); font-size: var(--t-caption); }
+/* Databases beta: Sessions | Database. Same segments as the View control, each
+   in a wrapper that carries the tooltip (a disabled button gets no hover). */
+.argus-surfacectl-item { display: inline-flex; }
+.argus-surfacectl-item + .argus-surfacectl-item { border-left: var(--hairline) solid var(--line-2); }
+.argus-viewctl-seg:disabled { cursor: default; color: var(--fg-4); }
+.argus-viewctl-seg:disabled:hover { background: transparent; color: var(--fg-4); }
 .argus-titlebar-slot {
   display: inline-flex;
   align-items: center;

@@ -25,3 +25,22 @@ describe('shortcutsSource', () => {
     expect(handler).toHaveBeenCalled();
   });
 });
+
+describe('shortcut:toggle-database', () => {
+  const row = (over: Parameters<typeof stubContext>[0] = {}) =>
+    shortcutsSource(stubContext(over)).find((c) => c.id === 'shortcut:toggle-database')!;
+
+  it('is live only while the database is available', () => {
+    expect(row().when).toBe(false);
+    expect(row({ databaseAvailable: true }).when).toBe(true);
+  });
+
+  it('names the surface it switches to, under View, with ⌘⇧D', () => {
+    const toggleDatabase = vi.fn();
+    const toDb = row({ databaseAvailable: true, databaseShown: false, toggleDatabase });
+    expect(toDb).toMatchObject({ title: 'Switch to Database', category: 'View', shortcut: 'mod+shift+d' });
+    toDb.run();
+    expect(toggleDatabase).toHaveBeenCalled();
+    expect(row({ databaseAvailable: true, databaseShown: true }).title).toBe('Switch to Sessions');
+  });
+});

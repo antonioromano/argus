@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { Section, SettingRow, Icon, Row, Text, Tooltip } from '../../../../components/primitives/index.js';
-import { SHORTCUTS, CATEGORY_ORDER, type ShortcutActionId } from '../../../../keyboard/registry.js';
+import { SHORTCUTS, CATEGORY_ORDER, hiddenShortcuts, type ShortcutActionId } from '../../../../keyboard/registry.js';
 import { resolveShortcuts, findConflicts } from '../../../../keyboard/useShortcuts.js';
 import { eventToCombo, formatCombo, isLoneModifier } from '../../../../keyboard/combo.js';
 import type { PaneProps } from '../types.js';
@@ -13,7 +13,9 @@ import { SettingTargetContext } from '../settingTarget.js';
 export function KeyboardPane({ config, onSave }: PaneProps) {
   const overrides = useMemo(() => config.keyboardShortcuts ?? {}, [config.keyboardShortcuts]);
   const resolved = resolveShortcuts(overrides);
-  const conflicts = findConflicts(resolved);
+  // A beta's shortcut shows only while that beta is on.
+  const hidden = hiddenShortcuts(config);
+  const conflicts = findConflicts(resolved, hidden);
   const [recording, setRecording] = useState<ShortcutActionId | null>(null);
   const target = useContext(SettingTargetContext);
 
@@ -65,7 +67,7 @@ export function KeyboardPane({ config, onSave }: PaneProps) {
   return (
     <>
       {CATEGORY_ORDER.map((category) => {
-        const actions = SHORTCUTS.filter((s) => s.category === category);
+        const actions = SHORTCUTS.filter((s) => s.category === category && !hidden.has(s.id));
         if (actions.length === 0) return null;
         return (
           <Section key={category} title={category}>

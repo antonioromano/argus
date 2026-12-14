@@ -96,6 +96,8 @@ export function buildCheatsheet(
   conflicts: ReadonlySet<ShortcutActionId>,
   overrides: Record<string, string> | undefined,
   menu: readonly MenuCommandWire[],
+  /** Registry actions to leave out (a beta that is off, see `hiddenShortcuts`). */
+  hidden: ReadonlySet<ShortcutActionId> = new Set(),
 ): CheatGroup[] {
   const groups: CheatGroup[] = [];
   const registryCombos = new Set<string>();
@@ -103,7 +105,7 @@ export function buildCheatsheet(
   for (const category of CATEGORY_ORDER) {
     const rows: CheatRow[] = [];
     for (const a of SHORTCUTS) {
-      if (a.category !== category) continue;
+      if (a.category !== category || hidden.has(a.id)) continue;
       const combo = resolved[a.id];
       if (scopeOf(a) === 'global') registryCombos.add(normalizeCombo(combo));
       rows.push({

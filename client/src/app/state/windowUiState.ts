@@ -8,6 +8,8 @@
 
 export const viewKey = (windowId: string) => `argus.appView.${windowId}`;
 export const groupFilterKey = (windowId: string) => `argus.groupFilter.${windowId}`;
+/** Databases beta: which surface (Sessions / Database) and database tab this window shows. */
+export const dbSurfaceKey = (windowId: string) => `argus.dbSurface.${windowId}`;
 
 /** Remove every `argus.*.<windowId>` key (the window was closed for good). */
 export function clearWindowUiState(windowId: string): void {

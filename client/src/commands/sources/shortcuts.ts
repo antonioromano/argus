@@ -1,4 +1,4 @@
-import { PanelLeft, PanelRight, Search } from 'lucide-react';
+import { Database, PanelLeft, PanelRight, Search, SquareTerminal } from 'lucide-react';
 import type { ShortcutActionId } from '../../keyboard/registry.js';
 import type { Command } from '../types.js';
 import type { CommandContext } from './context.js';
@@ -42,6 +42,18 @@ export function shortcutsSource(ctx: CommandContext): Command[] {
       // Live only while a file explorer has registered its scope.
       when: findInFiles !== null,
       run: () => findInFiles?.(),
+    },
+    {
+      // Databases beta; renderer-only (no app-menu twin until it graduates).
+      id: 'shortcut:toggle-database',
+      title: ctx.databaseShown ? 'Switch to Sessions' : 'Switch to Database',
+      category: 'View',
+      keywords: 'database db sql surface sessions mysql tab',
+      shortcut: combo('toggle-database'),
+      icon: ctx.databaseShown ? SquareTerminal : Database,
+      source: 'shortcut',
+      when: ctx.databaseAvailable,
+      run: ctx.toggleDatabase,
     },
   ];
 }
