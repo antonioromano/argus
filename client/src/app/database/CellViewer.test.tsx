@@ -43,6 +43,13 @@ describe('prettyJson', () => {
     expect(prettyJson('{oops')).toBeNull();
   });
 
+  it('falls back to the raw text for very deep nesting', () => {
+    const deep = '['.repeat(20000) + ']'.repeat(20000);
+    expect(prettyJson(deep)).toBeNull();
+    const ok = '['.repeat(10) + '1' + ']'.repeat(10);
+    expect(prettyJson(ok)).not.toBeNull();
+  });
+
   it('keeps escaped quotes inside strings', () => {
     expect(prettyJson('["a\\"]b"]')).toBe('[\n  "a\\"]b"\n]');
   });

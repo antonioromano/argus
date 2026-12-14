@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { DbCell, DbCellValue, DbResultColumn } from '@argus/shared';
 import { Button } from '../../components/primitives/Button.js';
@@ -17,6 +18,21 @@ import { prettyJson } from './prettyJson.js';
  *  scalar reads the same either way), otherwise as it is. */
 function display(text: string): string {
   return prettyJson(text) ?? text;
+}
+
+function renderBody(cell: DbCell, fetched: DbCellValue | null): ReactNode {
+  if (fetched) {
+    return fetched.kind === 'binary'
+      ? <span className="argus-db-cellviewer-hex">{'0x' + fetched.value}</span>
+      : display(fetched.value);
+  }
+  if (cell === null) return <span className="argus-db-null">NULL</span>;
+  if (typeof cell === 'number') return String(cell);
+  if (typeof cell === 'string') return display(cell);
+  const text = cell.kind === 'binary'
+    ? <span className="argus-db-cellviewer-hex">{cell.preview}</span>
+    : display(cell.preview);
+  return <>{text}{cell.truncated && <span className="argus-db-trunc">…</span>}</>;
 }
 
 interface CellViewerProps {
@@ -50,23 +66,8 @@ export function CellViewer({ column, cell, canFetchFull, onFetchFull, onClose }:
     );
   };
 
-  let body;
-  if (fetched) {
-    body = fetched.kind === 'binary'
-      ? <span className="argus-db-cellviewer-hex">{'0x' + fetched.value}</span>
-      : display(fetched.value);
-  } else if (cell === null) {
-    body = <span className="argus-db-null">NULL</span>;
-  } else if (typeof cell === 'number') {
-    body = String(cell);
-  } else if (typeof cell === 'string') {
-    body = display(cell);
-  } else {
-    const text = cell.kind === 'binary'
-      ? <span className="argus-db-cellviewer-hex">{cell.preview}</span>
-      : display(cell.preview);
-    body = <>{text}{cell.truncated && <span className="argus-db-trunc">…</span>}</>;
-  }
+  // Formatting a 16 MB value is not free: only a new cell or a fetched value redoes it.
+  const body = useMemo(() => renderBody(cell, fetched), [cell, fetched]);
 
   return (
     <Stack

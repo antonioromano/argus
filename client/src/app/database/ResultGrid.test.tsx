@@ -163,7 +163,7 @@ describe('ResultGrid', () => {
     key('Home');
     key('Enter');
     expect(onOpenCell).toHaveBeenLastCalledWith(2, 0);
-    key('ArrowUp'); key('ArrowUp'); key('ArrowLeft');
+    key('ArrowUp'); key('ArrowLeft');
     key('Enter');
     expect(onOpenCell).toHaveBeenLastCalledWith(1, 0);
     key('End');
@@ -180,5 +180,39 @@ describe('ResultGrid', () => {
     const cell = cellsOf(bodyRows()[1]!)[0]!;
     act(() => { cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
     expect(onOpenCell).toHaveBeenCalledWith(1, 0);
+  });
+
+  it('sorts from the keyboard: ArrowUp from the first row reaches the header', () => {
+    const onOpenCell = vi.fn();
+    render({ columns: [colDef('a')], rows: [['b'], ['a'], ['c']], onOpenCell });
+    const firstCol = () => bodyRows().map((r) => cellsOf(r)[0]!.textContent);
+    act(() => grid().focus());
+    key('ArrowDown');
+    key('ArrowUp');
+    expect(heads()[0]!.getAttribute('aria-selected')).toBe('true');
+    expect(grid().getAttribute('aria-activedescendant')).toBe(heads()[0]!.id);
+    key('Enter');
+    expect(firstCol()).toEqual(['a', 'b', 'c']);
+    key(' ');
+    expect(firstCol()).toEqual(['c', 'b', 'a']);
+    expect(onOpenCell).not.toHaveBeenCalled();
+    key('ArrowDown');
+    key('Enter');
+    expect(onOpenCell).toHaveBeenLastCalledWith(2, 0);
+  });
+
+  it('keeps the active cell on its record when Load more appends to a sorted result', () => {
+    const onOpenCell = vi.fn();
+    const first: DbCell[][] = [['b'], ['a']];
+    const columns = [colDef('a')]; // the run store keeps one columns array across chunks
+    render({ columns, rows: first, onOpenCell, hasMore: true });
+    act(() => heads()[0]!.click()); // view: a (data 1), b (data 0)
+    act(() => grid().focus());
+    key('ArrowDown'); // selects view 0: 'a'
+    render({ columns, rows: [...first, ['0']], onOpenCell });
+    const active = container.querySelector('[role="gridcell"][aria-selected="true"]');
+    expect(active?.textContent).toBe('a');
+    key('Enter');
+    expect(onOpenCell).toHaveBeenLastCalledWith(1, 0);
   });
 });

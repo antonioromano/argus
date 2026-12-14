@@ -1,5 +1,8 @@
 /* Databases beta: JSON re-indentation for the cell viewer. */
 
+/** Nesting past this is shown raw: the indentation alone grows with depth squared. */
+export const PRETTY_JSON_MAX_DEPTH = 64;
+
 /**
  * `text` re-indented with two spaces when it is a JSON object or array, else null. Only the
  * whitespace changes: numbers keep their literal digits (JSON.parse would round a BIGINT).
@@ -7,7 +10,16 @@
 export function prettyJson(text: string): string | null {
   const start = text.trimStart()[0];
   if (start !== '{' && start !== '[') return null;
-  try { JSON.parse(text); } catch { return null; }
+  try {
+    JSON.parse(text);
+    return reindent(text);
+  } catch {
+    // Invalid JSON, or too deep for the parser's stack.
+    return null;
+  }
+}
+
+function reindent(text: string): string | null {
   let out = '';
   let depth = 0;
   let inString = false;
@@ -28,6 +40,7 @@ export function prettyJson(text: string): string | null {
       const close = ch === '{' ? '}' : ']';
       if (text[j] === close) { out += ch + close; i = j; continue; }
       depth++;
+      if (depth > PRETTY_JSON_MAX_DEPTH) return null;
       out += ch + newline();
       continue;
     }

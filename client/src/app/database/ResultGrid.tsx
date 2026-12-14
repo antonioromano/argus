@@ -20,8 +20,9 @@ import { cellText, sortOrder, type SortDir } from './gridSort.js';
  * can repeat a name (`SELECT a.id, b.id`).
  *
  * Sorting is local to the loaded rows and lives here (ruling F18); `onSortChange` reports the
- * view → data row mapping so copy and export can follow it. Positions in the grid (the active
- * cell) are view positions; `onOpenCell` gets the index into `rows`.
+ * view → data row mapping so copy and export can follow it. The active cell is kept on its data
+ * row; `onOpenCell` gets the index into `rows`. ArrowUp from the first row reaches the header,
+ * where Enter or Space sorts: the grid stays one tab stop.
  */
 
 interface ResultGridProps {
@@ -37,7 +38,9 @@ interface ResultGridProps {
 }
 
 interface Sort { columns: DbResultColumn[]; col: number; dir: SortDir }
-interface Active { columns: DbResultColumn[]; row: number; col: number }
+/** The active cell, on a data row (index into `rows`, so it follows its record through a sort
+ *  or a Load more) or on the header (`data: -1`). */
+interface Active { columns: DbResultColumn[]; data: number; col: number }
 
 /** Longest text a cell renders; the CSS ellipsis hides the rest anyway. */
 const CELL_TEXT_MAX = 1000;
@@ -123,13 +126,22 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
   const [sortFor, setSort] = useState<Sort | null>(null);
   const sort = sortFor?.columns === columns ? sortFor : null;
   const [activeFor, setActive] = useState<Active | null>(null);
-  const active = activeFor?.columns === columns && activeFor.row < rows.length ? activeFor : null;
+  const active = activeFor?.columns === columns && activeFor.data < rows.length && activeFor.col < columns.length
+    ? activeFor : null;
 
   const order = useMemo(
     () => (sort ? sortOrder(rows, sort.col, sort.dir, columns[sort.col]?.numeric ?? false) : null),
     [rows, sort, columns],
   );
   const dataIndex = (view: number) => (order ? order[view] ?? view : view);
+  const viewOf = useMemo(() => {
+    if (!order) return null;
+    const inv = new Array<number>(order.length);
+    order.forEach((d, v) => { inv[d] = v; });
+    return inv;
+  }, [order]);
+  /** The active cell's view row: -1 on the header, null when nothing is active. */
+  const activeRow = active ? (active.data < 0 ? -1 : viewOf ? viewOf[active.data] ?? active.data : active.data) : null;
 
   const reported = useRef<readonly number[] | null>(null);
   const onSortChangeRef = useRef(onSortChange);
@@ -162,13 +174,22 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
   // Rows are estimate-sized only, so a density change must drop the cached sizes.
   useEffect(() => { virtualizer.measure(); }, [virtualizer, rowHeight]);
 
-  // Bring the active cell into view after a keyboard move or a click.
+  // Bring the active cell into view after a keyboard move or a click, never because rows
+  // arrived: a record that a Load more moves under a sort does not drag the viewport along.
+  const [moves, setMoves] = useState(0);
+  const latest = useRef<{ row: number | null; col: number }>({ row: null, col: 0 });
+  useEffect(() => { latest.current = { row: activeRow, col: active?.col ?? 0 }; });
   useEffect(() => {
-    if (!active) return;
-    virtualizer.scrollToIndex(active.row, { align: 'auto' });
-    const el = document.getElementById(cellId(idPrefix, active.row, active.col));
+    const { row, col } = latest.current;
+    if (moves === 0 || row === null) return;
+    if (row >= 0) virtualizer.scrollToIndex(row, { align: 'auto' });
+    const el = document.getElementById(cellId(idPrefix, row, col));
     el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [active, virtualizer, idPrefix]);
+  }, [moves, virtualizer, idPrefix]);
+  const moveTo = (row: number, col: number) => {
+    setActive({ columns, data: row < 0 ? -1 : dataIndex(row), col });
+    setMoves((m) => m + 1);
+  };
 
   const cycleSort = (col: number) => {
     if (!sort || sort.col !== col) setSort({ columns, col, dir: 'asc' });
@@ -185,7 +206,7 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
 
   const onMouseDown = (e: MouseEvent) => {
     const at = cellAt(e.target);
-    if (at) setActive({ columns, ...at });
+    if (at) moveTo(at.row, at.col);
   };
   const onDoubleClick = (e: MouseEvent) => {
     const at = cellAt(e.target);
@@ -197,28 +218,35 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
     const lastRow = rows.length - 1;
     const lastCol = columns.length - 1;
     const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / rowHeight) - 1);
-    const cur = active ?? { row: 0, col: 0 };
+    const cur = active && activeRow !== null ? { row: activeRow, col: active.col } : { row: 0, col: 0 };
+    const onHeader = cur.row < 0;
     const jump = e.metaKey || e.ctrlKey;
     let next: { row: number; col: number } | null = null;
     switch (e.key) {
       case 'ArrowDown': next = { row: jump ? lastRow : Math.min(lastRow, cur.row + (active ? 1 : 0)), col: cur.col }; break;
-      case 'ArrowUp': next = { row: jump ? 0 : Math.max(0, cur.row - 1), col: cur.col }; break;
+      case 'ArrowUp': next = { row: jump ? 0 : Math.max(-1, cur.row - 1), col: cur.col }; break;
       case 'ArrowRight': next = { row: cur.row, col: jump ? lastCol : Math.min(lastCol, cur.col + (active ? 1 : 0)) }; break;
       case 'ArrowLeft': next = { row: cur.row, col: jump ? 0 : Math.max(0, cur.col - 1) }; break;
       case 'Home': next = { row: jump ? 0 : cur.row, col: 0 }; break;
       case 'End': next = { row: jump ? lastRow : cur.row, col: lastCol }; break;
-      case 'PageDown': next = { row: Math.min(lastRow, cur.row + page), col: cur.col }; break;
+      case 'PageDown': next = { row: Math.min(lastRow, Math.max(0, cur.row) + page), col: cur.col }; break;
       case 'PageUp': next = { row: Math.max(0, cur.row - page), col: cur.col }; break;
       case 'Enter':
+      case ' ':
         if (!active) return;
-        e.preventDefault();
-        onOpenCell(dataIndex(active.row), active.col);
+        if (onHeader) {
+          e.preventDefault();
+          cycleSort(cur.col);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          onOpenCell(active.data, cur.col);
+        }
         return;
       default:
         return;
     }
     e.preventDefault();
-    setActive({ columns, ...next });
+    moveTo(next.row, next.col);
   };
 
   const empty = rows.length === 0;
@@ -233,7 +261,7 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
         aria-readonly
         aria-rowcount={rows.length + 1}
         aria-colcount={columns.length + 1}
-        aria-activedescendant={active ? cellId(idPrefix, active.row, active.col) : undefined}
+        aria-activedescendant={active && activeRow !== null ? cellId(idPrefix, activeRow, active.col) : undefined}
         className="argus-db-grid argus-scroll"
         data-empty={empty || undefined}
         style={{ scrollPaddingLeft: gutter }}
@@ -249,8 +277,10 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
               return (
                 <Tooltip key={i} content={c.name} detail={c.type} position="bottom">
                   <div
+                    id={cellId(idPrefix, -1, i)}
                     role="columnheader"
                     aria-colindex={i + 2}
+                    aria-selected={(activeRow === -1 && active?.col === i) || undefined}
                     aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}
                     className="argus-db-grid-head"
                     data-numeric={c.numeric || undefined}
@@ -272,7 +302,7 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
               height={rowHeight}
               template={template}
               numeric={numeric}
-              activeCol={active?.row === v.index ? active.col : -1}
+              activeCol={activeRow === v.index && active ? active.col : -1}
               idPrefix={idPrefix}
             />
           ))}
