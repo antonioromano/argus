@@ -1115,15 +1115,16 @@ export const api = {
   },
 
   listDbObjects: async (id: string, schema: string, kind: DbObjectKind, offset: number): Promise<DbPage<DbObjectInfo>> => {
-    const q = `kind=${encodeURIComponent(kind)}&offset=${encodeURIComponent(offset)}`;
-    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/objects?${q}`);
+    // Names go in the query, not the path: '..' would be collapsed as a dot-segment there.
+    const q = `schema=${encodeURIComponent(schema)}&kind=${encodeURIComponent(kind)}&offset=${encodeURIComponent(offset)}`;
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/objects?${q}`);
     return (await requireOk(res)).json();
   },
 
   /** 404 "Table not found." when it no longer exists. */
   describeDbTable: async (id: string, schema: string, table: string): Promise<DbTableDetail> => {
     const res = await authFetch(
-      `${API_BASE}/databases/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/objects/${encodeURIComponent(table)}`,
+      `${API_BASE}/databases/${encodeURIComponent(id)}/table?schema=${encodeURIComponent(schema)}&name=${encodeURIComponent(table)}`,
     );
     return (await requireOk(res)).json();
   },

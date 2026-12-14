@@ -50,10 +50,19 @@ describe('databases explorer api', () => {
     expect(calls[0].url).toBe('/api/databases/ds%2F1/schemas?offset=500');
     stub(200, { items: [], offset: 0, hasMore: false });
     await api.listDbObjects('ds', 'my schema', 'view', 0);
-    expect(calls[0].url).toBe('/api/databases/ds/schemas/my%20schema/objects?kind=view&offset=0');
+    expect(calls[0].url).toBe('/api/databases/ds/objects?schema=my%20schema&kind=view&offset=0');
     stub(200, { columns: [], indexes: [], foreignKeys: [] });
     await api.describeDbTable('ds', 'a/b', 't?x#y');
-    expect(calls[0].url).toBe('/api/databases/ds/schemas/a%2Fb/objects/t%3Fx%23y');
+    expect(calls[0].url).toBe('/api/databases/ds/table?schema=a%2Fb&name=t%3Fx%23y');
+  });
+
+  it('a schema or table name made only of dots travels in the query, never as a path dot-segment', async () => {
+    stub(200, { items: [], offset: 0, hasMore: false });
+    await api.listDbObjects('ds', '..', 'table', 0);
+    expect(calls[0].url).toBe('/api/databases/ds/objects?schema=..&kind=table&offset=0');
+    stub(200, { columns: [], indexes: [], foreignKeys: [] });
+    await api.describeDbTable('ds', '.', '...');
+    expect(calls[0].url).toBe('/api/databases/ds/table?schema=.&name=...');
   });
 
   it('a server error rejects with its message', async () => {

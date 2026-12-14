@@ -93,10 +93,20 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   });
 
   // Static paths ('workspace', 'tabs', 'test') are registered before '/:id…'.
-  router.get('/workspace', (_req, res) => {
-    const body: DbWorkspace = { tabs: tabs.list(), connections: connections.state() };
+  router.get('/workspace', asyncHandler(async (_req, res) => {
+    // A delete whose tab cleanup threw left tabs of a source that no longer
+    // exists: drop them here. A failure again only skips the write; the
+    // response is filtered either way and the next read tries again.
+    const orphans = new Set(tabs.list().filter((t) => !service.get(t.dataSourceId)).map((t) => t.dataSourceId));
+    for (const id of orphans) {
+      try { await tabs.removeForDataSource(id); } catch { /* retried on the next read */ }
+    }
+    const body: DbWorkspace = {
+      tabs: tabs.list().filter((t) => service.get(t.dataSourceId)),
+      connections: connections.state(),
+    };
     res.json(body);
-  });
+  }));
 
   router.post('/tabs', asyncHandler(async (req, res) => {
     const body = (req.body ?? {}) as Partial<DbOpenTabRequest>;
@@ -224,8 +234,12 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     }
   }));
 
-  router.get('/:id/schemas/:schema/objects', asyncHandler(async (req, res) => {
-    const { id, schema } = req.params;
+  // Schema and table names travel as query values, never path segments: a
+  // name made only of dots ('.', '..') is a dot-segment that URL parsing
+  // collapses even when percent-encoded, and Express decodes query values once.
+  router.get('/:id/objects', asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const schema = req.query.schema;
     const offset = parseOffset(req.query.offset);
     const kind = req.query.kind;
     if (offset === null) {
@@ -248,8 +262,9 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     }
   }));
 
-  router.get('/:id/schemas/:schema/objects/:name', asyncHandler(async (req, res) => {
-    const { id, schema, name } = req.params;
+  router.get('/:id/table', asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const { schema, name } = req.query;
     if (!isName(schema) || !isName(name)) {
       res.status(400).json({ error: 'Schema and table names must be 1 to 64 characters.' });
       return;

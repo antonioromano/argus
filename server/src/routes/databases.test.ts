@@ -146,7 +146,7 @@ const ROUTES: Array<[string, string, unknown?]> = [
   ['DELETE', '/abc'], ['POST', '/abc/test'], ['POST', '/test', input()],
   ['GET', '/workspace'], ['POST', '/tabs', { dataSourceId: 'abc', kind: 'console' }], ['DELETE', '/tabs/t1'],
   ['POST', '/abc/connect'], ['POST', '/abc/disconnect'], ['GET', '/abc/schemas'],
-  ['GET', '/abc/schemas/app/objects?kind=table'], ['GET', '/abc/schemas/app/objects/t1'],
+  ['GET', '/abc/objects?schema=app&kind=table'], ['GET', '/abc/table?schema=app&name=t1'],
 ];
 
 test('flag off → 404 on every route', async () => {
@@ -415,6 +415,19 @@ test('delete removes its tabs', async () => {
   assert.deepEqual(ws.connections, []);
 });
 
+test('a delete whose tab cleanup failed leaves no orphan: /workspace prunes tabs of unknown sources', async () => {
+  saved();
+  saved('other');
+  await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'console' });
+  await call('POST', '/tabs', { dataSourceId: 'other', kind: 'console' });
+  // The source is gone but its tabs were never removed (removeForDataSource threw).
+  items = items.filter((d) => d.id !== 'abc');
+  const ws = await (await call('GET', '/workspace')).json();
+  assert.deepEqual(ws.tabs.map((t: DbTab) => t.dataSourceId), ['other']);
+  assert.deepEqual(removedFor, ['abc']);
+  assert.deepEqual(tabSvc.list().map((t) => t.dataSourceId), ['other']);
+});
+
 test('create, update and delete each signal a data source change; failures do not', async () => {
   assert.equal((await call('POST', '/', input())).status, 201);
   assert.equal(dsChanged, 1);
@@ -450,7 +463,7 @@ test('bad offset → 400', async () => {
   saved();
   for (const o of ['-1', '1.5', 'abc', '', '1e3', '9007199254740993', '0x10']) {
     assert.equal((await call('GET', `/abc/schemas?offset=${o}`)).status, 400, o);
-    assert.equal((await call('GET', `/abc/schemas/app/objects?kind=table&offset=${o}`)).status, 400, o);
+    assert.equal((await call('GET', `/abc/objects?schema=app&kind=table&offset=${o}`)).status, 400, o);
   }
   assert.equal((await call('GET', '/abc/schemas?offset=1&offset=2')).status, 400);
   assert.equal(introspected.length, 0);
@@ -459,11 +472,11 @@ test('bad offset → 400', async () => {
 
 test('GET objects: kind table|view, else 400', async () => {
   saved();
-  const res = await call('GET', '/abc/schemas/app/objects?kind=view&offset=2');
+  const res = await call('GET', '/abc/objects?schema=app&kind=view&offset=2');
   assert.equal(res.status, 200);
   assert.deepEqual(introspected[0], { fn: 'listObjects', args: ['app', 'view', 2] });
-  for (const q of ['', '?kind=', '?kind=index', '?kind=table&kind=view']) {
-    assert.equal((await call('GET', `/abc/schemas/app/objects${q}`)).status, 400, q);
+  for (const q of ['', '&kind=', '&kind=index', '&kind=table&kind=view']) {
+    assert.equal((await call('GET', `/abc/objects?schema=app${q}`)).status, 400, q);
   }
   assert.equal(introspected.length, 1);
 });
@@ -471,27 +484,42 @@ test('GET objects: kind table|view, else 400', async () => {
 test('schema and table names over 64 characters → 400', async () => {
   saved();
   const long = 'x'.repeat(65);
-  assert.equal((await call('GET', `/abc/schemas/${long}/objects?kind=table`)).status, 400);
-  assert.equal((await call('GET', `/abc/schemas/${long}/objects/t1`)).status, 400);
-  assert.equal((await call('GET', `/abc/schemas/app/objects/${long}`)).status, 400);
-  assert.equal((await call('GET', `/abc/schemas/${'x'.repeat(64)}/objects/t1`)).status, 200);
+  assert.equal((await call('GET', `/abc/objects?schema=${long}&kind=table`)).status, 400);
+  assert.equal((await call('GET', `/abc/table?schema=${long}&name=t1`)).status, 400);
+  assert.equal((await call('GET', `/abc/table?schema=app&name=${long}`)).status, 400);
+  // Missing, empty, repeated or nested names are refused too.
+  for (const q of ['name=t1', 'schema=app', 'schema=&name=t1', 'schema=a&schema=b&name=t1', 'schema[x]=a&name=t1']) {
+    assert.equal((await call('GET', `/abc/table?${q}`)).status, 400, q);
+  }
+  assert.equal((await call('GET', '/abc/objects?kind=table')).status, 400);
+  assert.equal((await call('GET', `/abc/table?schema=${'x'.repeat(64)}&name=t1`)).status, 200);
   assert.equal(introspected.length, 1);
 });
 
 test('encoded table name reaches introspection decoded', async () => {
   saved('ds1');
-  const res = await call('GET', '/ds1/schemas/a%20b/objects/we%60ird');
+  const res = await call('GET', '/ds1/table?schema=a%20b&name=we%60ird');
   assert.equal(res.status, 200);
   assert.deepEqual(introspected, [{ fn: 'describeTable', args: ['a b', 'we`ird'] }]);
-  await call('GET', `/ds1/schemas/${encodeURIComponent('é/%_\'"')}/objects?kind=table`);
-  assert.deepEqual(introspected[1].args, ['é/%_\'"', 'table', 0]);
+  await call('GET', `/ds1/objects?schema=${encodeURIComponent('é/%_\'"&=?#')}&kind=table`);
+  assert.deepEqual(introspected[1].args, ['é/%_\'"&=?#', 'table', 0]);
+});
+
+test('names made only of dots reach introspection unchanged', async () => {
+  saved('ds1');
+  assert.equal((await call('GET', '/ds1/table?schema=..&name=.')).status, 200);
+  assert.equal((await call('GET', '/ds1/objects?schema=...&kind=view')).status, 200);
+  assert.deepEqual(introspected, [
+    { fn: 'describeTable', args: ['..', '.'] },
+    { fn: 'listObjects', args: ['...', 'view', 0] },
+  ]);
 });
 
 test('GET table detail: missing table → 404 Table not found.', async () => {
   saved();
   tableDetail = null;
-  const res = await call('GET', '/abc/schemas/app/objects/missing');
+  const res = await call('GET', '/abc/table?schema=app&name=missing');
   assert.equal(res.status, 404);
   assert.deepEqual(await res.json(), { error: 'Table not found.' });
-  assert.equal((await call('GET', '/zzz/schemas/app/objects/t1')).status, 404);
+  assert.equal((await call('GET', '/zzz/table?schema=app&name=t1')).status, 404);
 });
