@@ -124,3 +124,48 @@ test('mysql integration: console session stops at 501, kills a running statement
     await side.close();
   }
 });
+
+test('mysql integration: a console run settles when its connection is lost or the session is destroyed', { skip: !url, timeout: 20000 }, async () => {
+  const u = new URL(url!);
+  const opts = {
+    host: u.hostname, port: Number(u.port || 3306), user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password) || null, tls: 'off' as const, connectTimeoutMs: 10000,
+  };
+  const side = await mysqlDriver.connect(opts);
+  const kill = async (id: number) => { await side.query(`KILL QUERY ${Number(id)}`); };
+  const sink = { columns() {}, row: () => true };
+  const schema = `argus_it_l_${process.pid}`;
+  const big = `SELECT a.n, b.n FROM \`${schema}\`.t a, \`${schema}\`.t b`; // 25 000 000 rows, streamed
+  try {
+    await side.query(`CREATE DATABASE \`${schema}\``);
+    await side.query(`CREATE TABLE \`${schema}\`.t (n INT PRIMARY KEY)`);
+    await side.query('SET SESSION cte_max_recursion_depth = 10000');
+    await side.query(`INSERT INTO \`${schema}\`.t (n) WITH RECURSIVE c (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 5000) SELECT n FROM c`);
+    // KILL CONNECTION from another connection mid-stream: the run rejects (fatal), fast.
+    const s = await mysqlDriver.openSession(opts, { maxExecutionMs: 60000, readOnly: false });
+    let t0 = Date.now();
+    let first!: () => void;
+    const streaming = new Promise<void>((r) => { first = r; });
+    const p = s.run(big, [], { columns() {}, row: () => { first(); return true; } }, kill);
+    const rejected = assert.rejects(p, (e: Error & { fatal?: boolean }) => e.fatal === true);
+    await streaming;
+    await side.query(`KILL CONNECTION ${s.threadId}`);
+    await rejected;
+    assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
+    assert.equal(s.isOpen(), false);
+    await assert.rejects(s.run('SELECT 1', [], sink, kill), /closed/);
+    await s.close();
+
+    // destroy() mid-run (Task 4's cancel path behind a proxy) settles the run at once.
+    const s2 = await mysqlDriver.openSession(opts, { maxExecutionMs: 60000, readOnly: false });
+    t0 = Date.now();
+    const sleeping = assert.rejects(s2.run('SELECT SLEEP(30)', [], sink, kill), (e: Error & { fatal?: boolean }) => e.fatal === true);
+    setTimeout(() => s2.destroy(), 200);
+    await sleeping;
+    assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
+    await s2.close();
+  } finally {
+    await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
+    await side.close();
+  }
+});

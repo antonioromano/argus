@@ -567,13 +567,81 @@ test('a server error with no stop rejects with it, redacted, code kept', async (
   assert.equal(state.destroyed, 0);
 });
 
-test('a fatal error under a statement rejects and marks the session closed', async () => {
-  const { create, state } = fakeCore();
+// mysql2 delivers a fatal error under a streamed query only to the connection ('error', then
+// 'end'); the query emitter never fires. These emit on the connection, as mysql2 does.
+test('a fatal connection error mid-run rejects (redacted, fatal) and marks the session closed', async () => {
+  const { create, state, conn } = fakeCore();
   const s = await openMysqlSession(opts(), init, create);
   const p = s.run('SELECT 1', [], recordingSink().sink, async () => {});
-  state.queries[0].emit('error', Object.assign(sqlErr(0, 'PROTOCOL_CONNECTION_LOST'), { fatal: true }));
+  state.queries[0].emit('fields', [field('n')]);
+  conn.emit('error', Object.assign(sqlErr(0, 'PROTOCOL_CONNECTION_LOST', 'lost hunter2-pw'), { fatal: true }));
+  await assert.rejects(p, (e: Error & { fatal?: boolean; code?: string }) => {
+    assert.equal(e.message, 'lost ***');
+    assert.equal(e.code, 'PROTOCOL_CONNECTION_LOST');
+    assert.equal(e.fatal, true);
+    return true;
+  });
+  assert.equal(s.isOpen(), false);
+  assert.equal(conn.listenerCount('error'), 1, 'the run removes its listeners');
+  assert.equal(conn.listenerCount('end'), 1);
+});
+
+test('the connection ending mid-run rejects', async () => {
+  const { create, conn } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const p = s.run('SELECT SLEEP(30)', [], recordingSink().sink, async () => {});
+  conn.emit('end');
   await assert.rejects(p, (e: Error & { fatal?: boolean }) => e.fatal === true);
   assert.equal(s.isOpen(), false);
+});
+
+test('destroy() or close() mid-run rejects the run in flight', async () => {
+  for (const how of ['destroy', 'close'] as const) {
+    const { create } = fakeCore();
+    const s = await openMysqlSession(opts(), init, create);
+    const p = s.run('SELECT SLEEP(30)', [], recordingSink().sink, async () => {});
+    if (how === 'destroy') s.destroy(); else void s.close();
+    await assert.rejects(p, (e: Error & { fatal?: boolean }) => e.fatal === true, how);
+  }
+});
+
+test('run() after close rejects at once without sending the statement', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  await s.close();
+  await assert.rejects(s.run('SELECT 1', [], recordingSink().sink, async () => {}), /closed/);
+  assert.equal(state.queries.length, 0);
+});
+
+test('a connection lost after a stop still resolves stopped', async () => {
+  const { create, state, conn } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const p = s.run('SELECT * FROM big', [], recordingSink(1).sink, () => new Promise(() => {}));
+  state.queries[0].emit('fields', [field('n')]);
+  state.queries[0].emit('result', [1], 0);
+  conn.emit('error', Object.assign(sqlErr(0, 'PROTOCOL_CONNECTION_LOST'), { fatal: true }));
+  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+});
+
+test('a stalled kill times out after the connect timeout: destroy, resolve stopped', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts({ connectTimeoutMs: 50 }), init, create);
+  const t0 = Date.now();
+  const p = s.run('SELECT * FROM big', [], recordingSink(1).sink, () => new Promise(() => {}));
+  state.queries[0].emit('fields', [field('n')]);
+  state.queries[0].emit('result', [1], 0);
+  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(state.destroyed, 1);
+  assert.equal(s.isOpen(), false);
+});
+
+test('openMysqlSession rejects a bad maxExecutionMs before connecting', async () => {
+  for (const bad of [NaN, Infinity, 0, -1]) {
+    const { create, state } = fakeCore();
+    await assert.rejects(openMysqlSession(opts(), { maxExecutionMs: bad, readOnly: false }, create), /maxExecutionMs/);
+    assert.equal(state.cfg, undefined, String(bad));
+  }
 });
 
 test('close ends the connection; a stalled end falls back to destroy', async () => {

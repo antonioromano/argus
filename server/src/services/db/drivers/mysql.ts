@@ -161,6 +161,11 @@ function redacted(err: unknown, password: string | null): Error {
   return out;
 }
 
+/** A fatal error for a run whose connection went away (closed, destroyed or lost). */
+function connectionGone(message: string): Error {
+  return Object.assign(new Error(message), { fatal: true });
+}
+
 /**
  * A console session. Rows arrive as arrays (duplicate column names keep both values) with
  * dates, big numbers and JSON as the server's literal text, so the cell encoder never sees a
@@ -176,6 +181,9 @@ export async function openMysqlSession(
   init: DbSessionInit,
   create: (cfg: ConnectionOptions) => CoreConn = createCoreConnection,
 ): Promise<DbSession> {
+  if (!Number.isFinite(init.maxExecutionMs) || init.maxExecutionMs <= 0) {
+    throw new Error(`maxExecutionMs must be a positive number of milliseconds (got ${init.maxExecutionMs}).`);
+  }
   const conn = create({
     ...buildMysqlConfig(opts),
     charset: 'utf8mb4',
@@ -187,10 +195,18 @@ export async function openMysqlSession(
     multipleStatements: false,
   });
   let open = true;
+  /** Settles the run in flight when the session is closed or destroyed under it. */
+  let abortRun: ((err: Error) => void) | null = null;
   // Never an uncaught 'error' event (this runs in Electron main); never log options.
+  // A run in flight adds its own listeners: mysql2 reports a fatal error under a streamed query
+  // only here, never on the query.
   conn.on('error', (err: DriverError) => { if (err?.fatal) open = false; });
   conn.on('end', () => { open = false; });
-  const destroy = () => { open = false; conn.destroy(); };
+  const destroy = () => {
+    open = false;
+    conn.destroy();
+    abortRun?.(connectionGone('The session was closed.'));
+  };
 
   const exec = (sql: string) => new Promise<unknown>((resolve, reject) => {
     conn.query(sql, (err: unknown, rows: unknown) => (err ? reject(err) : resolve(rows)));
@@ -199,7 +215,7 @@ export async function openMysqlSession(
   let canKill = false;
   try {
     await withDeadline((async () => {
-      await exec(`SET SESSION max_execution_time = ${Math.max(0, Math.floor(init.maxExecutionMs))}`).catch((err: DriverError) => {
+      await exec(`SET SESSION max_execution_time = ${Math.floor(init.maxExecutionMs)}`).catch((err: DriverError) => {
         if (err?.errno !== ER_UNKNOWN_SYSTEM_VARIABLE) throw err;
       });
       if (init.readOnly) await exec('SET SESSION TRANSACTION READ ONLY');
@@ -217,11 +233,19 @@ export async function openMysqlSession(
     canKill,
     serverVersion: () => version,
     isOpen: () => open,
-    run: (sql, params, sink, kill) => runStatement(conn, {
-      sql, params, sink, kill, canKill, destroy, onFatal: () => { open = false; }, password: opts.password,
-    }),
+    run: (sql, params, sink, kill) => {
+      if (!open) return Promise.reject(connectionGone('The session is closed.'));
+      return runStatement(conn, {
+        sql, params, sink, kill, canKill, destroy,
+        killTimeoutMs: opts.connectTimeoutMs,
+        password: opts.password,
+        onFatal: () => { open = false; },
+        setAbort: (fn) => { abortRun = fn; },
+      });
+    },
     close: async () => {
       open = false;
+      abortRun?.(connectionGone('The session was closed.'));
       await withDeadline(new Promise<void>((resolve, reject) => conn.end((err) => (err ? reject(err) : resolve()))), 1000, 'close timed out')
         .catch(() => conn.destroy());
     },
@@ -236,31 +260,60 @@ interface RunArgs {
   kill: (threadId: number) => Promise<void>;
   canKill: boolean;
   destroy: () => void;
-  /** The connection died under the statement (mysql2 `fatal`): the session is no longer usable. */
-  onFatal: () => void;
+  /** A kill that has not landed by then counts as failed. */
+  killTimeoutMs: number;
   password: string | null;
+  /** The connection died under the statement: the session is no longer usable. */
+  onFatal: () => void;
+  /** Registers (and, with null, clears) the session's handle on this run. */
+  setAbort: (fn: ((err: Error) => void) | null) => void;
 }
 
 /**
  * Streams one statement. Only the first result set reaches the sink (a CALL may return more).
- * When the sink returns false: pause the socket, KILL QUERY on the side connection, resume to
- * drain what is left (dropped), and resolve `stopped` only once the kill has landed, whether the
- * statement then ends with ER_QUERY_INTERRUPTED or normally, so a late KILL never reaches the
- * next statement. A failed kill, or a session that cannot be killed by id, destroys the
- * connection and resolves `stopped` at once.
+ * When the sink returns false: pause the socket, KILL QUERY on the side connection (bounded by
+ * `killTimeoutMs`), resume to drain what is left (dropped), and resolve `stopped` only once the
+ * kill has landed, whether the statement then ends with ER_QUERY_INTERRUPTED or normally, so a
+ * late KILL never reaches the next statement. A failed or stalled kill, or a session that cannot
+ * be killed by id, destroys the connection and resolves `stopped` at once.
+ *
+ * The run always settles: a lost connection ('error' / 'end' on the connection, where mysql2
+ * reports it for a streamed query) or the session closing under it rejects with a fatal error,
+ * or resolves `stopped` when a stop was already under way.
  */
 function runStatement(conn: CoreConn, a: RunArgs): Promise<DbRunOutcome> {
   return new Promise<DbRunOutcome>((resolve, reject) => {
     let settled = false;
-    const settle = (fn: () => void) => { if (!settled) { settled = true; fn(); } };
-    const stoppedOutcome = () => settle(() => (sinkError === undefined ? resolve({ kind: 'rows', stopped: true }) : reject(sinkError)));
-
-    let fieldsSeen = 0;
-    let rowSet = -1; // index of the result set that reaches the sink
-    let header: { affectedRows?: number; info?: string } | null = null;
     let stopped = false;
     let killing: Promise<void> = Promise.resolve();
     let sinkError: unknown;
+
+    const onConnError = (err: unknown) => {
+      a.onFatal();
+      fail(Object.assign(redacted(err, a.password), { fatal: true }));
+    };
+    const onConnEnd = () => {
+      a.onFatal();
+      fail(connectionGone('The connection to the server was lost.'));
+    };
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      conn.removeListener('error', onConnError);
+      conn.removeListener('end', onConnEnd);
+      a.setAbort(null);
+      fn();
+    };
+    const stoppedOutcome = () => settle(() => (sinkError === undefined ? resolve({ kind: 'rows', stopped: true }) : reject(sinkError)));
+    /** The connection is gone: nothing more will arrive, so do not wait for the kill either. */
+    function fail(err: Error) {
+      if (stopped) stoppedOutcome();
+      else settle(() => reject(err));
+    }
+    conn.on('error', onConnError);
+    conn.on('end', onConnEnd);
+    a.setAbort(fail);
+
     // A throwing sink must not become an uncaught exception in an event handler: stop, then reject.
     const toSink = (fn: () => boolean | void): boolean => {
       try {
@@ -271,16 +324,20 @@ function runStatement(conn: CoreConn, a: RunArgs): Promise<DbRunOutcome> {
       }
     };
 
+    let fieldsSeen = 0;
+    let rowSet = -1; // index of the result set that reaches the sink
+    let header: { affectedRows?: number; info?: string } | null = null;
+
     const stop = () => {
       stopped = true;
       if (!a.canKill) {
-        a.destroy();
+        a.destroy(); // settles this run as stopped through the abort handle
         stoppedOutcome();
         return;
       }
       conn.pause();
       killing = Promise.resolve()
-        .then(() => a.kill(conn.threadId))
+        .then(() => withDeadline(a.kill(conn.threadId), a.killTimeoutMs, 'KILL QUERY timed out'))
         .then(() => conn.resume(), () => { a.destroy(); stoppedOutcome(); });
     };
 
