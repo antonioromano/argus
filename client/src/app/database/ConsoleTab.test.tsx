@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
 import { ConsoleTab } from './ConsoleTab.js';
 import { RunStore } from './runStore.js';
+import { contributedCommands } from '../../commands/registry.js';
 
 /** What the last render handed the editor; the mock is a textarea plus these callbacks. */
 interface EditorProps {
@@ -231,5 +232,39 @@ describe('ConsoleTab', () => {
     await settle();
     type('x'.repeat(262145));
     expect(container.textContent).toContain('This console is too long to save.');
+  });
+
+  it('only the visible console contributes palette commands, and they run that console', async () => {
+    const tab2: DbTab = { ...tab, id: 't2', title: 'Console 2' };
+    const store2 = new RunStore(socket as never, 't2', 'w1');
+    const both = (visible: 't1' | 't2') => act(() => root.render(
+      <>
+        <ConsoleTab tab={tab} dataSource={ds} owner="w1" store={store} windowId="w1" visible={visible === 't1'} />
+        <ConsoleTab tab={tab2} dataSource={ds} owner="w1" store={store2} windowId="w1" visible={visible === 't2'} />
+      </>,
+    ));
+    both('t1');
+    await settle();
+    const runStatement = () => contributedCommands().filter((c) => c.id === 'database:run-all');
+    expect(runStatement()).toHaveLength(1);
+    act(() => runStatement()[0].run());
+    expect(socket.emit.mock.calls.filter((c) => c[0] === 'db:run').map((c) => (c[1] as { tabId: string }).tabId)).toEqual(['t1']);
+    both('t2');
+    await settle();
+    expect(runStatement()).toHaveLength(1);
+    act(() => runStatement()[0].run());
+    expect(socket.emit.mock.calls.filter((c) => c[0] === 'db:run').map((c) => (c[1] as { tabId: string }).tabId)).toEqual(['t1', 't2']);
+    act(() => root.render(<></>));
+    expect(runStatement()).toHaveLength(0);
+  });
+
+  it('a hidden console keeps its prod confirmation sheet closed until shown', async () => {
+    render('w1', false);
+    await settle();
+    act(() => { void store.run(['UPDATE t SET a = 1']); });
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: ['UPDATE t SET a = 1'] } });
+    expect(document.body.textContent).not.toContain('Run on prod-db?');
+    render('w1', true);
+    expect(document.body.textContent).toContain('Run on prod-db?');
   });
 });

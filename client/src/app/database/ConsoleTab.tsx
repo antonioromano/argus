@@ -32,6 +32,7 @@ import { useConsoleText } from './useConsoleText.js';
  * Show here instead.
  */
 
+const NO_COMMANDS: readonly Command[] = [];
 const SHEET_STATEMENTS = 5;
 const SHEET_STATEMENT_CHARS = 120;
 const RUN_KEY = 'mod+enter';
@@ -62,7 +63,10 @@ interface ConsoleTabProps {
   owner: string | undefined;
   store: RunStore;
   windowId: string;
-  /** The tab is on screen in this window. Default true (the surface mounts the active tab only). */
+  /**
+   * The tab is on screen in this window. The surface keeps visited consoles mounted but hidden,
+   * so only the visible one claims, contributes palette commands and shows its sheet. Default true.
+   */
   visible?: boolean;
 }
 
@@ -133,7 +137,8 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
       icon: Square, source: 'database', when: busy, run: cancel,
     },
   ], [editable, busy, runCurrent, runAll, cancel]);
-  useRegisterCommands('database-console', commands);
+  // One key per console: a hidden one contributes nothing and can't replace the visible one's.
+  useRegisterCommands(`database-console:${tab.id}`, visible ? commands : NO_COMMANDS);
 
   // The elapsed time of the run in progress, ticking.
   const [tick, setTick] = useState<{ runId: string; ms: number } | null>(null);
@@ -205,7 +210,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         <ResultsPanel dataSourceId={dataSource.id} store={store} />
       </div>
       <AlertSheet
-        isOpen={!!pending}
+        isOpen={!!pending && visible}
         title={`Run on ${pending?.target ?? dataSource.name}?`}
         message={pending ? confirmMessage(pending) : ''}
         confirmLabel="Run"

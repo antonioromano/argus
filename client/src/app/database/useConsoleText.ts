@@ -50,6 +50,10 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
   const chain = useRef<Promise<void>>(Promise.resolve());
   const loadSeq = useRef(0);
   const alive = useRef(true);
+  /** The text on screen came from a load (or this window's own edits since). */
+  const loaded = useRef(false);
+  const elsewhere = useRef(ownedElsewhere);
+  useEffect(() => { elsewhere.current = ownedElsewhere; }, [ownedElsewhere]);
 
   /** Fetches the text; the caller shows `loading` first (state is only set once it answers). */
   const load = useCallback((): Promise<void> => {
@@ -60,6 +64,7 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
         setError(next.error);
       } else {
         setError(null);
+        loaded.current = true;
         setTextState(next.text);
         setTooLong(utf8Bytes(next.text) > CONSOLE_TEXT_MAX_BYTES);
       }
@@ -110,15 +115,17 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
     timer.current = setTimeout(() => { void save(); }, CONSOLE_SAVE_DEBOUNCE_MS);
   }, [save]);
 
+  /**
+   * Takes the console. Never shows Loading on its own (that would unmount the editor and lose
+   * its undo, cursor and scroll): only when the text must be fetched again, because it never
+   * loaded or another window may have changed it.
+   */
   const claim = useCallback(async () => {
-    setLoading(true);
+    const stale = !loaded.current || elsewhere.current;
     try {
       await api.claimDbConsole(tabId, windowId);
     } catch (err) {
-      if (alive.current) {
-        setLoading(false);
-        toastError(err, 'Couldn’t show the console here');
-      }
+      if (alive.current) toastError(err, 'Couldn’t show the console here');
       return;
     }
     if (!alive.current) return;
@@ -127,7 +134,10 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
     const mine = pending.current ?? rejected.current;
     rejected.current = null;
     if (mine === null) {
-      await load();
+      if (stale) {
+        setLoading(true);
+        await load();
+      }
       return;
     }
     // Edits this window never got to save win (last window wins): keep them on screen, send them,

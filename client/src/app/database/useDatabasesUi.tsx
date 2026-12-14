@@ -211,6 +211,10 @@ export function useDatabasesUi(
   useEffect(() => { registryRef.current = registry; });
   const tabsRef = useRef(tabs);
   useEffect(() => { tabsRef.current = tabs; });
+  /**
+   * Frees the run stores of tabs that are closed or whose results can't load more (Disconnect):
+   * their runs are cancelled and their listeners removed. A later storeFor starts a fresh store.
+   */
   const dropRuns = useCallback((tabIds: readonly string[]) => {
     const r = registryRef.current;
     if (r) for (const id of tabIds) r.drop(id);
@@ -424,8 +428,9 @@ export function useDatabasesUi(
         dataSource={activeDs}
         connection={connections.find((c) => c.dataSourceId === activeDs.id)}
         treeStore={storeOf(activeDs.id)}
-        store={registry.storeFor(activeTab.id)}
-        owner={owners[activeTab.id]}
+        // storeFor in render only looks up (or creates once) a tab's store; dropRuns frees it.
+        storeFor={(tabId) => registry.storeFor(tabId)}
+        owners={owners}
         windowId={windowId}
         onSelectTab={(t) => showDatabase(t.id)}
         onCloseTab={(t) => { void closeDbTab(t); }}

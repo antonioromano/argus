@@ -6,11 +6,17 @@ import { DatabaseSurface } from './DatabaseSurface.js';
 import { RunStore } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
 
-vi.mock('./ConsoleTab.js', () => ({
-  ConsoleTab: (p: { tab: { id: string }; owner?: string; windowId: string }) => (
-    <div data-testid="console-tab" data-tab={p.tab.id} data-owner={p.owner} data-window={p.windowId} />
-  ),
-}));
+/** The console mock counts its mounts: a remount would be a new Monaco editor. */
+const consoleMounts = vi.hoisted(() => new Map<string, number>());
+vi.mock('./ConsoleTab.js', async () => {
+  const { useEffect } = await import('react');
+  return {
+    ConsoleTab: (p: { tab: { id: string }; owner?: string; windowId: string; visible?: boolean }) => {
+      useEffect(() => { consoleMounts.set(p.tab.id, (consoleMounts.get(p.tab.id) ?? 0) + 1); }, [p.tab.id]);
+      return <div data-testid="console-tab" data-tab={p.tab.id} data-owner={p.owner} data-window={p.windowId} data-visible={String(p.visible)} />;
+    },
+  };
+});
 vi.mock('./TableTab.js', () => ({
   TableTab: (p: { tab: { id: string }; paused?: boolean }) => (
     <div data-testid="table-tab" data-tab={p.tab.id} data-paused={p.paused ? 'true' : undefined} />
@@ -34,8 +40,13 @@ const store = () => new SchemaTreeStore({
   table: vi.fn(async () => ({ columns: [], indexes: [], foreignKeys: [] })),
 });
 
+const stores = new Map<string, RunStore>();
+const storeFor = (id: string) => { if (!stores.has(id)) stores.set(id, runStore()); return stores.get(id)!; };
+
 let container: HTMLDivElement; let root: Root;
 beforeEach(() => {
+  consoleMounts.clear();
+  stores.clear();
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
@@ -49,20 +60,20 @@ const tabs = [
   tab('orders', { dataSourceId: 'prod', kind: 'table', schema: 'shop', table: 'orders' }),
 ];
 
-async function render(activeId: string, connection?: DbConnectionState) {
+async function render(activeId: string, connection?: DbConnectionState, list: DbTab[] = tabs) {
   const h = { onSelectTab: vi.fn(), onCloseTab: vi.fn(), onOpenTable: vi.fn(), onNewConsole: vi.fn() };
-  const active = tabs.find((t) => t.id === activeId)!;
+  const active = list.find((t) => t.id === activeId)!;
   await act(async () => {
     root.render(
       <DatabaseSurface
-        tabs={tabs}
+        tabs={list}
         dataSources={sources}
         activeTab={active}
         dataSource={sources.find((s) => s.id === active.dataSourceId)!}
         connection={connection}
         treeStore={store()}
-        store={runStore()}
-        owner="w2"
+        storeFor={storeFor}
+        owners={{ 'Console 1': 'w2' }}
         windowId="w1"
         {...h}
       />,
@@ -113,6 +124,43 @@ describe('DatabaseSurface', () => {
     expect(container.textContent).not.toContain('Consoles aren’t here yet');
     expect(container.querySelector('[data-testid="db-breadcrumb"]')!.textContent).toContain('local › Console 1');
     expect(container.querySelector('[data-testid="db-breadcrumb"]')!.hasAttribute('data-prod')).toBe(false);
+  });
+
+  it('a visited console stays mounted, hidden and inert, while another tab shows', async () => {
+    const list = [...tabs, tab('Console 2')];
+    await render('Console 1', undefined, list);
+    const first = container.querySelector('[data-tab="Console 1"]');
+    await render('users', undefined, list);
+    await render('Console 2', undefined, list);
+    await render('Console 1', undefined, list);
+    // The same element, mounted once: Monaco keeps its undo, cursor and scroll.
+    expect(container.querySelector('[data-tab="Console 1"]')).toBe(first);
+    expect(consoleMounts.get('Console 1')).toBe(1);
+    expect(consoleMounts.get('Console 2')).toBe(1);
+    const slots = [...container.querySelectorAll<HTMLElement>('[data-testid="db-console-slot"]')];
+    expect(slots).toHaveLength(2);
+    const [one, two] = slots;
+    expect(one.hasAttribute('data-hidden')).toBe(false);
+    expect(one.hasAttribute('inert')).toBe(false);
+    expect(two.hasAttribute('data-hidden')).toBe(true);
+    expect(two.hasAttribute('inert')).toBe(true);
+    expect(container.querySelector('[data-tab="Console 1"]')!.getAttribute('data-visible')).toBe('true');
+    expect(container.querySelector('[data-tab="Console 2"]')!.getAttribute('data-visible')).toBe('false');
+    // Each body gets its own store and owner.
+    expect(stores.has('Console 2')).toBe(true);
+  });
+
+  it('a table tab hides every console; closing a console frees its body', async () => {
+    const list = [...tabs, tab('Console 2')];
+    await render('Console 2', undefined, list);
+    await render('users', undefined, list);
+    expect(container.querySelector('[data-testid="table-tab"]')).not.toBeNull();
+    expect(container.querySelector('[data-tab="Console 2"]')!.getAttribute('data-visible')).toBe('false');
+    await render('users', undefined, list.filter((t) => t.id !== 'Console 2'));
+    expect(container.querySelector('[data-tab="Console 2"]')).toBeNull();
+    // Opened again later, it mounts afresh.
+    await render('Console 2', undefined, list);
+    expect(consoleMounts.get('Console 2')).toBe(2);
   });
 
   it('a table tab shows the table tab', async () => {
@@ -168,7 +216,7 @@ describe('DatabaseSurface', () => {
       root.render(
         <DatabaseSurface
           tabs={tabs} dataSources={sources} activeTab={active} dataSource={sources[0]} treeStore={store()}
-          store={runStore()} owner={undefined} windowId="w1"
+          storeFor={storeFor} owners={{}} windowId="w1"
           tree={{ state: 'idle', onConnect }}
           onSelectTab={vi.fn()} onCloseTab={vi.fn()} onOpenTable={vi.fn()} onNewConsole={vi.fn()}
         />,

@@ -3775,7 +3775,10 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
   padding: var(--s-1);
   border-right: var(--hairline) solid var(--line-2);
 }
-.argus-db-tab-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.argus-db-tab-body { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+/* Every visited console stays mounted (Monaco keeps undo, cursor and scroll); only the active one shows. */
+.argus-db-console-slot { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; }
+.argus-db-console-slot[data-hidden] { visibility: hidden; }
 .argus-db-statusrow {
   flex-shrink: 0;
   padding: var(--s-1) var(--s-4);

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plug, Unplug } from 'lucide-react';
 import type { DataSourceView, DbConnectionState, DbTab } from '@argus/shared';
 import { EmptyState, ErrorState, InlineErrorState, LoadingState } from '../../components/primitives/States.js';
@@ -25,10 +25,10 @@ interface DatabaseSurfaceProps {
   connection?: DbConnectionState;
   /** The active data source's schema tree. */
   treeStore: SchemaTreeStore;
-  /** The active tab's results (the window's DbRunRegistry keeps them across tab switches). */
-  store: RunStore;
-  /** The window that owns the active console (workspace `owners`), if any. */
-  owner: string | undefined;
+  /** A tab's results (the window's DbRunRegistry keeps them across tab switches). */
+  storeFor: (tabId: string) => RunStore;
+  /** The window that owns each console (workspace `owners`). */
+  owners: Readonly<Record<string, string>>;
   /** This window's id. */
   windowId: string;
   onSelectTab: (tab: DbTab) => void;
@@ -52,15 +52,22 @@ export type TreeMode =
  * with PROD for a prod source), the schema tree beside the tab body, and a
  * status row. Native terminal overlays are hidden while it is mounted.
  *
- * The tab body is keyed by the tab: switching tabs remounts only the body, and the results stay
- * in the run store. It is mounted only while this surface shows the tab, so the console's
- * visibility (its ownership claim, F14) is its mount.
+ * A table tab's body is keyed by the tab: switching remounts it, and its rows stay in the run
+ * store. A console's body stays mounted once visited (DataGrip parity: the editor keeps its undo
+ * history, cursor and scroll), hidden with visibility + inert like the Sessions surface; only the
+ * active one is `visible` (it claims ownership, F14, and owns the palette commands). A closed
+ * console's body is freed. Leaving the surface unmounts them all.
  */
 export function DatabaseSurface({
-  tabs, dataSources, activeTab, dataSource, connection, treeStore, store, owner, windowId,
+  tabs, dataSources, activeTab, dataSource, connection, treeStore, storeFor, owners, windowId,
   onSelectTab, onCloseTab, onOpenTable, onNewConsole, tree = { state: 'live' },
 }: DatabaseSurfaceProps) {
   useOverlaySuppression('all');
+  // Consoles visited while on this surface, in visit order; a closed one drops out.
+  const [visited, setVisited] = useState<readonly string[]>([]);
+  let mounted = visited.filter((id) => tabs.some((t) => t.id === id && t.kind === 'console'));
+  if (activeTab.kind === 'console' && !mounted.includes(activeTab.id)) mounted = [...mounted, activeTab.id];
+  if (mounted.length !== visited.length || mounted.some((id, i) => id !== visited[i])) setVisited(mounted);
   const rootRef = useRef<HTMLDivElement>(null);
   // On the way in, focus lands on the active tab (or the tree without one).
   useEffect(() => {
@@ -120,11 +127,20 @@ export function DatabaseSurface({
           )}
         </aside>
         <div className="argus-db-tab-body" role="tabpanel" aria-label={activeTab.title}>
-          {isTable ? (
-            <TableTab key={activeTab.id} tab={activeTab} dataSource={dataSource} store={store} paused={tree.state === 'idle'} />
-          ) : (
-            <ConsoleTab key={activeTab.id} tab={activeTab} dataSource={dataSource} owner={owner} store={store} windowId={windowId} />
+          {isTable && (
+            <TableTab key={activeTab.id} tab={activeTab} dataSource={dataSource} store={storeFor(activeTab.id)} paused={tree.state === 'idle'} />
           )}
+          {mounted.map((id) => {
+            const tab = tabs.find((t) => t.id === id);
+            const ds = tab && dataSources.find((d) => d.id === tab.dataSourceId);
+            if (!tab || !ds) return null;
+            const shown = id === activeTab.id;
+            return (
+              <div key={id} className="argus-db-console-slot" data-testid="db-console-slot" data-hidden={!shown || undefined} inert={!shown || undefined}>
+                <ConsoleTab tab={tab} dataSource={ds} owner={owners[id]} store={storeFor(id)} windowId={windowId} visible={shown} />
+              </div>
+            );
+          })}
         </div>
       </div>
       <Row gap={2} className="argus-db-statusrow" data-testid="db-status">

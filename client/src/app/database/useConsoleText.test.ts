@@ -14,9 +14,11 @@ vi.mock('../../errors/toastError.js', () => ({ toastError: vi.fn() }));
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
 const box = {} as { cur: ReturnType<typeof useConsoleText> };
+/** Every `loading` value a render committed. */
+const loadingSeen: boolean[] = [];
 function Probe({ owner }: { owner?: string | null }) {
   const v = useConsoleText('t1', 'w1', owner);
-  useEffect(() => { box.cur = v; });
+  useEffect(() => { box.cur = v; loadingSeen.push(v.loading); });
   return null;
 }
 
@@ -180,6 +182,30 @@ describe('useConsoleText', () => {
     act(() => { vi.advanceTimersByTime(1000); });
     await flush();
     expect(mocks.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('a claim of a loaded console with nothing pending neither reloads nor shows Loading (keeps Monaco)', async () => {
+    render(undefined);
+    await flush();
+    expect(box.cur.loading).toBe(false);
+    mocks.get.mockClear();
+    loadingSeen.length = 0;
+    await act(async () => { await box.cur.claim(); });
+    await flush();
+    expect(mocks.claim).toHaveBeenCalledWith('t1', 'w1');
+    expect(mocks.get).not.toHaveBeenCalled();
+    expect(loadingSeen).not.toContain(true);
+    expect(box.cur.text).toBe('SELECT 1;');
+  });
+
+  it('a claim that fails leaves a loaded console as it was', async () => {
+    render(undefined);
+    await flush();
+    loadingSeen.length = 0;
+    mocks.claim.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await box.cur.claim(); });
+    expect(loadingSeen).not.toContain(true);
+    expect(box.cur.loading).toBe(false);
   });
 
   it('no owner (a new console) is not owned elsewhere', async () => {
