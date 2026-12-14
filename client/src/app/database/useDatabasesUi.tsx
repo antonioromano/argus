@@ -12,7 +12,8 @@ import { DatabasesSection } from './DatabasesSection.js';
 import { DataSourceSheet } from './DataSourceSheet.js';
 import { DataSourcePicker } from './DataSourcePicker.js';
 
-type SheetState = { initial?: DataSourceView; autoTest?: boolean };
+/** `opening` counts openings, so reopening the same source (Test Connection again) remounts the sheet. */
+type SheetState = { initial?: DataSourceView; autoTest?: boolean; opening: number };
 
 /**
  * Databases beta wiring for the app shell: the sidebar section, the data
@@ -28,9 +29,12 @@ export function useDatabasesUi(enabled: boolean): { section: ReactNode; overlays
   const [pendingDelete, setPendingDelete] = useState<DataSourceView | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const openNew = useCallback(() => setSheet({}), []);
-  const openEdit = useCallback((ds: DataSourceView) => setSheet({ initial: ds }), []);
-  const openTest = useCallback((ds: DataSourceView) => setSheet({ initial: ds, autoTest: true }), []);
+  const openNew = useCallback(() => setSheet((p) => ({ opening: (p?.opening ?? 0) + 1 })), []);
+  const openEdit = useCallback((ds: DataSourceView) => setSheet((p) => ({ initial: ds, opening: (p?.opening ?? 0) + 1 })), []);
+  const openTest = useCallback(
+    (ds: DataSourceView) => setSheet((p) => ({ initial: ds, autoTest: true, opening: (p?.opening ?? 0) + 1 })),
+    [],
+  );
 
   const commands = useMemo<readonly Command[]>(() => (enabled ? [
     {
@@ -90,8 +94,9 @@ export function useDatabasesUi(enabled: boolean): { section: ReactNode; overlays
     <>
       {sheet && (
         <DataSourceSheet
-          // A new key per opening: the form starts from `initial` every time.
-          key={sheet.initial?.id ?? 'new'}
+          // A new key per opening: the form starts from `initial` every time,
+          // and Test Connection on the source already open runs the test again.
+          key={`${sheet.initial?.id ?? 'new'}:${sheet.opening}`}
           initial={sheet.initial}
           autoTest={sheet.autoTest}
           create={create}

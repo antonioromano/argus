@@ -5,10 +5,10 @@ import type { DataSourceView } from '@argus/shared';
 import { contributedCommands } from '../../commands/registry.js';
 import { useDatabasesUi } from './useDatabasesUi.js';
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn() }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn(), test: vi.fn() }));
 vi.mock('../../services/api.js', async (orig) => ({
   ...(await orig<typeof import('../../services/api.js')>()),
-  api: { listDataSources: mocks.list, deleteDataSource: mocks.remove, testDataSourceInput: vi.fn() },
+  api: { listDataSources: mocks.list, deleteDataSource: mocks.remove, testDataSourceInput: mocks.test },
 }));
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
@@ -28,6 +28,7 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   mocks.list.mockReset().mockResolvedValue([]);
   mocks.remove.mockReset().mockResolvedValue(undefined);
+  mocks.test.mockReset().mockResolvedValue({ ok: true, steps: [], serverVersion: '8.0' });
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
 });
@@ -83,5 +84,23 @@ describe('useDatabasesUi', () => {
     await flush();
     expect(mocks.remove).toHaveBeenCalledWith('Staging');
     expect(container.querySelector('[data-testid="datasource-row"]')).toBeNull();
+  });
+
+  it('Test Connection runs the test again when that source’s sheet is already open', async () => {
+    mocks.list.mockResolvedValue([view('Staging')]);
+    await act(async () => { root.render(<Host enabled />); });
+    await flush();
+    const testFromMenu = async () => {
+      const row = container.querySelector('[data-testid="datasource-row"]')!;
+      act(() => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 1, clientY: 1 })); });
+      await act(async () => {
+        ([...document.querySelectorAll('[role="menuitem"]')].find((e) => e.textContent?.trim() === 'Test Connection') as HTMLElement).click();
+      });
+      await flush();
+    };
+    await testFromMenu();
+    expect(mocks.test).toHaveBeenCalledTimes(1);
+    await testFromMenu();
+    expect(mocks.test).toHaveBeenCalledTimes(2);
   });
 });
