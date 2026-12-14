@@ -52,7 +52,12 @@ export interface TreeLoad<T> {
   /** The last Show more failed; the pages already loaded stay. */
   moreError?: unknown;
 }
-export interface Paged<T> { items: T[]; hasMore: boolean }
+export interface Paged<T> {
+  items: T[];
+  hasMore: boolean;
+  /** Where the next page starts: the offsets the server returned, not `items.length` (dedup drops repeats). */
+  nextOffset: number;
+}
 
 export interface SchemaTreeState {
   expanded: ReadonlySet<TreeNodeKey>;
@@ -115,7 +120,7 @@ export class SchemaTreeStore {
     try {
       const p = await this.fetchers.schemas(0);
       if (gen !== this.gen) return;
-      this.set({ schemas: { status: 'ready', data: { items: p.items, hasMore: p.hasMore } } });
+      this.set({ schemas: { status: 'ready', data: { items: p.items, hasMore: p.hasMore, nextOffset: p.items.length } } });
     } catch (error) {
       if (gen !== this.gen) return;
       this.set({ schemas: { status: 'error', error } });
@@ -139,7 +144,7 @@ export class SchemaTreeStore {
     try {
       const p = await this.fetchers.objects(schema, kind, 0);
       if (gen !== this.gen) return;
-      this.setObjects(key, { status: 'ready', data: { items: p.items, hasMore: p.hasMore } });
+      this.setObjects(key, { status: 'ready', data: { items: p.items, hasMore: p.hasMore, nextOffset: p.items.length } });
     } catch (error) {
       if (gen !== this.gen) return;
       this.setObjects(key, { status: 'error', error });
@@ -190,11 +195,13 @@ export class SchemaTreeStore {
       if (cur.status !== 'ready' || !cur.data?.hasMore || cur.loadingMore) return;
       this.set({ schemas: { ...cur, loadingMore: true, moreError: undefined } });
       try {
-        const p = await this.fetchers.schemas(cur.data.items.length);
+        const offset = cur.data.nextOffset;
+        const p = await this.fetchers.schemas(offset);
         if (gen !== this.gen) return;
         const now = this.state.schemas;
         const items = append(now.data?.items ?? [], p.items);
-        this.set({ schemas: { status: 'ready', data: { items, hasMore: p.hasMore }, loadingMore: false } });
+        const nextOffset = offset + p.items.length;
+        this.set({ schemas: { status: 'ready', data: { items, hasMore: p.hasMore, nextOffset }, loadingMore: false } });
       } catch (error) {
         if (gen !== this.gen) return;
         this.set({ schemas: { ...this.state.schemas, loadingMore: false, moreError: error } });
@@ -207,10 +214,12 @@ export class SchemaTreeStore {
     if (cur?.status !== 'ready' || !cur.data?.hasMore || cur.loadingMore) return;
     this.setObjects(key, { ...cur, loadingMore: true, moreError: undefined });
     try {
-      const p = await this.fetchers.objects(parsed.schema, parsed.kind, cur.data.items.length);
+      const offset = cur.data.nextOffset;
+      const p = await this.fetchers.objects(parsed.schema, parsed.kind, offset);
       if (gen !== this.gen) return;
       const items = append(this.state.objects[key]?.data?.items ?? [], p.items);
-      this.setObjects(key, { status: 'ready', data: { items, hasMore: p.hasMore }, loadingMore: false });
+      const nextOffset = offset + p.items.length;
+      this.setObjects(key, { status: 'ready', data: { items, hasMore: p.hasMore, nextOffset }, loadingMore: false });
     } catch (error) {
       if (gen !== this.gen) return;
       this.setObjects(key, { ...this.state.objects[key], status: 'ready', loadingMore: false, moreError: error });

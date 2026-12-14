@@ -103,6 +103,37 @@ describe('SchemaTreeStore', () => {
     expect(store.getSnapshot().schemas.data?.items.map((s) => s.name)).toEqual(['a', 'b', 'c']);
   });
 
+  it('show more advances by the server page, not by what survived dedup', async () => {
+    const f = fakes({
+      schemas: vi.fn(async (offset: number) =>
+        offset === 0 ? page([schema('a'), schema('b')], 0, true)
+          // The list shifted: this page repeats names already held.
+          : offset === 2 ? page([schema('a'), schema('b')], 2, true)
+            : page([schema('c')], offset, false)),
+    });
+    const store = new SchemaTreeStore(f);
+    await store.loadRoot();
+    await store.loadMore('schemas');
+    expect(store.getSnapshot().schemas.data?.items.map((s) => s.name)).toEqual(['a', 'b']);
+    await store.loadMore('schemas');
+    expect(f.schemas).toHaveBeenLastCalledWith(4);
+    expect(store.getSnapshot().schemas.data?.items.map((s) => s.name)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('show more on a folder advances by the server page too', async () => {
+    const f = fakes({
+      objects: vi.fn(async (_s: string, _k: DbObjectKind, offset: number) =>
+        offset === 0 ? page([obj('a')], 0, true) : offset === 1 ? page([obj('a')], 1, true) : page([obj('b')], offset, false)),
+    });
+    const store = new SchemaTreeStore(f);
+    const k = folderKey('app', 'table');
+    store.toggle(k); await flush();
+    await store.loadMore(k);
+    await store.loadMore(k);
+    expect(f.objects).toHaveBeenLastCalledWith('app', 'table', 2);
+    expect(store.getSnapshot().objects[k]?.data?.items.map((o) => o.name)).toEqual(['a', 'b']);
+  });
+
   it('two show more clicks in flight fetch the next page once', async () => {
     const more = deferred<DbPage<DbObjectInfo>>();
     const f = fakes({
