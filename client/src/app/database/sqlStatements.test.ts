@@ -1,0 +1,145 @@
+import { describe, it, expect } from 'vitest';
+import {
+  splitSql, statementAt, runLimitError, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_CHARS,
+} from './sqlStatements.js';
+
+const sqls = (text: string) => splitSql(text).map((s) => s.sql);
+
+describe('splitSql respects quotes and comments', () => {
+  it('a ; inside a string does not split', () => {
+    expect(sqls("SELECT ';'; SELECT 2")).toEqual(["SELECT ';'", 'SELECT 2']);
+    expect(sqls('SELECT ";"; SELECT 2')).toEqual(['SELECT ";"', 'SELECT 2']);
+  });
+
+  it('a ; inside backticks does not split', () => {
+    expect(sqls('SELECT `a;b`')).toEqual(['SELECT `a;b`']);
+    expect(sqls('SELECT `a``;b`; SELECT 2')).toEqual(['SELECT `a``;b`', 'SELECT 2']);
+  });
+
+  it('-- followed by a space is a comment kept inside its statement; the ; on the next line ends it', () => {
+    expect(sqls('SELECT 1 -- ;\n; SELECT 2')).toEqual(['SELECT 1 -- ;', 'SELECT 2']);
+    expect(sqls('SELECT 1 --\t;\n; SELECT 2')).toEqual(['SELECT 1 --\t;', 'SELECT 2']);
+  });
+
+  it('--x is not a comment (MySQL needs whitespace or a control char after the dashes)', () => {
+    expect(sqls('SELECT 1 --x;\nSELECT 2')).toEqual(['SELECT 1 --x', 'SELECT 2']);
+    // A non-ASCII space after the dashes is not whitespace to MySQL either.
+    expect(sqls('SELECT 1 --\u00a0;\nSELECT 2')).toEqual(['SELECT 1 --\u00a0', 'SELECT 2']);
+  });
+
+  it('-- at the very end of the text is a comment', () => {
+    expect(sqls('SELECT 1 --')).toEqual(['SELECT 1 --']);
+  });
+
+  it('# and /* */ comments hide ;', () => {
+    expect(sqls('SELECT 1 # ;\n; SELECT 2')).toEqual(['SELECT 1 # ;', 'SELECT 2']);
+    expect(sqls('SELECT /* ; */ 1; SELECT 2')).toEqual(['SELECT /* ; */ 1', 'SELECT 2']);
+    expect(sqls('SELECT /* unterminated ; SELECT 2')).toEqual(['SELECT /* unterminated ; SELECT 2']);
+  });
+
+  it('comment markers inside strings are text', () => {
+    expect(sqls("SELECT '-- x'; SELECT '#'; SELECT '/*'; SELECT 4")).toEqual(
+      ["SELECT '-- x'", "SELECT '#'", "SELECT '/*'", 'SELECT 4'],
+    );
+  });
+
+  it('doubled quotes escape in every mode', () => {
+    expect(sqls("SELECT 'it''s; fine'; SELECT 2")).toEqual(["SELECT 'it''s; fine'", 'SELECT 2']);
+  });
+
+  it('backslash escapes by default (MySQL default sql_mode)', () => {
+    expect(sqls("SELECT 'it\\'s; fine'; SELECT 2")).toEqual(["SELECT 'it\\'s; fine'", 'SELECT 2']);
+  });
+
+  it('falls back to NO_BACKSLASH_ESCAPES when the default reading leaves a quote open', () => {
+    // Under backslash escapes the first string never closes; without them it is 'C:\' and two statements.
+    expect(sqls("SELECT 'C:\\'; SELECT 2")).toEqual(["SELECT 'C:\\'", 'SELECT 2']);
+  });
+
+  it('an unterminated quote in every reading runs to the end as one statement', () => {
+    expect(sqls("SELECT 'abc; SELECT 2")).toEqual(["SELECT 'abc; SELECT 2"]);
+  });
+
+  it('skips empty statements and comment-only ones', () => {
+    expect(sqls(';; SELECT 1;;  ;\n')).toEqual(['SELECT 1']);
+    expect(sqls('SELECT 1; -- trailing note')).toEqual(['SELECT 1']);
+    expect(sqls('/* only */ ; # only\n')).toEqual([]);
+    expect(splitSql('')).toEqual([]);
+    expect(splitSql('   \n\t')).toEqual([]);
+  });
+
+  it('includes a last statement without ;', () => {
+    expect(sqls('SELECT 1;\nSELECT 2\n')).toEqual(['SELECT 1', 'SELECT 2']);
+  });
+
+  it('a leading comment belongs to the statement after it', () => {
+    expect(sqls('SELECT 1;\n-- next\nSELECT 2')).toEqual(['SELECT 1', '-- next\nSELECT 2']);
+  });
+
+  it('offsets map back to text.slice(start, end), trimmed and without the ;', () => {
+    const text = "  SELECT ';' ;\n\n  UPDATE t SET a = 1 -- c\n;\r\n SELECT 3  ";
+    const spans = splitSql(text);
+    expect(spans).toHaveLength(3);
+    for (const s of spans) {
+      expect(text.slice(s.start, s.end)).toBe(s.sql);
+      expect(s.sql).toBe(s.sql.trim());
+      expect(s.sql.endsWith(';')).toBe(false);
+    }
+    expect(spans.map((s) => s.sql)).toEqual(["SELECT ';'", 'UPDATE t SET a = 1 -- c', 'SELECT 3']);
+  });
+});
+
+describe('statementAt picks the statement before the cursor', () => {
+  const text = '\nSELECT 1;\n\nSELECT 2;\n';
+  const first = text.indexOf('SELECT 1');
+  const second = text.indexOf('SELECT 2');
+
+  it('inside a statement → it', () => {
+    expect(statementAt(text, first + 3)?.sql).toBe('SELECT 1');
+    expect(statementAt(text, second + 8)?.sql).toBe('SELECT 2');
+  });
+
+  it('right after its ; → it', () => {
+    expect(statementAt(text, text.indexOf(';') + 1)?.sql).toBe('SELECT 1');
+    expect(statementAt(text, text.lastIndexOf(';') + 1)?.sql).toBe('SELECT 2');
+  });
+
+  it('on the blank line after it → it', () => {
+    expect(statementAt(text, text.indexOf(';') + 2)?.sql).toBe('SELECT 1');
+    expect(statementAt(text, text.length)?.sql).toBe('SELECT 2');
+  });
+
+  it('at the start of a statement → that statement', () => {
+    expect(statementAt(text, second)?.sql).toBe('SELECT 2');
+  });
+
+  it('before the first statement on an empty first line → the first', () => {
+    expect(statementAt(text, 0)?.sql).toBe('SELECT 1');
+  });
+
+  it('empty text (or only comments) → null', () => {
+    expect(statementAt('', 0)).toBeNull();
+    expect(statementAt('  -- nothing\n', 3)).toBeNull();
+  });
+
+  it('clamps an offset outside the text', () => {
+    expect(statementAt('SELECT 1', 99)?.sql).toBe('SELECT 1');
+    expect(statementAt('SELECT 1', -5)?.sql).toBe('SELECT 1');
+  });
+});
+
+describe('runLimitError matches the server limits', () => {
+  it('uses the server values', () => {
+    expect(MAX_STATEMENTS_PER_RUN).toBe(100);
+    expect(CONSOLE_TEXT_MAX_CHARS).toBe(262144);
+  });
+
+  it('allows up to the limits and refuses past them with the server messages', () => {
+    expect(runLimitError(Array(100).fill('SELECT 1'))).toBeNull();
+    expect(runLimitError(Array(101).fill('SELECT 1'))).toBe('A run can hold at most 100 statements.');
+    expect(runLimitError(['x'.repeat(CONSOLE_TEXT_MAX_CHARS)])).toBeNull();
+    expect(runLimitError(['x'.repeat(CONSOLE_TEXT_MAX_CHARS - 1), 'xx'])).toBe(
+      'The statements are too long to run. A run can hold at most 262144 characters.',
+    );
+  });
+});

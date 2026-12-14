@@ -2,6 +2,7 @@ import type { SessionInfo, CreateSessionRequest, RestartSessionRequest, PathComp
 // Databases beta — its own line too, for the same reason.
 import type { DataSourceView, DataSourceInput, DataSourceListResponse, TestConnectionResult } from '@argus/shared';
 import type { DbWorkspace, DbOpenTabRequest, DbTab, DbConnectionState, DbPage, DbSchemaInfo, DbObjectInfo, DbObjectKind, DbTableDetail } from '@argus/shared';
+import type { DbConsoleState, DbCellRequest, DbCellValue } from '@argus/shared';
 
 // PR diff (B4) — kept on its own line, a line apart, so parallel edits to the import above don't conflict.
 import type { SessionPrDiffResponse } from '@argus/shared';
@@ -1126,6 +1127,40 @@ export const api = {
     const res = await authFetch(
       `${API_BASE}/databases/${encodeURIComponent(id)}/table?schema=${encodeURIComponent(schema)}&name=${encodeURIComponent(table)}`,
     );
+    return (await requireOk(res)).json();
+  },
+
+  /** A console tab's saved text and the window that owns it. */
+  getDbConsole: async (tabId: string): Promise<DbConsoleState> => {
+    const res = await authFetch(`${API_BASE}/databases/consoles/${encodeURIComponent(tabId)}`);
+    return (await requireOk(res)).json();
+  },
+
+  /** Saves a console's text; 409 when another window owns it, 413 when it is too long. */
+  saveDbConsole: async (tabId: string, windowId: string, text: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/consoles/${encodeURIComponent(tabId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ windowId, text }),
+    }));
+  },
+
+  /** Makes this window the console's owner (last window wins). */
+  claimDbConsole: async (tabId: string, windowId: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/consoles/${encodeURIComponent(tabId)}/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ windowId }),
+    }));
+  },
+
+  /** The full value of one cell, by its table's primary key (names in the body). */
+  fetchDbCell: async (id: string, req: DbCellRequest): Promise<DbCellValue> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/cell`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
     return (await requireOk(res)).json();
   },
 };

@@ -70,3 +70,38 @@ describe('databases explorer api', () => {
     await expect(api.connectDataSource('a')).rejects.toMatchObject({ name: 'ApiError', status: 502, message: 'Access denied' });
   });
 });
+
+describe('databases console api', () => {
+  it('getDbConsole GETs the encoded tab id', async () => {
+    stub(200, { text: 'SELECT 1', owner: 'w1' });
+    expect(await api.getDbConsole('t/1')).toEqual({ text: 'SELECT 1', owner: 'w1' });
+    expect(calls[0]).toMatchObject({ url: '/api/databases/consoles/t%2F1', method: 'GET' });
+  });
+
+  it('saveDbConsole PUTs the window id and text', async () => {
+    stub(204);
+    await api.saveDbConsole('t 1', 'w_1', 'SELECT 2;');
+    expect(calls[0]).toMatchObject({ url: '/api/databases/consoles/t%201', method: 'PUT' });
+    expect(JSON.parse(calls[0].body!)).toEqual({ windowId: 'w_1', text: 'SELECT 2;' });
+  });
+
+  it('a save refused as owned elsewhere rejects with its status', async () => {
+    stub(409, { error: 'This console is open in another window.' });
+    await expect(api.saveDbConsole('t', 'w', 'x')).rejects.toMatchObject({ name: 'ApiError', status: 409 });
+  });
+
+  it('claimDbConsole POSTs the window id', async () => {
+    stub(204);
+    await api.claimDbConsole('t?1', 'w1');
+    expect(calls[0]).toMatchObject({ url: '/api/databases/consoles/t%3F1/claim', method: 'POST' });
+    expect(JSON.parse(calls[0].body!)).toEqual({ windowId: 'w1' });
+  });
+
+  it('fetchDbCell POSTs the cell request to the encoded data source', async () => {
+    stub(200, { kind: 'text', value: 'long', bytes: 4 });
+    const req = { schema: '..', table: 't/x', column: 'c', key: { id: 1, k: 'a', n: null } };
+    expect(await api.fetchDbCell('ds/1', req)).toEqual({ kind: 'text', value: 'long', bytes: 4 });
+    expect(calls[0]).toMatchObject({ url: '/api/databases/ds%2F1/cell', method: 'POST' });
+    expect(JSON.parse(calls[0].body!)).toEqual(req);
+  });
+});
