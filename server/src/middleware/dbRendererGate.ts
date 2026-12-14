@@ -14,6 +14,10 @@
  * Residuals (accepted):
  * - A local process can still edit `server/data/datasources.json` on disk, or script the UI.
  * - `dev:web` (plain node, no Electron) runs with the gate open: a developer-only surface.
+ * - Starting Electron with `--remote-debugging-port` lets any local process read the secret
+ *   (through the DevTools protocol, from the renderer).
+ * - `dev:web` started from a shell inside an Argus session without `env -u ARGUS_DATA_DIR ...`
+ *   inherits the app's data dir, so it runs an unguarded server on the real data sources.
  */
 import { timingSafeEqual } from 'crypto';
 

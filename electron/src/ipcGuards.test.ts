@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  appOrigin, isTrustedSender, isSessionId, isRect, isFontPx,
+  appOrigin, isAppNavigation, isTrustedSender, isSessionId, isRect, isFontPx,
   sanitizeShortcuts, isMenuCommandId, menuInvokeTarget,
 } from './ipcGuards.js';
 
@@ -65,4 +65,15 @@ test('menuInvokeTarget: trusted sender + main-run allowlist', () => {
   assert.equal(menuInvokeTarget(ev(mainFrame), 'menu:open-settings', ORIGIN), null);
   assert.equal(menuInvokeTarget(ev(mainFrame), 'menu:nope', ORIGIN), null);
   assert.equal(menuInvokeTarget(ev(mainFrame), { id: 'menu:new-window' }, ORIGIN), null);
+});
+
+test('isAppNavigation: only the exact app origin, never a longer port or a look-alike host', () => {
+  assert.equal(isAppNavigation(`${ORIGIN}/`, ORIGIN), true);
+  assert.equal(isAppNavigation(`${ORIGIN}/?windowId=w2#x`, ORIGIN), true);
+  assert.equal(isAppNavigation('http://127.0.0.1:57570/', ORIGIN), false, 'startsWith would have let :57570 in');
+  assert.equal(isAppNavigation('http://127.0.0.1:5757.evil.test/', ORIGIN), false);
+  assert.equal(isAppNavigation('http://127.0.0.1:5757@evil.test/', ORIGIN), false);
+  assert.equal(isAppNavigation('https://127.0.0.1:5757/', ORIGIN), false);
+  assert.equal(isAppNavigation('not a url', ORIGIN), false);
+  assert.equal(isAppNavigation('', ORIGIN), false);
 });
