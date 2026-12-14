@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { io, Socket } from 'socket.io-client';
 import type { ClientToServerEvents, ServerToClientEvents } from '@argus/shared';
-import { getToken } from '../services/api.js';
+import { dbSecret, getToken } from '../services/api.js';
 
 type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -16,14 +16,24 @@ function scheduleReconnect(ms: number): void {
   }, ms);
 }
 
+/** The handshake auth: the bearer token when logged in, and the Databases renderer secret in the app window. */
+function socketAuth(): { token?: string; dbSecret?: string } {
+  const auth: { token?: string; dbSecret?: string } = {};
+  const token = getToken();
+  if (token) auth.token = token;
+  const secret = dbSecret();
+  if (secret) auth.dbSecret = secret;
+  return auth;
+}
+
 export function getSocket(): TypedSocket {
   if (!sharedSocket) {
-    const token = getToken();
+    const auth = socketAuth();
     const client = window.location.pathname.startsWith('/mobile') ? 'mobile' : 'desktop';
     sharedSocket = io({
       transports: ['websocket', 'polling'],
       query: { client },
-      auth: token ? { token } : undefined,
+      auth: Object.keys(auth).length > 0 ? auth : undefined,
       reconnection: true,
       reconnectionAttempts: Infinity,
       reconnectionDelay: 500,
@@ -70,8 +80,7 @@ export function getSocket(): TypedSocket {
 
 export function reconnectSocket(): void {
   if (sharedSocket) {
-    const token = getToken();
-    sharedSocket.auth = token ? { token } : {};
+    sharedSocket.auth = socketAuth();
     sharedSocket.disconnect().connect();
   }
 }

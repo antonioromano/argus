@@ -4,14 +4,15 @@ import type { Socket } from 'socket.io';
 import type { ClientToServerEvents, DbFetchMoreRequest, DbResultEvent, DbRunRequest, ServerToClientEvents } from '@argus/shared';
 import { RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
 import { attachDbSocketHandlers, BETA_OFF, type DbSocketDeps } from './dbHandler.js';
+import { RENDERER_ONLY } from '../middleware/dbRendererGate.js';
 import type { DbResultSink } from '../services/db/ConsoleService.js';
 
 type Handler = (...args: unknown[]) => unknown;
 
 /** A socket that records listeners and what was emitted to it. */
-/** `null`: no socket.data at all. */
+/** `null`: no socket.data at all. 'local': the Argus window (on this Mac, renderer secret presented). */
 function fakeSocket(given: Record<string, unknown> | null | 'local' = 'local') {
-  const data = given === 'local' ? { exposedRequest: false } : (given ?? undefined);
+  const data = given === 'local' ? { exposedRequest: false, dbRenderer: true } : (given ?? undefined);
   const handlers = new Map<string, Handler[]>();
   const emitted: Array<[string, unknown]> = [];
   const socket = {
@@ -38,6 +39,9 @@ function fakeConsoles() {
   return { consoles, calls };
 }
 
+/** The handshake already ran the gate; the handlers read `socket.data.dbRenderer`. */
+const rendererGate: DbSocketDeps['rendererGate'] = { allows: () => true };
+
 const TAB = '0b7a4c1e-6d1f-4f3a-9a52-2f6c1c1d9e10';
 const RUN = '5d2e9a8b-1c3f-4e6d-8a7b-9c0d1e2f3a4b';
 const okRun = { tabId: TAB, windowId: 'w_1', runId: RUN, statements: ['SELECT 1'] };
@@ -50,14 +54,14 @@ async function ackOf(trigger: (ev: string, ...a: unknown[]) => Promise<void>, ev
 
 test('db: a local socket gets db:run, db:fetch-more and db:cancel listeners', () => {
   const s = fakeSocket({ exposedRequest: false });
-  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles: fakeConsoles().consoles });
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles: fakeConsoles().consoles });
   for (const ev of ['db:run', 'db:fetch-more', 'db:cancel']) assert.equal(s.listeners(ev).length, 1, ev);
 });
 
 test('db: an exposed or unknown socket gets no db listeners (fail closed)', () => {
   for (const data of [{ exposedRequest: true }, {}, null]) {
     const s = fakeSocket(data);
-    attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles: fakeConsoles().consoles });
+    attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles: fakeConsoles().consoles });
     for (const ev of ['db:run', 'db:fetch-more', 'db:cancel', 'disconnect']) assert.equal(s.listeners(ev).length, 0, `${ev} ${JSON.stringify(data)}`);
   }
 });
@@ -65,7 +69,7 @@ test('db: an exposed or unknown socket gets no db listeners (fail closed)', () =
 test('db: beta off refuses every event and never calls the service', async () => {
   const s = fakeSocket();
   const { consoles, calls } = fakeConsoles();
-  attachDbSocketHandlers(s.socket, { isEnabled: () => false, consoles });
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => false, consoles });
   assert.equal(BETA_OFF, 'Databases are a beta feature that is switched off.');
   assert.deepEqual(await ackOf(s.trigger, 'db:run', okRun), { ok: false, error: BETA_OFF });
   assert.deepEqual(await ackOf(s.trigger, 'db:fetch-more', { tabId: TAB, runId: RUN, index: 0 }), { ok: false, error: BETA_OFF });
@@ -76,7 +80,7 @@ test('db: beta off refuses every event and never calls the service', async () =>
 test('db: a valid run reaches the service with a clean request and acks its answer', async () => {
   const s = fakeSocket();
   const { consoles, calls } = fakeConsoles();
-  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles });
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
   assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...okRun, confirmed: true, extra: 'x' }), { ok: true });
   assert.deepEqual(calls.run[0][0], { ...okRun, confirmed: true });
   // Table tabs send no statements; confirmed is only ever literally true.
@@ -91,7 +95,7 @@ test('db: a valid run reaches the service with a clean request and acks its answ
 test('db: malformed payloads never throw and never call the service', async () => {
   const s = fakeSocket();
   const { consoles, calls } = fakeConsoles();
-  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles });
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
   const badRuns: unknown[] = [
     null, undefined, 'str', 42, [], {},
     { ...okRun, tabId: 7 }, { ...okRun, tabId: '../x' }, { ...okRun, tabId: 'a'.repeat(65) },
@@ -124,7 +128,7 @@ test('db: a service that throws acks an error instead of killing the socket', as
   consoles.run = async () => { throw new Error('boom password=hunter2'); };
   consoles.fetchMore = async () => { throw new Error('boom'); };
   consoles.cancel = async () => { throw new Error('boom'); };
-  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles });
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
   const ack = await ackOf(s.trigger, 'db:run', okRun) as { ok: boolean; error: string };
   assert.equal(ack.ok, false);
   assert.doesNotMatch(ack.error, /hunter2|boom/);
@@ -136,8 +140,8 @@ test('db: db:result events reach only the issuing socket', async () => {
   const a = fakeSocket();
   const b = fakeSocket();
   const { consoles, calls } = fakeConsoles();
-  attachDbSocketHandlers(a.socket, { isEnabled: () => true, consoles });
-  attachDbSocketHandlers(b.socket, { isEnabled: () => true, consoles });
+  attachDbSocketHandlers(a.socket, { rendererGate, isEnabled: () => true, consoles });
+  attachDbSocketHandlers(b.socket, { rendererGate, isEnabled: () => true, consoles });
   await ackOf(a.trigger, 'db:run', okRun);
   const e: DbResultEvent = { runId: RUN, type: 'end', cancelled: false };
   calls.run[0][1].emit(e);
@@ -149,8 +153,8 @@ test("db: disconnect drops the socket's runs", async () => {
   const a = fakeSocket();
   const b = fakeSocket();
   const { consoles, calls } = fakeConsoles();
-  attachDbSocketHandlers(a.socket, { isEnabled: () => true, consoles });
-  attachDbSocketHandlers(b.socket, { isEnabled: () => false, consoles });
+  attachDbSocketHandlers(a.socket, { rendererGate, isEnabled: () => true, consoles });
+  attachDbSocketHandlers(b.socket, { rendererGate, isEnabled: () => false, consoles });
   await ackOf(a.trigger, 'db:run', okRun);
   await ackOf(a.trigger, 'db:fetch-more', { tabId: TAB, runId: RUN, index: 0 });
   await a.trigger('disconnect');
@@ -167,7 +171,7 @@ test("db: disconnect drops the socket's runs", async () => {
 test('db: run size is capped in JSON bytes, under the socket buffer, with fixed copy', async () => {
   const s = fakeSocket();
   const { consoles, calls } = fakeConsoles();
-  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles });
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
   const tooLong = 'This script is too long to run in one go. Split it into smaller runs.';
   // 200 000 control characters: few chars, but each is 6 bytes once JSON-encoded (\u0001).
   assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...okRun, statements: ['\u0001'.repeat(200000)] }), { ok: false, error: tooLong });
@@ -178,4 +182,31 @@ test('db: run size is capped in JSON bytes, under the socket buffer, with fixed 
   assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...okRun, tabId: 7 }), { ok: false, error: 'Couldn’t read the request. Reload the window and try again.' });
   // socket.io drops a message over maxHttpBufferSize (default 1e6 bytes) with the whole socket.
   assert.ok(RUN_STATEMENTS_MAX_BYTES + 128 * 1024 <= 1e6);
+});
+
+test('db events refuse a socket without the renderer secret', async () => {
+  for (const data of [{ exposedRequest: false }, { exposedRequest: false, dbRenderer: false }, { exposedRequest: false, dbRenderer: 'true' }]) {
+    const s = fakeSocket(data);
+    const { consoles, calls } = fakeConsoles();
+    attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
+    assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...okRun, confirmed: true }), { ok: false, error: RENDERER_ONLY }, JSON.stringify(data));
+    assert.deepEqual(await ackOf(s.trigger, 'db:fetch-more', { tabId: TAB, runId: RUN, index: 0 }), { ok: false, error: RENDERER_ONLY });
+    await s.trigger('db:cancel', { tabId: TAB, runId: RUN });
+    await s.trigger('disconnect');
+    assert.deepEqual(calls, { run: [], fetchMore: [], cancel: [], dropSink: [] }, JSON.stringify(data));
+    assert.deepEqual(s.emitted, []);
+  }
+});
+
+test('db: a handler re-checks the renderer flag on every event', async () => {
+  const s = fakeSocket({ exposedRequest: false, dbRenderer: true });
+  const { consoles, calls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
+  (s.socket.data as { dbRenderer: boolean }).dbRenderer = false;
+  assert.deepEqual(await ackOf(s.trigger, 'db:run', okRun), { ok: false, error: RENDERER_ONLY });
+  assert.deepEqual(await ackOf(s.trigger, 'db:fetch-more', { tabId: TAB, runId: RUN, index: 0 }), { ok: false, error: RENDERER_ONLY });
+  await s.trigger('db:cancel', { tabId: TAB, runId: RUN });
+  assert.deepEqual(calls.run, []);
+  assert.deepEqual(calls.fetchMore, []);
+  assert.deepEqual(calls.cancel, []);
 });

@@ -229,6 +229,12 @@ contextBridge.exposeInMainWorld('electronNotifications', {
 
 // Deep-link launch approvals. Approval/launcher writes are validated in main
 // (sender must be a focused Argus window's main frame).
+// Databases renderer-only gate: the per-launch secret, read once at preload time (main answers only
+// our own app window's main frame). Sent on /api/databases* requests and in the socket handshake.
+contextBridge.exposeInMainWorld('electronDbAuth', {
+  secret: (() => { try { const s = ipcRenderer.sendSync('db:renderer-secret'); return typeof s === 'string' ? s : undefined; } catch { return undefined; } })(),
+});
+
 contextBridge.exposeInMainWorld('electronLaunch', {
   // Read once at preload time; main answers synchronously with its SCHEME const.
   scheme: (() => { try { const s = ipcRenderer.sendSync('launch:scheme'); return typeof s === 'string' ? s : undefined; } catch { return undefined; } })(),

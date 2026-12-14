@@ -14,9 +14,14 @@ import type { DbConnectOptions, DbPool } from '../services/db/drivers/types.js';
 import { ConsoleTextService } from '../services/db/ConsoleTextService.js';
 import type { DbConsoleStore } from '../persistence/DbConsoleStore.js';
 import { CONSOLE_TEXT_MAX_BYTES, FULL_VALUE_MAX_BYTES } from '../services/db/limits.js';
+import { createDbRendererGate, DB_SECRET_HEADER, RENDERER_ONLY } from '../middleware/dbRendererGate.js';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
+/** The per-launch renderer secret the Argus window presents (Electron mode: the gate fails closed without it). */
+const DB_SECRET = 'test-renderer-secret-0123456789-abcdefghijkl';
+const rendererGate = createDbRendererGate({ embedded: true });
+rendererGate.setSecret(DB_SECRET);
 
 const input = (over: Partial<DataSourceInput> = {}): DataSourceInput => ({
   name: 'Local', engine: 'mysql', host: 'db.local', port: 3306, user: 'root',
@@ -116,6 +121,7 @@ before(async () => {
   app.use(createJsonBodyParser()); // the app's own limit: a full console text must fit
   app.use('/api/databases', createDatabaseRoutes({
     isEnabled: () => enabled,
+    rendererGate,
     service,
     testConnection: async (ds, s): Promise<TestConnectionResult> => {
       tested.push({ ds, password: s.password });
@@ -163,10 +169,11 @@ beforeEach(async () => {
   tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
 });
 
-const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+/** A request as the Argus window sends it: carries the renderer secret unless `withSecret` is false. */
+const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}, withSecret = true) =>
   fetch(base + path, {
     method,
-    headers: { 'content-type': 'application/json', ...headers },
+    headers: { 'content-type': 'application/json', ...(withSecret ? { [DB_SECRET_HEADER]: DB_SECRET } : {}), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 
@@ -199,6 +206,42 @@ test('exposure is checked before the flag', async () => {
   assert.equal((await call('GET', '/', undefined, { 'x-forwarded-for': '1.2.3.4' })).status, 403);
 });
 
+test('every route refuses a request without the renderer secret', async () => {
+  items = [{ ...input(), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
+  stored.abc = PASSWORD;
+  for (const [m, p, b] of ROUTES) {
+    // Loopback, no Authorization header, no password set: only the secret is missing.
+    const missing = await call(m, p, b, {}, false);
+    assert.equal(missing.status, 403, `${m} ${p} (missing)`);
+    assert.deepEqual(await missing.json(), { error: RENDERER_ONLY });
+    const wrong = await call(m, p, b, { [DB_SECRET_HEADER]: 'not-the-secret-not-the-secret-not-the-se' });
+    assert.equal(wrong.status, 403, `${m} ${p} (wrong)`);
+    assert.deepEqual(await wrong.json(), { error: RENDERER_ONLY });
+  }
+  assert.equal(opened.length, 0, 'no pool opened');
+  assert.equal(tested.length, 0, 'no connection test');
+  assert.equal(items.length, 1, 'no service write');
+  assert.equal(items[0].name, 'Local');
+  assert.equal(tabSvc.list().length, 0);
+  assert.deepEqual(consoleDisk, {});
+  assert.deepEqual(consoleCalls, []);
+  assert.equal(poolQueries.length, 0);
+  assert.equal(dsChanged, 0, 'no db:changed');
+});
+
+test('exposure is checked before the renderer gate', async () => {
+  const res = await call('GET', '/', undefined, { 'x-forwarded-for': '1.2.3.4' });
+  assert.equal(res.status, 403);
+  assert.deepEqual(await res.json(), { error: FORBIDDEN });
+});
+
+test('the renderer gate is checked before the flag', async () => {
+  enabled = false;
+  const res = await call('GET', '/', undefined, {}, false);
+  assert.equal(res.status, 403);
+  assert.deepEqual(await res.json(), { error: RENDERER_ONLY });
+});
+
 test('CRUD happy path and no response leaks the password', async () => {
   const bodies: string[] = [];
   const grab = async (r: Response) => { const t = await r.text(); bodies.push(t); return { status: r.status, json: t ? JSON.parse(t) : null }; };
@@ -227,13 +270,13 @@ test('invalid create input is a 400 from the service', async () => {
   const app = express();
   app.use(express.json());
   app.use('/d', createDatabaseRoutes({
-    isEnabled: () => true, service: bad, testConnection: async () => ({ ok: true, steps: [] }),
+    isEnabled: () => true, rendererGate, service: bad, testConnection: async () => ({ ok: true, steps: [] }),
     connections, tabs: tabSvc, consoleText, consoles: { closeTab: async () => {}, closeForDataSource: async () => {} },
   }));
   const s = await new Promise<Server>((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
   try {
     const res = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/d`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input()),
+      method: 'POST', headers: { 'content-type': 'application/json', [DB_SECRET_HEADER]: DB_SECRET }, body: JSON.stringify(input()),
     });
     assert.equal(res.status, 400);
     assert.deepEqual(await res.json(), { error: 'Host is required.' });
@@ -747,7 +790,7 @@ test('POST /:id/cell validates the body before any query', async () => {
   assert.equal(introspected.length, 0);
   assert.equal(poolQueries.length, 0);
   // A '__proto__' key is just a column the table doesn't have.
-  const proto = await fetch(`${base}/abc/cell`, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const proto = await fetch(`${base}/abc/cell`, { method: 'POST', headers: { 'content-type': 'application/json', [DB_SECRET_HEADER]: DB_SECRET },
     body: '{"schema":"app","table":"posts","column":"body","key":{"__proto__":null,"id":5}}' });
   assert.equal(proto.status, 409);
 });

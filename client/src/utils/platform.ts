@@ -85,8 +85,15 @@ export interface ElectronHelpBridge {
   reportIssue(): Promise<HelpActionResult>;
 }
 
+/** Databases renderer-only gate: the per-launch secret main hands only to the app window's preload.
+ *  Sent on /api/databases* requests and in the socket handshake; never stored or logged. */
+export interface ElectronDbAuthBridge {
+  readonly secret?: string;
+}
+
 declare global {
   interface Window {
+    electronDbAuth?: ElectronDbAuthBridge;
     electronApp?: ElectronAppBridge;
     electronHelp?: ElectronHelpBridge;
     electronNotifications?: ElectronNotificationsBridge;

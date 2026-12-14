@@ -31,6 +31,7 @@ import { ChainStore } from './persistence/ChainStore.js';
 import { ChainEngine } from './services/chains/ChainEngine.js';
 import { createChainRoutes } from './routes/chains.js';
 import { createDatabaseRoutes } from './routes/databases.js';
+import { createDbRendererGate } from './middleware/dbRendererGate.js';
 import { DataSourceService } from './services/db/DataSourceService.js';
 import { DataSourceStore } from './persistence/DataSourceStore.js';
 import { testConnection } from './services/db/testConnection.js';
@@ -349,6 +350,16 @@ let secretBackend: KeychainAddon | undefined;
 export function setSecretBackend(addon: KeychainAddon): void {
   secretBackend = addon;
 }
+/**
+ * Databases renderer-only gate: one per process, shared by the routes and the socket handshake.
+ * Under Electron it refuses everything until main hands over the per-launch secret; in plain-node
+ * dev:web it stays open (documented residual, see middleware/dbRendererGate.ts).
+ */
+const dbRendererGate = createDbRendererGate({ embedded: !!process.versions.electron });
+/** Electron main calls this once, before startServer(). The secret is never logged or put in process.env. */
+export function setDbRendererSecret(secret: string): void {
+  dbRendererGate.setSecret(secret);
+}
 export function getSecretStore(): SecretStore {
   return secretBackend ? new KeychainSecretStore(secretBackend) : new UnavailableSecretStore();
 }
@@ -590,6 +601,7 @@ const dbWiring = createDbWiring({
 });
 app.use('/api/databases', createDatabaseRoutes({
   isEnabled: isDatabaseEnabled,
+  rendererGate: dbRendererGate,
   service: dataSourceService,
   testConnection: (ds, s) => testConnection(ds, s, mysqlDriver),
   connections: dbWiring.connections,
@@ -665,7 +677,7 @@ setupSocketHandler(io, sessionManager, authService, updateService, {
   inputQueue: sharedInputQueue,
   onUserInput: (id) => chainEngine.noteUserInput(id),
   // db:result goes back to the issuing local socket only (never a room, never io.emit).
-  db: { isEnabled: isDatabaseEnabled, consoles: dbWiring.consoles },
+  db: { rendererGate: dbRendererGate, isEnabled: isDatabaseEnabled, consoles: dbWiring.consoles },
 });
 
 // Production static file serving

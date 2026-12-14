@@ -4,10 +4,13 @@ import type {
 } from '@argus/shared';
 import { MESSAGES, type ConsoleService, type DbResultSink } from '../services/db/ConsoleService.js';
 import { MAX_STATEMENTS_PER_RUN, RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
+import { RENDERER_ONLY, type DbRendererGate } from '../middleware/dbRendererGate.js';
 
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
 
 export interface DbSocketDeps {
+  /** The per-launch renderer secret, checked once at handshake (`socket.data.dbRenderer`). */
+  rendererGate: Pick<DbRendererGate, 'allows'>;
   /** The Databases beta flag, read live on every event. */
   isEnabled(): boolean;
   consoles: Pick<ConsoleService, 'run' | 'fetchMore' | 'cancel' | 'dropSink'>;
@@ -64,18 +67,32 @@ function once<A>(ack: unknown): (a: A) => void {
   };
 }
 
+type DbSocketData = { exposedRequest?: boolean; dbRenderer?: boolean } | undefined;
+/** Only a literal `true` recorded at handshake: the socket presented the renderer secret. */
+const isRenderer = (socket: TypedSocket): boolean => (socket.data as DbSocketData)?.dbRenderer === true;
+
 /**
  * Beta Databases console events, for one socket. Attached only to sockets known to be on this
- * Mac (`socket.data.exposedRequest === false`; missing counts as exposed), and every event also
- * refuses while the beta is off. Results go to this socket alone through its one sink: never a
- * room, never `io.emit`. When the socket goes away its runs are cancelled.
+ * Mac (`socket.data.exposedRequest === false`; missing counts as exposed). A local socket that
+ * did not present the renderer secret at handshake (`socket.data.dbRenderer !== true`: any
+ * process but the Argus window) gets handlers that only refuse, and the service is never
+ * called for it. Every event also re-checks the flag and refuses while the beta is off.
+ * Results go to this socket alone through its one sink: never a room, never `io.emit`. When
+ * the socket goes away its runs are cancelled.
  */
 export function attachDbSocketHandlers(socket: TypedSocket, deps: DbSocketDeps): void {
-  if ((socket.data as { exposedRequest?: boolean } | undefined)?.exposedRequest !== false) return;
+  if ((socket.data as DbSocketData)?.exposedRequest !== false) return;
+  if (!isRenderer(socket)) {
+    socket.on('db:run', (_payload: unknown, rawAck?: unknown) => { once<DbRunAck>(rawAck)({ ok: false, error: RENDERER_ONLY }); });
+    socket.on('db:fetch-more', (_payload: unknown, rawAck?: unknown) => { once<DbSimpleAck>(rawAck)({ ok: false, error: RENDERER_ONLY }); });
+    socket.on('db:cancel', () => { /* refused: not the app window */ });
+    return;
+  }
   const sink: DbResultSink = { emit: (e) => { socket.emit('db:result', e); } };
 
   socket.on('db:run', async (payload: unknown, rawAck?: unknown) => {
     const ack = once<DbRunAck>(rawAck);
+    if (!isRenderer(socket)) { ack({ ok: false, error: RENDERER_ONLY }); return; }
     if (!deps.isEnabled()) { ack({ ok: false, error: BETA_OFF }); return; }
     const req = parseRun(payload);
     if (!req.ok) { ack({ ok: false, error: req.error }); return; }
@@ -89,6 +106,7 @@ export function attachDbSocketHandlers(socket: TypedSocket, deps: DbSocketDeps):
 
   socket.on('db:fetch-more', async (payload: unknown, rawAck?: unknown) => {
     const ack = once<DbSimpleAck>(rawAck);
+    if (!isRenderer(socket)) { ack({ ok: false, error: RENDERER_ONLY }); return; }
     if (!deps.isEnabled()) { ack({ ok: false, error: BETA_OFF }); return; }
     const req = parseFetchMore(payload);
     if (!req.ok) { ack({ ok: false, error: req.error }); return; }
@@ -101,6 +119,7 @@ export function attachDbSocketHandlers(socket: TypedSocket, deps: DbSocketDeps):
   });
 
   socket.on('db:cancel', async (payload: unknown) => {
+    if (!isRenderer(socket)) return;
     if (!deps.isEnabled()) return;
     if (!isRecord(payload) || !isId(payload.tabId) || !isId(payload.runId)) return;
     try {

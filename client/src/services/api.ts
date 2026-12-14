@@ -102,6 +102,23 @@ async function requireOk(res: Response): Promise<Response> {
   return res;
 }
 
+/** The Databases renderer secret from the Electron preload, when this is the app window. */
+export function dbSecret(): string | undefined {
+  const s = window.electronDbAuth?.secret;
+  return typeof s === 'string' && s.length > 0 ? s : undefined;
+}
+
+/** True for a same-origin `/api/databases` or `/api/databases/…` URL: the only place the secret travels. */
+function isDatabasesUrl(url: string): boolean {
+  try {
+    const u = new URL(url, window.location.href);
+    if (u.origin !== window.location.origin) return false;
+    return u.pathname === `${API_BASE}/databases` || u.pathname.startsWith(`${API_BASE}/databases/`);
+  } catch {
+    return false;
+  }
+}
+
 export async function authFetch(
   url: string,
   init?: RequestInit,
@@ -122,6 +139,9 @@ export async function authFetch(
   // works). Harmless when not tunnelling. Without it, folder browsing over a
   // tunnel fails because the response can't be parsed as JSON.
   headers.set('ngrok-skip-browser-warning', 'true');
+  // Databases answer only the Argus window: it proves that with the per-launch secret (never on other routes).
+  const secret = dbSecret();
+  if (secret && isDatabasesUrl(url)) headers.set('X-Argus-Db-Secret', secret);
   let res: Response;
   try {
     res = await fetch(url, { ...init, headers });

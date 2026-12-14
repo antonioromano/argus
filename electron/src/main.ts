@@ -38,6 +38,7 @@ import { initAppearanceHost, type AppearanceHost } from './appearanceHost.js';
 import { appEnvironment, appInfo, readBuildStamp, type AppFacts } from './appInfo.js';
 import { DOCS_URL, REPO_URL, buildIssueUrl } from './helpLinks.js';
 import { createLogRing, installConsoleCapture, readTail } from './logRing.js';
+import { mintDbRendererSecret, answerDbRendererSecret } from './dbRendererSecret.js';
 
 // The warn/error tail behind Help → Copy Diagnostics. Installed before the
 // server is imported so its warnings land here too (it logs to a stdout a
@@ -94,6 +95,10 @@ const SCHEME = app.isPackaged ? 'argus' : 'argus-dev';
 // read synchronously once by the preload. Registered at module load so it exists
 // before any window's preload runs.
 ipcMain.on('launch:scheme', (e) => { e.returnValue = SCHEME; });
+// Databases renderer-only gate: a per-launch secret only the app window gets (sync IPC below,
+// sender-checked). Never put in process.env, a window URL, additionalArguments or a log line:
+// every session inherits this process's env, so an agent could otherwise read it.
+const dbRendererSecret = mintDbRendererSecret();
 
 interface ApplyUpdateResult {
   success: boolean;
@@ -882,6 +887,8 @@ async function main() {
   // server's secret store reports itself unavailable.
   const keychain = loadKeychainAddon();
   if (keychain) server.setSecretBackend(keychain);
+  // Before startServer(): under Electron the Databases routes and db:* events refuse everything until set.
+  server.setDbRendererSecret(dbRendererSecret);
 
   // Native terminal overlay. The host
   // is inert (isAvailable() === false, every call a no-op) when the addon
@@ -946,6 +953,8 @@ async function main() {
   // frame of our own 127.0.0.1 page (ipcMain otherwise accepts any frame of any
   // webContents) and that the payload has the expected shape.
   const trusted = (e: IpcSenderLike) => isTrustedSender(e, appOrigin());
+  // The preload reads the Databases renderer secret once, synchronously; only our own main frame gets it.
+  ipcMain.on('db:renderer-secret', (e) => { e.returnValue = answerDbRendererSecret(e, trusted, dbRendererSecret); });
 
   // macOS appearance → renderer (accent, Reduce Transparency, Increase
   // Contrast, active window, fullscreen), and the renderer's theme → the

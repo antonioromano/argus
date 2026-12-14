@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // A minimal stand-in for a socket.io-client Socket: records handlers and
 // connect/disconnect calls so the reconnect policy can be driven directly.
+const ioCalls = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 const fake = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => void>(),
   connected: false,
@@ -16,7 +17,7 @@ const fake = vi.hoisted(() => ({
   io: { on() {}, off() {} },
 }));
 
-vi.mock('socket.io-client', () => ({ io: vi.fn(() => fake) }));
+vi.mock('socket.io-client', () => ({ io: vi.fn((opts: Record<string, unknown>) => { ioCalls.push(opts); return fake; }) }));
 
 describe('useSocket reconnect after a server-side drop', () => {
   beforeEach(() => {
@@ -27,8 +28,10 @@ describe('useSocket reconnect after a server-side drop', () => {
     fake.connected = false;
     fake.active = true;
     localStorage.clear();
+    ioCalls.length = 0;
+    delete window.electronDbAuth;
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => { vi.useRealTimers(); delete window.electronDbAuth; });
 
   async function load() {
     const mod = await import('./useSocket.js');
@@ -67,4 +70,19 @@ describe('useSocket reconnect after a server-side drop', () => {
     expect(fake.connects).toBe(1);
   });
 
+  it('the handshake carries the renderer secret, also after reconnectSocket()', async () => {
+    window.electronDbAuth = { secret: 'S' };
+    localStorage.setItem('orchestrator_auth_token', 'tok');
+    const mod = await load();
+    expect(ioCalls[0].auth).toEqual({ token: 'tok', dbSecret: 'S' });
+    mod.reconnectSocket();
+    expect(fake.auth).toEqual({ token: 'tok', dbSecret: 'S' });
+  });
+
+  it('no bridge: no dbSecret in the handshake', async () => {
+    const mod = await load();
+    expect(ioCalls[0].auth ?? {}).toEqual({});
+    mod.reconnectSocket();
+    expect(fake.auth).toEqual({});
+  });
 });

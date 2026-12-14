@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'os';
 import { SessionManager } from './SessionManager.js';
+import { createDbRendererGate } from '../middleware/dbRendererGate.js';
 
 process.env.ARGUS_PTY_BACKEND = 'tmux';
 
@@ -163,4 +164,23 @@ test('resizing a restored placeholder before Restart makes the fresh agent spawn
   assert.ok(spawned, direct.log.join(','));
   assert.equal(spawned.cols, 90);
   assert.equal(spawned.rows, 30);
+});
+
+test('the secret never reaches a session\'s env', async () => {
+  const S = 'runmode-renderer-secret-0123456789-abcdefghij';
+  const hasS = (v: unknown) => typeof v === 'string' && v.includes(S);
+  assert.ok(!Object.values(process.env).some(hasS), 'process.env before');
+  const gate = createDbRendererGate({ embedded: true });
+  gate.setSecret(S);
+  const { sm, persistent, direct } = withBackends();
+  await sm.createSession(os.tmpdir(), 'p', 'claude', [], undefined, undefined, undefined, undefined, false, undefined, 'persistent');
+  await sm.createSession(os.tmpdir(), 'd', 'claude', [], undefined, undefined, undefined, undefined, false, undefined, 'direct');
+  const spawned = [...persistent.spawnOpts, ...direct.spawnOpts];
+  assert.equal(spawned.length, 2);
+  for (const o of spawned) {
+    for (const v of Object.values(o.extraEnv ?? {})) assert.ok(!hasS(v), 'extraEnv');
+    assert.ok(!JSON.stringify(o).includes(S), 'spawn options');
+  }
+  for (const [k, v] of Object.entries(process.env)) assert.ok(!hasS(v), `process.env.${k} after`);
+  assert.equal(gate.allows(S), true);
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { api } from './api.js';
+import { api, authFetch, dbSecret } from './api.js';
 
 function respond(status: number, body?: unknown): Response {
   return {
@@ -115,5 +115,48 @@ describe('databases console api', () => {
     expect(await api.fetchDbCell('ds/1', req)).toEqual({ kind: 'text', value: 'long', bytes: 4 });
     expect(calls[0]).toMatchObject({ url: '/api/databases/ds%2F1/cell', method: 'POST' });
     expect(JSON.parse(calls[0].body!)).toEqual(req);
+  });
+});
+
+describe('databases renderer secret', () => {
+  afterEach(() => { delete window.electronDbAuth; });
+
+  function capture() {
+    const seen: Array<{ url: string; headers: Headers }> = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      seen.push({ url, headers: new Headers(init?.headers) });
+      return Promise.resolve(respond(200, {}));
+    }));
+    return seen;
+  }
+
+  it('sends X-Argus-Db-Secret on /api/databases requests only', async () => {
+    window.electronDbAuth = { secret: 'S' };
+    expect(dbSecret()).toBe('S');
+    const seen = capture();
+    await authFetch('/api/databases/x');
+    await authFetch('/api/databases');
+    await authFetch('/api/sessions');
+    await authFetch('/api/databasesx');
+    await api.getDbWorkspace();
+    expect(seen[0].headers.get('X-Argus-Db-Secret')).toBe('S');
+    expect(seen[1].headers.get('X-Argus-Db-Secret')).toBe('S');
+    expect(seen[2].headers.get('X-Argus-Db-Secret')).toBeNull();
+    expect(seen[3].headers.get('X-Argus-Db-Secret')).toBeNull();
+    expect(seen[4].headers.get('X-Argus-Db-Secret')).toBe('S');
+  });
+
+  it('sends no secret header without the bridge', async () => {
+    expect(dbSecret()).toBeUndefined();
+    const seen = capture();
+    await authFetch('/api/databases/x');
+    expect(seen[0].headers.get('X-Argus-Db-Secret')).toBeNull();
+  });
+
+  it('keeps the header on a keepalive request (the console-text save)', async () => {
+    window.electronDbAuth = { secret: 'S' };
+    const seen = capture();
+    await authFetch('/api/databases/consoles/t1', { method: 'PUT', keepalive: true, body: '{}' });
+    expect(seen[0].headers.get('X-Argus-Db-Secret')).toBe('S');
   });
 });

@@ -5,6 +5,7 @@ import type {
 } from '@argus/shared';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { isExposedRequest } from '../middleware/exposure.js';
+import { DB_SECRET_HEADER, RENDERER_ONLY, type DbRendererGate } from '../middleware/dbRendererGate.js';
 import { validateDataSource } from '../persistence/DataSourceStore.js';
 import { effectiveTlsMode } from '../services/db/tls.js';
 import type { DataSourceService } from '../services/db/DataSourceService.js';
@@ -18,6 +19,8 @@ import { fetchCellValue, type CellLookup } from '../services/db/cellValue.js';
 /** Beta Databases wiring. `isEnabled` false → every route 404s. */
 export interface DatabaseRouteDeps {
   isEnabled: () => boolean;
+  /** The per-launch renderer secret: only the Argus window gets past it (checked after exposure, before the flag). */
+  rendererGate: Pick<DbRendererGate, 'allows'>;
   service: Pick<DataSourceService, 'ready' | 'list' | 'get' | 'create' | 'update' | 'remove' | 'resolveSecrets'>;
   testConnection: (ds: DataSource, secrets: { password: string | null }) => Promise<TestConnectionResult>;
   connections: Pick<ConnectionManager, 'acquire' | 'use' | 'state' | 'close'>;
@@ -92,7 +95,9 @@ function sameTarget(a: DataSource, b: DataSource): boolean {
  * `/api/databases` — saved connections, connection tests, live pools, the
  * schema explorer and open tabs. Local-only: the
  * exposure gate runs first and applies whether or not auth is enabled, so a
- * phone over the tunnel can never reach a database. Responses never carry
+ * phone over the tunnel can never reach a database. Then the renderer gate:
+ * only the Argus window (which holds the per-launch secret) is answered, so an
+ * agent in a session can't drive these routes. Responses never carry
  * passwords.
  */
 export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
@@ -134,6 +139,11 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   router.use(asyncHandler(async (req, res, next) => {
     if (isExposedRequest(req.headers, req.socket.remoteAddress)) {
       res.status(403).json({ error: 'Databases are only available on this Mac.' });
+      return;
+    }
+    // Any local process (a session's agent included) can reach this port: only the app window holds the secret.
+    if (!deps.rendererGate.allows(req.headers[DB_SECRET_HEADER])) {
+      res.status(403).json({ error: RENDERER_ONLY });
       return;
     }
     if (!deps.isEnabled()) {
