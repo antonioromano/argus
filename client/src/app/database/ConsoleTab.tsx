@@ -1,0 +1,218 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AppWindow, Play, Square, SquareTerminal } from 'lucide-react';
+import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
+import { AlertSheet } from '../../components/primitives/AlertSheet.js';
+import { Button } from '../../components/primitives/Button.js';
+import { Row, Spacer, Text } from '../../components/primitives/Layout.js';
+import { EmptyState, ErrorState, LoadingState } from '../../components/primitives/States.js';
+import { pushToast } from '../../components/primitives/Toast.js';
+import { Tooltip } from '../../components/primitives/Tooltip.js';
+import { useRegisterCommands } from '../../commands/registry.js';
+import type { Command } from '../../commands/types.js';
+import { toastError } from '../../errors/toastError.js';
+import { formatCombo } from '../../keyboard/combo.js';
+import { ResultsPanel } from './ResultsPanel.js';
+import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
+import type { PendingConfirm, RunStore } from './runStore.js';
+import { splitSql, statementAt } from './sqlStatements.js';
+import { useConsoleText } from './useConsoleText.js';
+
+/*
+ * Databases beta: a console tab. A toolbar (Run, Run all, Cancel while running, the timing), the
+ * SQL editor on top and the results below.
+ *
+ * Running goes through the tab's RunStore. A prod source answers a write with `confirm`; the
+ * store keeps that exact script, the AlertSheet lists it, and its Run calls `runConfirmed()`.
+ * Every edit reaches `store.setText`, which drops a pending confirmation, so the sheet closes
+ * as soon as the text changes under it.
+ *
+ * Ownership: the console claims itself when it becomes visible (mounted, or `visible` turning
+ * true) and another window owns it. It never claims back because the owner changed while it is
+ * on screen (two windows would trade it forever): it shows "Open in another window" with
+ * Show here instead.
+ */
+
+const SHEET_STATEMENTS = 5;
+const SHEET_STATEMENT_CHARS = 120;
+const RUN_KEY = 'mod+enter';
+const RUN_ALL_KEY = 'mod+shift+enter';
+
+function confirmMessage(p: PendingConfirm): string {
+  const list = p.writes.length > 0 ? p.writes : p.statements;
+  const shown = list.slice(0, SHEET_STATEMENTS).map((s) => {
+    const one = s.replace(/\s+/g, ' ').trim();
+    return `• ${one.length > SHEET_STATEMENT_CHARS ? `${one.slice(0, SHEET_STATEMENT_CHARS - 1)}…` : one}`;
+  });
+  const more = list.length - shown.length;
+  return `These statements change data on a prod data source:\n${shown.join('\n')}${more > 0 ? `\nand ${more} more` : ''}`;
+}
+
+function formatMs(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+function reportAck(ack: DbRunAck): void {
+  if (!ack.ok && 'error' in ack) toastError(new Error(ack.error), 'Couldn’t run the statements');
+}
+
+interface ConsoleTabProps {
+  tab: DbTab;
+  dataSource: DataSourceView;
+  /** The window that owns the console (workspace `owners`), if any. */
+  owner: string | undefined;
+  store: RunStore;
+  windowId: string;
+  /** The tab is on screen in this window. Default true (the surface mounts the active tab only). */
+  visible?: boolean;
+}
+
+export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = true }: ConsoleTabProps) {
+  const saved = useConsoleText(tab.id, windowId, owner);
+  const { text, setText, claim, flush } = saved;
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const busy = state.running || state.results.some((r) => r.loadingMore);
+
+  // The store must know the text the editor shows: loads included.
+  useEffect(() => { store.setText(text); }, [store, text]);
+
+  // Claim only on the way to visible (F14), never because `owner` moved while on screen.
+  const ownerRef = useRef(owner);
+  useEffect(() => { ownerRef.current = owner; }, [owner]);
+  useEffect(() => {
+    if (visible && ownerRef.current !== windowId) void claim();
+  }, [visible, windowId, claim]);
+
+  const cursor = useRef<{ selection: string | null; offset: number }>({ selection: null, offset: 0 });
+  const textRef = useRef(text);
+  useEffect(() => { textRef.current = text; }, [text]);
+
+  const send = useCallback((statements: string[]) => {
+    void store.run(statements).then(reportAck);
+  }, [store]);
+
+  const run = useCallback((mode: SqlRunMode, all: string, selection: string | null, offset: number) => {
+    if (busy) return;
+    if (mode === 'all') {
+      const spans = splitSql(all);
+      if (spans.length === 0) { pushToast('There’s nothing to run.', 'warn'); return; }
+      send(spans.map((s) => s.sql));
+      return;
+    }
+    if (selection !== null && selection.trim() !== '') {
+      const spans = splitSql(selection);
+      if (spans.length === 0) { pushToast('There’s nothing to run in the selection.', 'warn'); return; }
+      send(spans.map((s) => s.sql));
+      return;
+    }
+    const span = statementAt(all, offset);
+    if (!span) { pushToast('Put the cursor in a statement to run it.', 'warn'); return; }
+    send([span.sql]);
+  }, [busy, send]);
+
+  const runCurrent = useCallback(() => run('current', textRef.current, cursor.current.selection, cursor.current.offset), [run]);
+  const runAll = useCallback(() => run('all', textRef.current, null, 0), [run]);
+  const cancel = useCallback(() => store.cancel(), [store]);
+
+  const onChange = useCallback((next: string) => {
+    store.setText(next);
+    setText(next);
+  }, [store, setText]);
+
+  const editable = !saved.loading && !saved.error && !saved.ownedElsewhere;
+  const commands = useMemo<Command[]>(() => [
+    {
+      id: 'database:run-statement', title: 'Run statement', category: 'Beta', keywords: 'database sql console query execute',
+      shortcut: RUN_KEY, icon: Play, source: 'database', when: editable && !busy, run: runCurrent,
+    },
+    {
+      id: 'database:run-all', title: 'Run all statements', category: 'Beta', keywords: 'database sql console query execute script',
+      shortcut: RUN_ALL_KEY, icon: Play, source: 'database', when: editable && !busy, run: runAll,
+    },
+    {
+      id: 'database:cancel', title: 'Cancel running statement', category: 'Beta', keywords: 'database sql console stop kill',
+      icon: Square, source: 'database', when: busy, run: cancel,
+    },
+  ], [editable, busy, runCurrent, runAll, cancel]);
+  useRegisterCommands('database-console', commands);
+
+  // The elapsed time of the run in progress, ticking.
+  const [tick, setTick] = useState<{ runId: string; ms: number } | null>(null);
+  const { running, runId } = state;
+  useEffect(() => {
+    if (!running || !runId) return;
+    const at = Date.now();
+    const id = setInterval(() => setTick({ runId, ms: Date.now() - at }), 100);
+    return () => clearInterval(id);
+  }, [running, runId]);
+  const lastMs = state.results.reduce((sum, r) => sum + (r.elapsedMs ?? 0), 0);
+  const timing = running
+    ? formatMs(tick?.runId === runId ? tick.ms : 0)
+    : state.results.length > 0 ? formatMs(lastMs) : '';
+
+  const pending = state.pendingConfirm;
+
+  let editor;
+  if (saved.loading) {
+    editor = <LoadingState label="Loading" />;
+  } else if (saved.error) {
+    editor = <ErrorState error={saved.error} fallbackTitle="Couldn’t load the console" onRetry={saved.reload} />;
+  } else if (saved.ownedElsewhere) {
+    editor = (
+      <EmptyState
+        icon={AppWindow}
+        title="Open in another window"
+        hint={`${tab.title} is being edited in another Argus window.`}
+        action={<Button variant="outline" size="sm" icon={SquareTerminal} onClick={() => { void claim(); }}>Show here</Button>}
+      />
+    );
+  } else {
+    editor = (
+      <SqlEditor
+        value={text}
+        onChange={onChange}
+        onRun={run}
+        onCancel={cancel}
+        running={busy}
+        onCursor={(selection, offset) => { cursor.current = { selection, offset }; }}
+        onBlur={() => { void flush(); }}
+        path={`argus-db-console:/${tab.id}.sql`}
+      />
+    );
+  }
+
+  return (
+    <div className="argus-db-console" data-testid="db-console">
+      <Row gap={1} className="argus-db-console-toolbar">
+        <Tooltip content="Run statement" shortcut={formatCombo(RUN_KEY)} position="bottom">
+          <Button size="sm" variant="ghost" icon={Play} disabled={!editable || busy} loading={state.running} onClick={runCurrent}>Run</Button>
+        </Tooltip>
+        <Tooltip content="Run all" shortcut={formatCombo(RUN_ALL_KEY)} position="bottom">
+          <Button size="sm" variant="ghost" disabled={!editable || busy} onClick={runAll}>Run all</Button>
+        </Tooltip>
+        {busy && (
+          <Tooltip content="Cancel" shortcut="⎋" position="bottom">
+            <Button size="sm" variant="ghost" icon={Square} onClick={cancel}>Cancel</Button>
+          </Tooltip>
+        )}
+        {saved.tooLong && (
+          <Text size="caption" tone="warn" role="status">This console is too long to save.</Text>
+        )}
+        <Spacer />
+        {timing && <Text size="caption" tone="faint" mono data-testid="db-console-timing">{timing}</Text>}
+      </Row>
+      <div className="argus-db-console-editor">{editor}</div>
+      <div className="argus-db-console-results">
+        <ResultsPanel dataSourceId={dataSource.id} store={store} />
+      </div>
+      <AlertSheet
+        isOpen={!!pending}
+        title={`Run on ${pending?.target ?? dataSource.name}?`}
+        message={pending ? confirmMessage(pending) : ''}
+        confirmLabel="Run"
+        confirmDestructive
+        onConfirm={() => { void store.runConfirmed().then(reportAck); }}
+        onCancel={() => store.dismissConfirm()}
+      />
+    </div>
+  );
+}

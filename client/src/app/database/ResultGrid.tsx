@@ -35,6 +35,8 @@ interface ResultGridProps {
   onOpenCell(rowIndex: number, colIndex: number): void;
   /** The data row index of each view row, or null when unsorted. Called when it changes. */
   onSortChange?(order: readonly number[] | null): void;
+  /** Shown beside Load more: why the last Load more failed. */
+  footerNote?: string;
 }
 
 interface Sort { columns: DbResultColumn[]; col: number; dir: SortDir }
@@ -117,7 +119,7 @@ const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, n
   );
 });
 
-export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange }: ResultGridProps) {
+export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange, footerNote }: ResultGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
   const { csvRowH: rowHeight } = useDensity();
@@ -313,6 +315,7 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
         <Row gap={2} className="argus-db-grid-foot">
           <Text size="caption" tone="faint">{hasMore ? `${count} · more available` : count}</Text>
           <Spacer />
+          {footerNote && <Text size="caption" tone="danger" truncate role="status">{footerNote}</Text>}
           {hasMore && (
             <Button size="sm" variant="outline" disabled={loadingMore} loading={loadingMore} onClick={onLoadMore}>
               Load 500 more

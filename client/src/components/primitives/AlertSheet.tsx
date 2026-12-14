@@ -136,6 +136,9 @@ export function AlertSheet({
             fontFamily: 'var(--font-sans)',
             color: 'var(--fg-1)',
             lineHeight: 1.5,
+            // A message may list items one per line (the database prod confirmation).
+            whiteSpace: 'pre-line',
+            overflowWrap: 'anywhere',
           }}
         >
           {message}

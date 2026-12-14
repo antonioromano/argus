@@ -1,0 +1,141 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, ApiError } from '../../services/api.js';
+import { toastError } from '../../errors/toastError.js';
+import { CONSOLE_TEXT_MAX_CHARS } from './sqlStatements.js';
+
+/** Edits are saved this long after the last keystroke. */
+export const CONSOLE_SAVE_DEBOUNCE_MS = 500;
+
+/**
+ * Databases beta: a console tab's text, loaded from and saved to the server
+ * (`dbconsoles.json`), and whether this window owns the console.
+ *
+ * Saves are debounced and serialized (one PUT at a time, always the latest text). A pending save
+ * is flushed at once on unmount and when the window loses focus. Text over the server's cap is
+ * never sent: `tooLong` says so instead (a 413 sets it too).
+ *
+ * Ownership is "last window wins" on the server. The console is `ownedElsewhere` once the owner
+ * reported by the workspace becomes another window, or a save comes back 409. The hook never
+ * claims by itself: `claim` (the console becoming visible, or "Show here") takes it and reloads
+ * the text the other window saved.
+ */
+export function useConsoleText(tabId: string, windowId: string, owner: string | null | undefined): {
+  text: string;
+  loading: boolean;
+  error: unknown;
+  ownedElsewhere: boolean;
+  tooLong: boolean;
+  setText(t: string): void;
+  claim(): Promise<void>;
+  flush(): Promise<void>;
+  reload(): void;
+} {
+  const [text, setTextState] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+  const [tooLong, setTooLong] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  // The owner as this window last learned it: from the workspace (only when that value
+  // changes), or itself after a claim that the workspace has not reported yet.
+  const [known, setKnown] = useState<{ prop: string | null | undefined; owner: string | null | undefined }>({ prop: owner, owner });
+  if (known.prop !== owner) setKnown({ prop: owner, owner });
+  const ownedElsewhere = conflict || (known.owner != null && known.owner !== windowId);
+
+  const pending = useRef<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const loadSeq = useRef(0);
+  const alive = useRef(true);
+
+  /** Fetches the text; the caller shows `loading` first (state is only set once it answers). */
+  const load = useCallback((): Promise<void> => {
+    const seq = ++loadSeq.current;
+    const settle = (next: { text: string } | { error: unknown }) => {
+      if (!alive.current || seq !== loadSeq.current) return;
+      if ('error' in next) {
+        setError(next.error);
+      } else {
+        setError(null);
+        setTextState(next.text);
+        setTooLong(next.text.length > CONSOLE_TEXT_MAX_CHARS);
+      }
+      setLoading(false);
+    };
+    return api.getDbConsole(tabId).then(settle, (error: unknown) => settle({ error }));
+  }, [tabId]);
+
+  const reload = useCallback(() => {
+    setLoading(true);
+    void load();
+  }, [load]);
+
+  const save = useCallback((): Promise<void> => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    const next = pending.current;
+    if (next === null) return chain.current;
+    pending.current = null;
+    chain.current = chain.current.then(async () => {
+      try {
+        await api.saveDbConsole(tabId, windowId, next);
+      } catch (err) {
+        if (!alive.current) return;
+        if (err instanceof ApiError && err.status === 409) setConflict(true);
+        else if (err instanceof ApiError && err.status === 413) setTooLong(true);
+        else toastError(err, 'Couldn’t save the console');
+      }
+    });
+    return chain.current;
+  }, [tabId, windowId]);
+
+  const setText = useCallback((t: string) => {
+    setTextState(t);
+    if (t.length > CONSOLE_TEXT_MAX_CHARS) {
+      // The server would refuse it (413): keep the last saved text there and say why.
+      setTooLong(true);
+      pending.current = null;
+      if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+      return;
+    }
+    setTooLong(false);
+    pending.current = t;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => { void save(); }, CONSOLE_SAVE_DEBOUNCE_MS);
+  }, [save]);
+
+  const claim = useCallback(async () => {
+    setLoading(true);
+    try {
+      await api.claimDbConsole(tabId, windowId);
+    } catch (err) {
+      if (alive.current) {
+        setLoading(false);
+        toastError(err, 'Couldn’t show the console here');
+      }
+      return;
+    }
+    if (!alive.current) return;
+    pending.current = null;
+    setConflict(false);
+    setKnown((k) => ({ ...k, owner: windowId }));
+    await load();
+  }, [tabId, windowId, load]);
+
+  useEffect(() => {
+    alive.current = true;
+    void load();
+    const onBlur = () => { void save(); };
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      void save();
+      alive.current = false;
+    };
+  }, [load, save]);
+
+  // Ownership went to another window: send what is pending (best effort) before the editor goes.
+  useEffect(() => {
+    if (ownedElsewhere) void save();
+  }, [ownedElsewhere, save]);
+
+  return { text, loading, error, ownedElsewhere, tooLong, setText, claim, flush: save, reload };
+}

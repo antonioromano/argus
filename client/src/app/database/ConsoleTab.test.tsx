@@ -1,0 +1,235 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
+import { ConsoleTab } from './ConsoleTab.js';
+import { RunStore } from './runStore.js';
+
+/** What the last render handed the editor; the mock is a textarea plus these callbacks. */
+interface EditorProps {
+  value: string;
+  onChange(v: string): void;
+  onRun(mode: 'current' | 'all', text: string, selection: string | null, offset: number): void;
+  onCancel(): void;
+  running: boolean;
+}
+const mocks = vi.hoisted(() => ({
+  get: vi.fn(), save: vi.fn(), claim: vi.fn(), toastError: vi.fn(), pushToast: vi.fn(),
+  editor: null as EditorProps | null,
+}));
+vi.mock('../../services/api.js', () => ({
+  ApiError: class extends Error { status = 0; },
+  api: { getDbConsole: mocks.get, saveDbConsole: mocks.save, claimDbConsole: mocks.claim, fetchDbCell: vi.fn() },
+}));
+vi.mock('../../errors/toastError.js', () => ({ toastError: mocks.toastError }));
+vi.mock('../../components/primitives/Toast.js', () => ({ pushToast: mocks.pushToast }));
+vi.mock('./SqlEditor.js', () => ({
+  SqlEditor: (p: EditorProps) => {
+    mocks.editor = p;
+    return <textarea data-testid="sql" value={p.value} onChange={(e) => p.onChange(e.target.value)} />;
+  },
+}));
+
+declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
+
+type Emit = (ev: string, payload: unknown, ack?: (a: unknown) => void) => void;
+function fakeSocket() {
+  return { connected: true, emit: vi.fn<Emit>(), on: vi.fn(), off: vi.fn() };
+}
+
+const tab: DbTab = { id: 't1', dataSourceId: 'ds1', kind: 'console', title: 'Console 1', createdAt: 1 };
+const ds = { id: 'ds1', name: 'prod-db', engine: 'mysql', host: 'h', port: 3306, user: 'u', color: 'prod', readOnly: false, hasPassword: true, hasSshPassphrase: false } as DataSourceView;
+
+let socket = fakeSocket();
+let store: RunStore;
+let container: HTMLDivElement; let root: Root;
+const settle = async () => { await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); }); };
+
+function render(owner: string | undefined = 'w1', visible?: boolean) {
+  act(() => root.render(<ConsoleTab tab={tab} dataSource={ds} owner={owner} store={store} windowId="w1" visible={visible} />));
+}
+const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.textContent?.trim() === label);
+const runCalls = () => socket.emit.mock.calls.filter((c) => c[0] === 'db:run').map((c) => c[1] as { statements: string[]; confirmed: boolean });
+const ackLastRun = (a: DbRunAck) => {
+  const calls = socket.emit.mock.calls.filter((c) => c[0] === 'db:run');
+  act(() => { calls[calls.length - 1][2]!(a); });
+};
+const editor = () => mocks.editor!;
+const type = (text: string) => act(() => editor().onChange(text));
+
+beforeEach(async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  mocks.get.mockReset().mockResolvedValue({ text: 'SELECT 1;\nSELECT 2;', owner: 'w1' });
+  mocks.save.mockReset().mockResolvedValue(undefined);
+  mocks.claim.mockReset().mockResolvedValue(undefined);
+  mocks.toastError.mockReset();
+  mocks.pushToast.mockReset();
+  mocks.editor = null;
+  socket = fakeSocket();
+  store = new RunStore(socket as never, 't1', 'w1');
+  container = document.createElement('div'); document.body.appendChild(container);
+  act(() => { root = createRoot(container); });
+});
+afterEach(() => {
+  act(() => root.unmount()); container.remove();
+  globalThis.IS_REACT_ACT_ENVIRONMENT = undefined;
+});
+
+describe('ConsoleTab', () => {
+  it('⌘↵ with the cursor in the second of two statements runs only it', async () => {
+    render();
+    await settle();
+    const text = editor().value;
+    act(() => editor().onRun('current', text, null, text.indexOf('SELECT 2') + 3));
+    expect(runCalls()).toEqual([expect.objectContaining({ statements: ['SELECT 2'], confirmed: false })]);
+  });
+
+  it('⌘↵ with a selection runs the statements in the selection', async () => {
+    render();
+    await settle();
+    act(() => editor().onRun('current', editor().value, 'SELECT 1; SELECT 3', 0));
+    expect(runCalls()[0].statements).toEqual(['SELECT 1', 'SELECT 3']);
+  });
+
+  it('⌘⇧↵ and Run all send every statement', async () => {
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    expect(runCalls()[0].statements).toEqual(['SELECT 1', 'SELECT 2']);
+    ackLastRun({ ok: true });
+    act(() => { store.apply({ runId: (socket.emit.mock.calls[0][1] as { runId: string }).runId, type: 'end', cancelled: false }); });
+    act(() => { button('Run all')!.click(); });
+    expect(runCalls()).toHaveLength(2);
+    expect(runCalls()[1].statements).toEqual(['SELECT 1', 'SELECT 2']);
+  });
+
+  it('with no statement at the cursor it says where to put it', async () => {
+    mocks.get.mockResolvedValue({ text: '  -- nothing\n', owner: 'w1' });
+    render();
+    await settle();
+    act(() => editor().onRun('current', editor().value, null, 2));
+    expect(runCalls()).toHaveLength(0);
+    expect(mocks.pushToast).toHaveBeenCalledWith('Put the cursor in a statement to run it.', 'warn');
+  });
+
+  it('Cancel shows only while running, and stops the run', async () => {
+    render();
+    await settle();
+    expect(button('Cancel')).toBeUndefined();
+    act(() => editor().onCancel());
+    expect(socket.emit.mock.calls.filter((c) => c[0] === 'db:cancel')).toHaveLength(0);
+    act(() => editor().onRun('all', editor().value, null, 0));
+    expect(editor().running).toBe(true);
+    expect(button('Run')!.disabled).toBe(true);
+    act(() => { button('Cancel')!.click(); });
+    expect(socket.emit.mock.calls.filter((c) => c[0] === 'db:cancel')).toHaveLength(1);
+  });
+
+  it('a refused run is toasted', async () => {
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    ackLastRun({ ok: false, error: 'This data source is read-only.' });
+    await settle();
+    expect(mocks.toastError).toHaveBeenCalled();
+  });
+
+  it('a prod confirm ack opens the sheet, and Run resends with confirmed: true', async () => {
+    mocks.get.mockResolvedValue({ text: 'UPDATE t SET a = 1;', owner: 'w1' });
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: ['UPDATE t SET a = 1'] } });
+    await settle();
+    const sheet = document.querySelector('[role="alertdialog"]')!;
+    expect(sheet.getAttribute('aria-label')).toBe('Run on prod-db?');
+    expect(sheet.textContent).toContain('UPDATE t SET a = 1');
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    act(() => { [...sheet.querySelectorAll('button')].find((b) => b.textContent === 'Run')!.click(); });
+    expect(runCalls()).toHaveLength(2);
+    expect(runCalls()[1]).toMatchObject({ statements: ['UPDATE t SET a = 1'], confirmed: true });
+  });
+
+  it('the sheet lists at most 5 statements, then how many more', async () => {
+    const writes = Array.from({ length: 7 }, (_, i) => `DELETE FROM t${i}`);
+    mocks.get.mockResolvedValue({ text: writes.join(';\n'), owner: 'w1' });
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: writes } });
+    const text = document.querySelector('[role="alertdialog"]')!.textContent!;
+    expect(text).toContain('DELETE FROM t4');
+    expect(text).not.toContain('DELETE FROM t5');
+    expect(text).toContain('and 2 more');
+  });
+
+  it('editing the text while the sheet is open closes it', async () => {
+    mocks.get.mockResolvedValue({ text: 'UPDATE t SET a = 1;', owner: 'w1' });
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: ['UPDATE t SET a = 1'] } });
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    type('UPDATE t SET a = 2;');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it('claims on becoming visible when another window owns it', async () => {
+    render('w2');
+    await settle();
+    expect(mocks.claim).toHaveBeenCalledTimes(1);
+    expect(mocks.claim).toHaveBeenCalledWith('t1', 'w1');
+    expect(container.textContent).not.toContain('Open in another window');
+  });
+
+  it('does not claim a console it already owns', async () => {
+    render('w1');
+    await settle();
+    expect(mocks.claim).not.toHaveBeenCalled();
+  });
+
+  it('losing ownership shows Show here, without claiming back; Show here claims', async () => {
+    render('w1');
+    await settle();
+    render('w2');
+    await settle();
+    expect(container.textContent).toContain('Open in another window');
+    expect(container.querySelector('[data-testid="sql"]')).toBeNull();
+    expect(mocks.claim).not.toHaveBeenCalled();
+    // Ownership bouncing while visible never re-claims (F14).
+    render('w3');
+    await settle();
+    expect(mocks.claim).not.toHaveBeenCalled();
+    await act(async () => { button('Show here')!.click(); });
+    await settle();
+    expect(mocks.claim).toHaveBeenCalledWith('t1', 'w1');
+    expect(container.querySelector('[data-testid="sql"]')).not.toBeNull();
+  });
+
+  it('claims again only when it becomes visible again', async () => {
+    render('w1', true);
+    await settle();
+    render('w2', true);
+    await settle();
+    expect(mocks.claim).not.toHaveBeenCalled();
+    render('w2', false);
+    render('w2', true);
+    await settle();
+    expect(mocks.claim).toHaveBeenCalledTimes(1);
+  });
+
+  it('every edit reaches the run store', async () => {
+    const spy = vi.spyOn(store, 'setText');
+    render();
+    await settle();
+    type('SELECT 42');
+    expect(spy).toHaveBeenLastCalledWith('SELECT 42');
+  });
+
+  it('warns when the console is too long to save', async () => {
+    render();
+    await settle();
+    type('x'.repeat(262145));
+    expect(container.textContent).toContain('This console is too long to save.');
+  });
+});

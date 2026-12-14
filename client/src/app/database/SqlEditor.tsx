@@ -1,0 +1,116 @@
+import Editor, { loader } from '@monaco-editor/react';
+import * as monaco from 'monaco-editor';
+import { useEffect, useRef } from 'react';
+import { useFontSettings } from '../../context/font-settings-context.js';
+import { useTheme } from '../../context/theme-context.js';
+import { attachShikiToMonaco, monacoThemeName } from '../../syntax/monacoShiki.js';
+import { noteEditorBlurred, noteEditorFocused } from '../../utils/editorFocusReporting.js';
+
+// Same setup as MonacoPane (both idempotent): the bundled Monaco, the Argus themes and Shiki grammars.
+loader.config({ monaco });
+attachShikiToMonaco(monaco);
+
+export type SqlRunMode = 'current' | 'all';
+
+interface SqlEditorProps {
+  value: string;
+  onChange(next: string): void;
+  /**
+   * ⌘↵ (`current`) or ⌘⇧↵ (`all`): the whole text, the selected text (null when the selection is
+   * empty) and the cursor's offset. The caller picks the statements.
+   */
+  onRun(mode: SqlRunMode, text: string, selection: string | null, offset: number): void;
+  /** ⎋ while `running`. */
+  onCancel(): void;
+  running: boolean;
+  /** The selection and cursor, as they move (for the toolbar and palette runs). */
+  onCursor?(selection: string | null, offset: number): void;
+  onBlur?(): void;
+  /** Model URI, one per console, so undo history never crosses tabs. */
+  path?: string;
+}
+
+/**
+ * Databases beta: the console's SQL editor. Monaco with the shared Shiki SQL grammar and the
+ * Argus theme. Its keys are Monaco commands, so they work only while the editor has focus:
+ * ⌘↵ runs the statement at the cursor (or the selection), ⌘⇧↵ runs all, and ⎋ cancels a run,
+ * but only while one is running and neither the suggest nor the find widget is open, so those
+ * still close on ⎋. Focus is reported like MonacoPane does (menu accelerator gating).
+ */
+export function SqlEditor({ value, onChange, onRun, onCancel, running, onCursor, onBlur, path }: SqlEditorProps) {
+  const { theme, palette } = useTheme();
+  const { codeFontSize } = useFontSettings();
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const runningKey = useRef<monaco.editor.IContextKey<boolean> | null>(null);
+  const focusReported = useRef(false);
+  // Monaco commands are bound once at mount: they read the latest props through this.
+  const latest = useRef({ onRun, onCancel, onCursor, onBlur });
+  useEffect(() => { latest.current = { onRun, onCancel, onCursor, onBlur }; });
+
+  useEffect(() => { runningKey.current?.set(running); }, [running]);
+  useEffect(() => { editorRef.current?.updateOptions({ fontSize: codeFontSize }); }, [codeFontSize]);
+  useEffect(() => () => {
+    if (focusReported.current) {
+      focusReported.current = false;
+      noteEditorBlurred();
+    }
+  }, []);
+
+  const cursorOf = (editor: monaco.editor.IStandaloneCodeEditor) => {
+    const model = editor.getModel();
+    if (!model) return { text: '', selection: null, offset: 0 };
+    const sel = editor.getSelection();
+    const pos = editor.getPosition();
+    return {
+      text: model.getValue(),
+      selection: sel && !sel.isEmpty() ? model.getValueInRange(sel) : null,
+      offset: pos ? model.getOffsetAt(pos) : 0,
+    };
+  };
+
+  return (
+    <Editor
+      value={value}
+      path={path}
+      language="sql"
+      theme={monacoThemeName(theme, palette)}
+      onChange={(v) => onChange(v ?? '')}
+      onMount={(editor, m) => {
+        editorRef.current = editor;
+        runningKey.current = editor.createContextKey('argusDbRunning', running);
+        const fire = (mode: SqlRunMode) => {
+          const c = cursorOf(editor);
+          latest.current.onRun(mode, c.text, c.selection, c.offset);
+        };
+        editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.Enter, () => fire('current'));
+        editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.Enter, () => fire('all'));
+        editor.addCommand(m.KeyCode.Escape, () => latest.current.onCancel(), 'argusDbRunning && !suggestWidgetVisible && !findWidgetVisible');
+        editor.onDidChangeCursorSelection(() => {
+          const c = cursorOf(editor);
+          latest.current.onCursor?.(c.selection, c.offset);
+        });
+        editor.onDidFocusEditorText(() => {
+          focusReported.current = true;
+          noteEditorFocused();
+        });
+        editor.onDidBlurEditorText(() => {
+          latest.current.onBlur?.();
+          if (!focusReported.current) return;
+          focusReported.current = false;
+          noteEditorBlurred();
+        });
+      }}
+      options={{
+        fontFamily: 'var(--font-mono), Menlo, monospace',
+        fontSize: codeFontSize,
+        minimap: { enabled: false },
+        scrollBeyondLastLine: false,
+        automaticLayout: true,
+        tabSize: 2,
+        renderWhitespace: 'selection',
+        padding: { top: 8, bottom: 8 },
+        fixedOverflowWidgets: true,
+      }}
+    />
+  );
+}
