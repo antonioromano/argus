@@ -8,6 +8,7 @@ const COLORS = new Set(['none', 'test', 'prod']);
 
 const isPort = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 65535;
 const isStr = (v: unknown): v is string => typeof v === 'string';
+const isTimeout = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1000 && (n as number) <= 120000;
 
 function isSsh(v: unknown): v is DataSourceSsh {
   const s = v as DataSourceSsh;
@@ -32,6 +33,7 @@ export function validateDataSource(v: unknown): string | null {
   if (d.ssh !== undefined && !isSsh(d.ssh)) return 'Invalid SSH settings.';
   if (d.options !== undefined && (!d.options || typeof d.options !== 'object' || Array.isArray(d.options))) return 'Invalid options.';
   if (d.options?.tls !== undefined && !isTlsMode(d.options.tls)) return 'Invalid TLS setting.';
+  if (d.options?.connectTimeoutMs !== undefined && !isTimeout(d.options.connectTimeoutMs)) return 'Connect timeout must be 1000 to 120000 ms.';
   return null;
 }
 

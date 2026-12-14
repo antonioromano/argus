@@ -64,5 +64,8 @@ export function mysqlSslOptions(mode: TlsMode, host: string): MysqlSslOptions | 
       return { rejectUnauthorized: false };
     case 'off':
       return undefined;
+    default:
+      // A security control: an unknown mode must never silently mean "no TLS".
+      throw new Error('Invalid TLS mode');
   }
 }

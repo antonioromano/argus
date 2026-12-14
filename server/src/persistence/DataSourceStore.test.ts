@@ -79,9 +79,9 @@ test('save strips to DataSource fields (no secrets, no extras)', async (t) => {
 
 test('legacy boolean tls migrates on load: true -> verify, false -> off', async (t) => {
   const f = path.join(dir(t), 'ds.json');
-  writeFileSync(f, JSON.stringify([D('a', { options: { tls: true } }), D('b', { options: { tls: false, connectTimeoutMs: 5 } })]));
+  writeFileSync(f, JSON.stringify([D('a', { options: { tls: true } }), D('b', { options: { tls: false, connectTimeoutMs: 5000 } })]));
   const list = await new DataSourceStore(f).load();
-  assert.deepEqual(list.map((d) => d.options), [{ tls: 'verify' }, { tls: 'off', connectTimeoutMs: 5 }]);
+  assert.deepEqual(list.map((d) => d.options), [{ tls: 'verify' }, { tls: 'off', connectTimeoutMs: 5000 }]);
   assert.equal(existsSync(f + '.bak'), false);
 });
 
@@ -94,4 +94,14 @@ test('an unknown tls value is invalid', async (t) => {
 test('validateDataSource rejects a boolean tls from a client', () => {
   assert.equal(validateDataSource(D('a', { options: { tls: true } })), 'Invalid TLS setting.');
   assert.equal(validateDataSource(D('a', { options: { tls: 'verify' } })), null);
+});
+
+test('validateDataSource: connectTimeoutMs must be an integer from 1000 to 120000', () => {
+  for (const bad of [0, -1, NaN, '5000', 2 ** 31, 999, 120001, 1500.5, null]) {
+    assert.equal(validateDataSource(D('a', { options: { connectTimeoutMs: bad } })), 'Connect timeout must be 1000 to 120000 ms.', String(bad));
+  }
+  for (const ok of [1000, 120000, 30000]) {
+    assert.equal(validateDataSource(D('a', { options: { connectTimeoutMs: ok } })), null, String(ok));
+  }
+  assert.equal(validateDataSource(D('a', { options: {} })), null);
 });

@@ -66,3 +66,8 @@ test('mysqlSslOptions returns a fresh object each call (mysql2 mutates it)', () 
 test('TLS refusal message is the spec text', () => {
   assert.equal(TLS_REFUSED_MESSAGE, 'This server wants the password sent without TLS. Turn TLS on for this data source.');
 });
+
+test('mysqlSslOptions fails closed on an unknown mode', () => {
+  assert.throws(() => mysqlSslOptions('nope' as never, 'db.example.com'), /Invalid TLS mode/);
+  assert.throws(() => mysqlSslOptions(undefined as never, 'db.example.com'), /Invalid TLS mode/);
+});
