@@ -1,6 +1,7 @@
 // N-API bridge to the macOS login Keychain for Argus data-source secrets.
-// Three synchronous calls, strings in and out:
+// Four synchronous calls, strings in and out:
 //   get(service, account)        -> string | null   (null when absent)
+//   has(service, account)        -> boolean         (presence only, no data)
 //   set(service, account, value) -> undefined       (update, else add)
 //   remove(service, account)     -> boolean         (false when absent)
 // Items are kSecClassGenericPassword keyed by kSecAttrService +
@@ -78,6 +79,35 @@ Napi::Value Get(const Napi::CallbackInfo& info) {
   }
 }
 
+// Presence check that never reads the secret: attributes only, no
+// kSecReturnData, so the item's ACL is never consulted and no "allow access"
+// prompt can appear (a prompt per item froze the Electron main thread).
+// Authentication UI is set to fail, so anything that would need interaction
+// returns an error instead of prompting.
+Napi::Value Has(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (!RequireStrings(info, 2, "has(service: string, account: string)")) return env.Undefined();
+  @autoreleasepool {
+    NSMutableDictionary* query = BaseQuery(ToNSString(info[0]), ToNSString(info[1]));
+    query[(__bridge id)kSecReturnAttributes] = @YES;
+    query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    query[(__bridge id)kSecUseAuthenticationUI] = (__bridge id)kSecUseAuthenticationUIFail;
+#pragma clang diagnostic pop
+
+    CFTypeRef result = nullptr;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    if (result != nullptr) CFRelease(result);
+    if (status == errSecItemNotFound) return Napi::Boolean::New(env, false);
+    if (status != errSecSuccess) {
+      ThrowStatus(env, "has", status);
+      return env.Undefined();
+    }
+    return Napi::Boolean::New(env, true);
+  }
+}
+
 Napi::Value Set(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   if (!RequireStrings(info, 3, "set(service: string, account: string, value: string)")) return env.Undefined();
@@ -122,6 +152,7 @@ Napi::Value Remove(const Napi::CallbackInfo& info) {
 
 Napi::Object Init(Napi::Env env, Napi::Object exports) {
   exports.Set("get", Napi::Function::New(env, Get, "get"));
+  exports.Set("has", Napi::Function::New(env, Has, "has"));
   exports.Set("set", Napi::Function::New(env, Set, "set"));
   exports.Set("remove", Napi::Function::New(env, Remove, "remove"));
   return exports;

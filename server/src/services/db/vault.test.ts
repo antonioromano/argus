@@ -9,6 +9,7 @@ function fakeAddon() {
     get: (s, a) => { calls.push(['get', s, a]); return m.get(`${s}/${a}`) ?? null; },
     set: (s, a, v) => { calls.push(['set', s, a, v]); m.set(`${s}/${a}`, v); },
     remove: (s, a) => { calls.push(['remove', s, a]); return m.delete(`${s}/${a}`); },
+    has: (s, a) => { calls.push(['has', s, a]); return m.has(`${s}/${a}`); },
   };
   return { addon, calls };
 }
@@ -47,4 +48,22 @@ test('MemorySecretStore round-trips', () => {
   assert.equal(s.get('a'), 'b');
   s.remove('a');
   assert.equal(s.get('a'), null);
+});
+
+test('KeychainSecretStore.has uses the addon presence check, never get', () => {
+  const { addon, calls } = fakeAddon();
+  const s = new KeychainSecretStore(addon);
+  assert.equal(s.has('ds1:password'), false);
+  s.set('ds1:password', 'pw');
+  calls.length = 0;
+  assert.equal(s.has('ds1:password'), true);
+  assert.deepEqual(calls, [['has', 'Argus Database', 'ds1:password']]);
+});
+
+test('has on the Memory and Unavailable stores', () => {
+  const m = new MemorySecretStore();
+  assert.equal(m.has('a'), false);
+  m.set('a', 'b');
+  assert.equal(m.has('a'), true);
+  assert.equal(new UnavailableSecretStore().has('a'), false);
 });

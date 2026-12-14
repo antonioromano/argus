@@ -31,9 +31,22 @@ export class DataSourceService {
     return this.loaded;
   }
 
+  /**
+   * Presence only (never reads the secret, so no Keychain prompt). A lookup
+   * error (locked Keychain, denied access) reads as "not set": it must not fail
+   * the whole list, or a save that already reached disk.
+   */
   private view(d: DataSource): DataSourceView {
     const s = this.secrets();
-    return { ...d, hasPassword: s.get(pwAccount(d.id)) !== null, hasSshPassphrase: s.get(sshAccount(d.id)) !== null };
+    const has = (account: string): boolean => {
+      try {
+        return s.has(account);
+      } catch (err) {
+        console.warn('[DataSourceService] secret presence check failed:', err instanceof Error ? err.message : String(err));
+        return false;
+      }
+    };
+    return { ...d, hasPassword: has(pwAccount(d.id)), hasSshPassphrase: has(sshAccount(d.id)) };
   }
 
   list(): DataSourceView[] {
@@ -80,7 +93,14 @@ export class DataSourceService {
       return { ok: false, status: 503, error: KEYCHAIN_UNAVAILABLE };
     }
     // Snapshot for rollback, so a failed write or save leaves nothing half-applied.
-    const before = writes.map(([a]) => [a, secrets.get(a)] as const);
+    // Only the accounts being written: a metadata-only save never reads a secret.
+    let before: (readonly [string, string | null])[];
+    try {
+      before = writes.filter(([, v]) => v !== undefined).map(([a]) => [a, secrets.get(a)] as const);
+    } catch (err) {
+      console.warn('[DataSourceService] secret read failed:', err instanceof Error ? err.message : String(err));
+      return { ok: false, status: 503, error: KEYCHAIN_UNAVAILABLE };
+    }
     const rollback = () => {
       for (const [a, v] of before) {
         try { if (v === null) secrets.remove(a); else secrets.set(a, v); } catch { /* best effort */ }

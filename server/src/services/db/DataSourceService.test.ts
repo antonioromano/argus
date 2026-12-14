@@ -29,6 +29,19 @@ function flaky(inner: MemorySecretStore, failOn: (account: string) => boolean): 
     get: (a) => inner.get(a),
     set: (a, v) => { if (failOn(a)) throw new Error('boom'); inner.set(a, v); },
     remove: (a) => inner.remove(a),
+    has: (a) => inner.has(a),
+  };
+}
+
+/** A Keychain that is there but refuses every lookup (locked, prompt denied). */
+function lockedLookups(inner: MemorySecretStore): SecretStore {
+  const refuse = () => { throw new Error('Keychain get failed (OSStatus -25308)'); };
+  return {
+    available: true,
+    get: refuse,
+    has: refuse,
+    set: (a, v) => inner.set(a, v),
+    remove: (a) => inner.remove(a),
   };
 }
 
@@ -131,7 +144,7 @@ describe('DataSourceService', () => {
     const { svc, store } = await setup(new UnavailableSecretStore());
     await svc.create(base);
     // swap in a store that has the old secret but is unavailable
-    const unavailable: SecretStore = { available: false, get: (a) => mem.get(a), set: () => { throw new Error('no'); }, remove: (a) => mem.remove(a) };
+    const unavailable: SecretStore = { available: false, get: (a) => mem.get(a), has: (a) => mem.has(a), set: () => { throw new Error('no'); }, remove: (a) => mem.remove(a) };
     const svc2 = new DataSourceService({ store, secrets: () => unavailable, newId: () => 'x' });
     await svc2.ready();
     const r = await svc2.update('id-1', { ...base, password: 'new' });
@@ -172,5 +185,52 @@ describe('DataSourceService', () => {
     const r = await fresh.create({ ...base, name: 'New' });
     assert.ok(r.ok);
     assert.deepEqual((await store.load()).map((d) => d.name), ['Existing', 'New']);
+  });
+
+  it('a Keychain lookup error does not fail list: presence falls back to false', async () => {
+    const mem = new MemorySecretStore();
+    const { svc, store } = await setup(mem);
+    await svc.create({ ...base, name: 'A', password: 'pw' });
+    await svc.create({ ...base, name: 'B' });
+    const svc2 = new DataSourceService({ store, secrets: () => lockedLookups(mem) });
+    await svc2.ready();
+    const list = svc2.list();
+    assert.deepEqual(list.map((d) => [d.name, d.hasPassword, d.hasSshPassphrase]), [['A', false, false], ['B', false, false]]);
+    assert.equal(svc2.get('id-1')?.name, 'A');
+  });
+
+  it('create and update still return the view when presence lookups throw', async () => {
+    const mem = new MemorySecretStore();
+    const { store } = await setup(mem);
+    let n = 0;
+    const svc = new DataSourceService({ store, secrets: () => lockedLookups(mem), newId: () => `id-${++n}` });
+    await svc.ready();
+    const c = await svc.create(base);
+    assert.ok(c.ok, JSON.stringify(c));
+    assert.equal(c.dataSource.hasPassword, false);
+    const u = await svc.update('id-1', { ...base, name: 'Renamed' });
+    assert.ok(u.ok, JSON.stringify(u));
+    assert.equal(u.dataSource.name, 'Renamed');
+    assert.equal((await store.load()).length, 1);
+  });
+
+  it('presence is read with has(), never by reading the secret', async () => {
+    const mem = new MemorySecretStore();
+    const gets: string[] = [];
+    const spy: SecretStore = {
+      available: true,
+      get: (a) => { gets.push(a); return mem.get(a); },
+      has: (a) => mem.has(a),
+      set: (a, v) => mem.set(a, v),
+      remove: (a) => mem.remove(a),
+    };
+    const { svc } = await setup(spy);
+    await svc.create({ ...base, password: 'pw' });
+    gets.length = 0;
+    const list = svc.list();
+    assert.equal(list[0].hasPassword, true);
+    svc.get('id-1');
+    await svc.update('id-1', { ...base, name: 'Renamed' });
+    assert.deepEqual(gets, []);
   });
 });

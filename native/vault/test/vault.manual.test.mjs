@@ -18,7 +18,9 @@ const ACCOUNT = `test-${process.pid}-${Date.now()}`;
 test('Keychain addon round-trip', { skip: enabled ? false : 'set ARGUS_TEST_KEYCHAIN=1 to run' }, () => {
   const addon = createRequire(import.meta.url)(addonPath);
   try {
+    assert.equal(addon.has(SERVICE, ACCOUNT), false);
     addon.set(SERVICE, ACCOUNT, 'first ✓');
+    assert.equal(addon.has(SERVICE, ACCOUNT), true);
     assert.equal(addon.get(SERVICE, ACCOUNT), 'first ✓');
 
     addon.set(SERVICE, ACCOUNT, 'second');
@@ -26,6 +28,7 @@ test('Keychain addon round-trip', { skip: enabled ? false : 'set ARGUS_TEST_KEYC
 
     assert.equal(addon.remove(SERVICE, ACCOUNT), true);
     assert.equal(addon.get(SERVICE, ACCOUNT), null);
+    assert.equal(addon.has(SERVICE, ACCOUNT), false);
     assert.equal(addon.remove(SERVICE, ACCOUNT), false);
   } finally {
     try { addon.remove(SERVICE, ACCOUNT); } catch { /* best effort */ }

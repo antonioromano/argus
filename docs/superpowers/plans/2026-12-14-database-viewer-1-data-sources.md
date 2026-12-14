@@ -117,10 +117,10 @@ export interface DataSourceListResponse { dataSources: DataSourceView[] }
 ### Task 4: Secret store and `DataSourceStore`
 
 **Files:**
-- Create: `server/src/services/db/secrets.ts`
+- Create: `server/src/services/db/vault.ts`
 - Create: `server/src/persistence/DataSourceStore.ts`
 - Modify: `server/src/index.ts` (export `setSecretBackend(addon: KeychainAddon): void`, module-level like `setMcpLaunchHook` at line 331)
-- Test: `server/src/services/db/secrets.test.ts`, `server/src/persistence/DataSourceStore.test.ts`
+- Test: `server/src/services/db/vault.test.ts`, `server/src/persistence/DataSourceStore.test.ts`
 
 **Interfaces:**
 - Consumes: `KeychainAddon` (Task 3), `DataSource` (Task 2).

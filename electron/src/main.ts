@@ -311,7 +311,7 @@ function loadNativeTerminalAddon(): NativeTerminalAddon | null {
 
 /**
  * The Keychain addon's surface (native/vault). Structurally the same as the
- * server's KeychainAddon (server/src/services/db/secrets.ts); declared here
+ * server's KeychainAddon (server/src/services/db/vault.ts); declared here
  * because electron/ cannot import from server/src (rootDir) and the server is
  * loaded dynamically as `any`.
  */
@@ -319,6 +319,8 @@ interface KeychainAddon {
   get(service: string, account: string): string | null;
   set(service: string, account: string, value: string): void;
   remove(service: string, account: string): boolean;
+  /** Presence only: reads attributes, never the secret, and never prompts. */
+  has(service: string, account: string): boolean;
 }
 
 /**
@@ -351,7 +353,13 @@ function loadKeychainAddon(): KeychainAddon | null {
     return null;
   }
   try {
-    return nativeRequire(addonPath) as KeychainAddon;
+    const addon = nativeRequire(addonPath) as Partial<KeychainAddon>;
+    const missing = (['get', 'set', 'remove', 'has'] as const).filter((k) => typeof addon[k] !== 'function');
+    if (missing.length) {
+      console.warn('[keychain] addon is stale (missing ' + missing.join(', ') + '), database secrets unavailable');
+      return null;
+    }
+    return addon as KeychainAddon;
   } catch (err) {
     console.warn('[keychain] addon unavailable, database secrets unavailable:', err);
     return null;
