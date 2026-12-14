@@ -370,6 +370,21 @@ describe('DbRunRegistry', () => {
     expect(b.getSnapshot().running).toBe(true);
   });
 
+  it('an `ok` statement (a write or DDL) of a store’s run is reported with its tab; rows and other runs are not', () => {
+    const onWrite = vi.fn();
+    const r = new DbRunRegistry(socket as never, 'win-1', onWrite);
+    const a = r.storeFor('tab-a');
+    void a.run(['SELECT 1; ALTER TABLE t ADD c INT']);
+    const runId = socket.last('db:run').payload.runId as string;
+    socket.fire('db:result', { runId, index: 0, type: 'columns', sql: 'SELECT 1', columns: [col('a')] });
+    socket.fire('db:result', { runId, index: 0, type: 'done', rowCount: 0, hasMore: false, elapsedMs: 1 });
+    socket.fire('db:result', { runId: 'other', index: 1, type: 'ok', affectedRows: 0, info: '', elapsedMs: 1 });
+    expect(onWrite).not.toHaveBeenCalled();
+    socket.fire('db:result', { runId, index: 1, type: 'ok', affectedRows: 0, info: '', elapsedMs: 1 });
+    expect(onWrite).toHaveBeenCalledExactlyOnceWith('tab-a');
+    r.dispose();
+  });
+
   it('listens with a single db:result listener', () => {
     registry.storeFor('a');
     registry.storeFor('b');

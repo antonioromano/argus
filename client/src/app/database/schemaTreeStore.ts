@@ -84,6 +84,8 @@ export class SchemaTreeStore {
   private state: SchemaTreeState = { expanded: new Set(), schemas: { status: 'idle' }, objects: {}, tables: {} };
   private readonly listeners = new Set<() => void>();
   private gen = 0;
+  /** Bumped by forgetTables: a table detail in flight from before it lands nowhere. */
+  private tableGen = 0;
 
   private readonly fetchers: SchemaTreeFetchers;
 
@@ -155,13 +157,15 @@ export class SchemaTreeStore {
     const s = this.state.tables[key]?.status;
     if (s === 'loading' || s === 'ready') return;
     const gen = this.gen;
+    const tableGen = this.tableGen;
+    const stale = () => gen !== this.gen || tableGen !== this.tableGen;
     this.setTable(key, { status: 'loading' });
     try {
       const d = await this.fetchers.table(schema, table);
-      if (gen !== this.gen) return;
+      if (stale()) return;
       this.setTable(key, { status: 'ready', data: d });
     } catch (error) {
-      if (gen !== this.gen) return;
+      if (stale()) return;
       this.setTable(key, { status: 'error', error });
     }
   }
@@ -229,6 +233,20 @@ export class SchemaTreeStore {
     } catch (error) {
       if (gen !== this.gen) return;
       this.setObjects(key, { ...this.state.objects[key], status: 'ready', loadingMore: false, moreError: error });
+    }
+  };
+
+  /**
+   * A console statement changed something (a write or DDL): every table detail may be stale (an
+   * ALTER can change a primary key). Drops them all and reloads the expanded table nodes; anything
+   * else that needs one (Copy as SQL UPDATE) describes it again.
+   */
+  forgetTables = (): void => {
+    this.tableGen += 1;
+    this.set({ tables: {} });
+    for (const k of this.state.expanded) {
+      const p = parseKey(k);
+      if (p.tag === 't') void this.loadTable(k, p.schema, p.table);
     }
   };
 

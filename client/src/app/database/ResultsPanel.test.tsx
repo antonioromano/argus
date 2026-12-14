@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act } from 'react';
+import { act, Profiler } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DbCell, DbResultColumn, DbSimpleAck } from '@argus/shared';
 import { ResultsPanel } from './ResultsPanel.js';
 import { fullValueRequest } from './fullValue.js';
 import { EMPTY_RUN, type RunState, type RunStore, type StatementResult } from './runStore.js';
 import { contributedCommands } from '../../commands/registry.js';
-import { tableKey, type SchemaTreeState, type TreeLoad } from './schemaTreeStore.js';
+import { SchemaTreeStore, tableKey, type SchemaTreeState, type TreeLoad } from './schemaTreeStore.js';
 import type { DataSourceView, DbTableDetail } from '@argus/shared';
 import { dbExports } from './exportTracker.js';
 
@@ -99,7 +99,7 @@ const dataSource = (over: Partial<DataSourceView> = {}): DataSourceView => ({
   id: 'ds1', name: 'Staging', engine: 'mysql', host: 'h', port: 3306, user: 'u', color: 'none', readOnly: false,
   hasPassword: false, hasSshPassphrase: false, ...over,
 });
-function render(store: ReturnType<typeof fakeStore>, visible?: boolean, tree?: ReturnType<typeof fakeTree>, ds = dataSource()) {
+function render(store: ReturnType<typeof fakeStore>, visible?: boolean, tree?: ReturnType<typeof fakeTree> | SchemaTreeStore, ds = dataSource()) {
   act(() => root.render(<ResultsPanel dataSource={ds} store={store as unknown as RunStore} visible={visible} tree={tree} />));
 }
 const tabs = () => [...container.querySelectorAll<HTMLElement>('[role="tab"]')];
@@ -401,6 +401,43 @@ describe('ResultsPanel copy', () => {
     expect(tooltipOf(updateItem())).toContain('Loading the table’s primary key');
     act(() => tree.setTable(tableKey('s', 't'), detail('id')));
     expect(updateItem().disabled).toBe(false);
+  });
+
+  it('after a write clears the tree’s table details, the next copy plan re-describes and uses the new key', async () => {
+    localStorage.setItem('argus.dbCopy', JSON.stringify({ format: 'sql-update', headers: true }));
+    const v = colDef('v', { type: 'INT', numeric: true });
+    let pk = ['id'];
+    const store = new SchemaTreeStore({
+      schemas: async () => ({ items: [], offset: 0, hasMore: false }),
+      objects: async () => ({ items: [], offset: 0, hasMore: false }),
+      table: async () => detail(...pk).data!,
+    });
+    render(fakeStore(run([result(0, { columns: [id, v, name], rows: [[1, 2, 'a']] })])), true, store);
+    await act(async () => {});
+    press(gutters()[0]!);
+    expect(copy().text).toBe("UPDATE `s`.`t` SET `v` = 2, `name` = 'a' WHERE `id` = 1;");
+    // ALTER TABLE t DROP PRIMARY KEY, ADD PRIMARY KEY (id, v) ran in a console: its `ok` clears the details.
+    pk = ['id', 'v'];
+    await act(async () => { store.forgetTables(); });
+    await act(async () => {});
+    press(gutters()[0]!);
+    expect(copy().text).toBe("UPDATE `s`.`t` SET `name` = 'a' WHERE `id` = 1 AND `v` = 2;");
+  });
+
+  it('a tree change for another table does not re-render the grid', () => {
+    const tree = fakeTree({ [tableKey('s', 't')]: detail('id') });
+    let commits = 0;
+    act(() => root.render(
+      <Profiler id="p" onRender={() => { commits++; }}>
+        <ResultsPanel dataSource={dataSource()} store={fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])) as unknown as RunStore} visible tree={tree} />
+      </Profiler>,
+    ));
+    const before = commits;
+    act(() => tree.setTable(tableKey('s', 'other'), detail('x')));
+    act(() => tree.setTable(tableKey('other', 't'), { status: 'loading' }));
+    expect(commits).toBe(before);
+    act(() => tree.setTable(tableKey('s', 't'), detail('id', 'name')));
+    expect(commits).toBeGreaterThan(before);
   });
 
   it('without a schema tree SQL UPDATE stays off', () => {

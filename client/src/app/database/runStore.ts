@@ -163,11 +163,14 @@ export class RunStore {
   /** The tab this store runs for: a whole export names it so the server finds the statement again. */
   readonly tabId: string;
   private readonly windowId: string;
+  /** A statement of this store's run answered `ok` (a write or DDL, not a row set). */
+  private readonly onWrite: (() => void) | undefined;
 
-  constructor(socket: DbSocket, tabId: string, windowId: string) {
+  constructor(socket: DbSocket, tabId: string, windowId: string, onWrite?: () => void) {
     this.socket = socket;
     this.tabId = tabId;
     this.windowId = windowId;
+    this.onWrite = onWrite;
   }
 
   getSnapshot = (): RunState => this.state;
@@ -258,7 +261,9 @@ export class RunStore {
   apply(e: DbResultEvent): void {
     if (this.disposed) return;
     const next = applyResultEvent(this.state, e);
-    if (next !== this.state) this.set(next);
+    if (next === this.state) return;
+    this.set(next);
+    if (e.type === 'ok') this.onWrite?.();
   }
 
   /** Registry: the socket disconnected. Nothing in flight will answer; settle it all. */
@@ -345,10 +350,13 @@ export class DbRunRegistry {
 
   private readonly socket: DbSocket;
   private readonly windowId: string;
+  private readonly onWrite: ((tabId: string) => void) | undefined;
 
-  constructor(socket: DbSocket, windowId: string) {
+  /** `onWrite(tabId)`: a statement of that tab's run answered `ok` (a write or DDL). */
+  constructor(socket: DbSocket, windowId: string, onWrite?: (tabId: string) => void) {
     this.socket = socket;
     this.windowId = windowId;
+    this.onWrite = onWrite;
     socket.on('db:result', this.onResult);
     socket.on('disconnect', this.onDisconnect);
   }
@@ -357,7 +365,7 @@ export class DbRunRegistry {
   storeFor(tabId: string): RunStore {
     let store = this.stores.get(tabId);
     if (!store) {
-      store = new RunStore(this.socket, tabId, this.windowId);
+      store = new RunStore(this.socket, tabId, this.windowId, () => this.onWrite?.(tabId));
       this.stores.set(tabId, store);
     }
     return store;

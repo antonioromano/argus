@@ -329,4 +329,26 @@ describe('SchemaTreeStore', () => {
     expect(f.table).toHaveBeenCalledWith('a', 'b/c');
     expect(f.table).toHaveBeenCalledTimes(2);
   });
+
+  it('forgetTables drops every table detail, reloads the expanded ones, and a describe in flight lands nowhere', async () => {
+    const first = deferred<DbTableDetail>();
+    const wide: DbTableDetail = { ...detail, columns: [...detail.columns, { name: 'v', type: 'int', nullable: false, primaryKey: true, defaultValue: null }] };
+    const f = fakes();
+    f.table.mockImplementationOnce(() => first.promise).mockResolvedValue(wide);
+    const store = new SchemaTreeStore(f);
+    const shown = tableKey('app', 'shown');
+    const other = tableKey('app', 'other');
+    void store.describe('app', 'other'); // in flight across the forget
+    store.toggle(shown);
+    await flush();
+    store.forgetTables();
+    expect(store.getSnapshot().tables[other]).toBeUndefined();
+    first.resolve(detail);
+    await flush();
+    expect(store.getSnapshot().tables[other]).toBeUndefined();
+    expect(store.getSnapshot().tables[shown]).toEqual({ status: 'ready', data: wide });
+    expect(store.getSnapshot().expanded.has(shown)).toBe(true);
+    await store.describe('app', 'other');
+    expect(store.getSnapshot().tables[other]).toEqual({ status: 'ready', data: wide });
+  });
 });

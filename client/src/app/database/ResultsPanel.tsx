@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, ChevronDown, ClipboardCopy, Download, Rows3 } from 'lucide-react';
-import type { DataSourceView, DbExportRequest, DbResultColumn } from '@argus/shared';
+import type { DataSourceView, DbExportRequest, DbResultColumn, DbTableDetail } from '@argus/shared';
 import { api } from '../../services/api.js';
 import { toastError } from '../../errors/toastError.js';
 import { AlertSheet } from '../../components/primitives/AlertSheet.js';
@@ -20,7 +20,7 @@ import { canCopyAsUpdate, columnNames, formatCopy, PRIMARY_KEY_NOT_LOADED, type 
 import { fullValueRequest } from './fullValue.js';
 import type { GridSelection } from './gridSelection.js';
 import type { RunStore, StatementResult } from './runStore.js';
-import { tableKey, type SchemaTreeState, type SchemaTreeStore } from './schemaTreeStore.js';
+import { tableKey, type SchemaTreeStore, type TreeLoad } from './schemaTreeStore.js';
 import { COPY_FORMATS, useCopyPrefs } from './useCopyPrefs.js';
 import { buildExportRequest, exportName, exportSentColumns, rowsTooLarge, useDbExport, type DbExportHandle, type ExportChoice } from './useDbExport.js';
 
@@ -218,16 +218,17 @@ function insertNamesOk(columns: DbResultColumn[]): boolean {
 }
 
 const noSubscribe = () => () => {};
-const noTree = (): SchemaTreeState | null => null;
 
 /**
  * The table's full primary key from its cached detail, or null with why not: SQL UPDATE must
  * never be written with a WHERE that misses part of a composite key (the result's own
  * primaryKey flags can't prove the key is whole).
  */
-function primaryKeyOf(tree: SchemaTreeState | null, col: DbResultColumn | undefined): { key: string[] } | { key: null; why: string } {
-  if (!tree || !col?.table) return { key: null, why: PRIMARY_KEY_NOT_LOADED };
-  const load = tree.tables[tableKey(col.schema, col.table)];
+function primaryKeyOf(
+  loadOf: ((key: string) => TreeLoad<DbTableDetail> | undefined) | null, col: DbResultColumn | undefined,
+): { key: string[] } | { key: null; why: string } {
+  if (!loadOf || !col?.table) return { key: null, why: PRIMARY_KEY_NOT_LOADED };
+  const load = loadOf(tableKey(col.schema, col.table));
   if (load?.status === 'ready' && load.data) return { key: load.data.columns.filter((c) => c.primaryKey).map((c) => c.name) };
   if (load?.status === 'error') return { key: null, why: 'Couldn’t load the table’s primary key' };
   return { key: null, why: 'Loading the table’s primary key' };
@@ -285,11 +286,20 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
     return selectedData(selection, null, r.rows.length, r.columns.length).cols;
   }, [selection, r.columns, r.rows.length]);
   const targetCols = useMemo(() => targetIdx.map((c) => r.columns[c]!), [targetIdx, r.columns]);
-  const treeState = useSyncExternalStore(tree?.subscribe ?? noSubscribe, tree?.getSnapshot ?? noTree);
+  // The first target column's table: its detail holds the primary key SQL UPDATE needs. Only that
+  // table's entry is subscribed to, so a change elsewhere in the tree doesn't re-render the grid.
+  const srcSchema = targetCols[0]?.schema ?? '';
+  const srcTable = targetCols[0]?.table ?? '';
+  const srcKey = srcTable ? tableKey(srcSchema, srcTable) : null;
+  const srcLoadNow = useCallback(() => (tree && srcKey ? tree.getSnapshot().tables[srcKey] : undefined), [tree, srcKey]);
+  const srcLoad = useSyncExternalStore(tree?.subscribe ?? noSubscribe, srcLoadNow);
 
   /** Copy as SQL UPDATE for these columns: the columns to copy, or why it can't be. */
   const updatePlan = useCallback((cols: readonly number[]): UpdatePlan & { primaryKey?: string[] } => {
-    const pk = primaryKeyOf(treeState, r.columns[cols[0] ?? -1]);
+    const col = r.columns[cols[0] ?? -1];
+    // Another table than the subscribed one (a copy of a selection not yet in state) reads the tree as it is now.
+    const loadOf = (key: string) => (key === srcKey ? srcLoad : tree?.getSnapshot().tables[key]);
+    const pk = primaryKeyOf(tree ? loadOf : null, col);
     const plan = canCopyAsUpdate(r.columns, cols, pk.key);
     if (plan.ok) {
       // One dummy row through the formatter: a name quoteIdent refuses disables the item.
@@ -302,16 +312,15 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
       return { ...plan, primaryKey: pk.key! };
     }
     return pk.key === null && plan.reason === PRIMARY_KEY_NOT_LOADED ? { ok: false, reason: pk.why } : plan;
-  }, [treeState, r.columns]);
+  }, [tree, srcKey, srcLoad, r.columns]);
 
-  // The first target column's table: its detail holds the primary key SQL UPDATE needs. Asked
-  // for only once SQL UPDATE may be wanted (the Copy as menu is open or it is the format).
-  const srcSchema = targetCols[0]?.schema ?? '';
-  const srcTable = targetCols[0]?.table ?? '';
+  // Asked for only once SQL UPDATE may be wanted (the Copy as menu is open or it is the format),
+  // and again when the detail is dropped (a console write or DDL made the tree forget it).
   const wantKey = format === 'sql-update' || menuAt !== null;
+  const srcMissing = srcLoad === undefined;
   useEffect(() => {
     if (tree && wantKey && srcTable) void tree.describe(srcSchema, srcTable);
-  }, [tree, wantKey, srcSchema, srcTable]);
+  }, [tree, wantKey, srcSchema, srcTable, srcMissing]);
 
   const update = useMemo(() => updatePlan(targetIdx), [updatePlan, targetIdx]);
   const canUpdate = update.ok;

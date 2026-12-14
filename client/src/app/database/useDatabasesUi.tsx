@@ -194,9 +194,16 @@ export function useDatabasesUi(
 
   // ---- run stores, one registry per window while enabled ----
   const [registry, setRegistry] = useState<DbRunRegistry | null>(null);
+  const tabsRef = useRef(tabs);
+  useEffect(() => { tabsRef.current = tabs; });
   useEffect(() => {
     if (!enabled) return;
-    const r = new DbRunRegistry(socket, windowId);
+    // A console write or DDL (an `ok` statement) may change a table's primary key: its source's
+    // tree forgets the table details, so Copy as SQL UPDATE describes the table again.
+    const r = new DbRunRegistry(socket, windowId, (tabId) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (tab) stores.current.get(tab.dataSourceId)?.forgetTables();
+    });
     setRegistry(r);
     // Closing the window cancels what its tabs are running.
     const onPageHide = () => r.dispose();
@@ -209,8 +216,6 @@ export function useDatabasesUi(
   }, [enabled, socket, windowId]);
   const registryRef = useRef(registry);
   useEffect(() => { registryRef.current = registry; });
-  const tabsRef = useRef(tabs);
-  useEffect(() => { tabsRef.current = tabs; });
   /**
    * Frees the run stores of tabs that are closed or whose results can't load more (Disconnect):
    * their runs are cancelled and their listeners removed. A later storeFor starts a fresh store.
