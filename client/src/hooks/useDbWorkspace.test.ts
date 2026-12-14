@@ -147,4 +147,14 @@ describe('useDbWorkspace', () => {
     expect(cur().tabs.map((t) => t.id)).toEqual(['t5']);
     expect(cur().loading).toBe(false);
   });
+
+  it('a failed reload keeps the open tabs and sets the error', async () => {
+    await mount(true);
+    const boom = new Error('blip');
+    mocks.workspace.mockRejectedValueOnce(boom);
+    await act(async () => { socket.fire('db:changed'); });
+    expect(cur().tabs.map((t) => t.id)).toEqual(['t1']);
+    expect(cur().connections).toEqual([{ dataSourceId: 'ds', serverVersion: '8.0' }]);
+    expect(cur().error).toBe(boom);
+  });
 });

@@ -191,4 +191,30 @@ describe('useDataSources', () => {
     socket.fire('db:changed');
     expect(mocks.list).toHaveBeenCalledTimes(2);
   });
+
+  it('a failed reload keeps the last good list and sets the error', async () => {
+    await mount(true);
+    const boom = new Error('blip');
+    mocks.list.mockRejectedValueOnce(boom);
+    await act(async () => { socket.fire('db:changed'); });
+    expect(cur().dataSources.map((d) => d.id)).toEqual(['a']);
+    expect(cur().error).toBe(boom);
+    expect(cur().loading).toBe(false);
+    await act(async () => { await cur().reload(); });
+    expect(cur().error).toBeNull();
+  });
+
+  it('db:changed bursts during an in-flight load coalesce into one trailing reload', async () => {
+    const first = deferred<DataSourceView[]>();
+    mocks.list.mockReturnValueOnce(first.promise);
+    await mount(true);
+    mocks.list.mockResolvedValue([view('a'), view('z')]);
+    await act(async () => { socket.fire('db:changed'); socket.fire('db:changed'); socket.fire('db:changed'); });
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+    await act(async () => { first.resolve([view('a')]); });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(cur().dataSources.map((d) => d.id)).toEqual(['a', 'z']);
+    expect(cur().loading).toBe(false);
+  });
 });

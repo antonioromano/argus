@@ -20,6 +20,7 @@ export function useDataSources(enabled: boolean, socket: Socket<ServerToClientEv
 
   const create = useCallback(async (input: DataSourceInput) => {
     const ds = await api.createDataSource(input);
+    // A reload already in flight may land after this and drop it; the db:changed this mutation emits reloads again and heals it.
     apply((l) => (l.some((x) => x.id === ds.id) ? l : [...l, ds]));
     return ds;
   }, [apply]);

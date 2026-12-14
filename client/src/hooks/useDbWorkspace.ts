@@ -32,6 +32,7 @@ export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEv
 
   const openTab = useCallback(async (r: DbOpenTabRequest) => {
     const tab = await api.openDbTab(r);
+    // A reload already in flight may land after this and drop it; the db:changed this mutation emits reloads again and heals it.
     update((w) => ({
       ...w,
       tabs: w.tabs.some((t) => t.id === tab.id) ? w.tabs.map((t) => (t.id === tab.id ? tab : t)) : [...w.tabs, tab],
