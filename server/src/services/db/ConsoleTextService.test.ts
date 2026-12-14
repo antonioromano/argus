@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { DbTab } from '@argus/shared';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import { ConsoleTextService, CONSOLE_TEXT_MESSAGES } from './ConsoleTextService.js';
 import { CONSOLE_TEXT_MAX_BYTES } from './limits.js';
@@ -124,4 +125,55 @@ test('console text: the cap counts UTF-8 bytes, not characters', async () => {
   const third = Math.floor(CONSOLE_TEXT_MAX_BYTES / 3);
   assert.deepEqual(await h.svc.save('t1', 'w1', '€'.repeat(third + 1)), { ok: false, status: 413, error: CONSOLE_TEXT_MESSAGES.tooLong });
   assert.deepEqual(await h.svc.save('t1', 'w1', '€'.repeat(third)), { ok: true });
+});
+
+/** A ConsoleTextService that knows the open tabs (as the wiring builds it). */
+function withTabs(initial: Record<string, string>, consoles: string[]) {
+  let disk: Record<string, string> = { ...initial };
+  let live: DbTab[] = consoles.map((id) => ({ id, dataSourceId: 'ds', kind: 'console', title: id, createdAt: 0 }));
+  let gate: Promise<void> | null = null;
+  const store = {
+    load: async () => ({ ...disk }),
+    save: async (t: Record<string, string>) => { if (gate) await gate; disk = { ...t }; },
+  } as unknown as DbConsoleStore;
+  const svc = new ConsoleTextService({ store, tabs: { ready: async () => {}, list: () => live } });
+  return {
+    svc,
+    disk: () => disk,
+    setTabs: (ids: string[]) => { live = live.filter((t) => ids.includes(t.id)); },
+    hold: () => { let open!: () => void; gate = new Promise((r) => { open = r; }); return () => { gate = null; open(); }; },
+  };
+}
+
+test('console text: ready() drops text of consoles that are no longer open', async () => {
+  const h = withTabs({ t1: 'SELECT 1', gone: 'SELECT 2' }, ['t1']);
+  await h.svc.ready();
+  assert.deepEqual(h.svc.get('gone'), { text: '', owner: null });
+  assert.deepEqual(h.disk(), { t1: 'SELECT 1' });
+});
+
+test('console text: sweep() drops the text and owner of every closed console', async () => {
+  const h = withTabs({}, ['t1', 't2']);
+  await h.svc.save('t1', 'w1', 'A');
+  await h.svc.save('t2', 'w1', 'B');
+  h.setTabs(['t2']);
+  await h.svc.sweep();
+  assert.deepEqual(h.disk(), { t2: 'B' });
+  assert.deepEqual(h.svc.owners(), { t2: 'w1' });
+});
+
+test('console text: a save queued behind a tab close does not bring its text back', async () => {
+  const h = withTabs({}, ['t1']);
+  await h.svc.ready();
+  const release = h.hold();
+  const first = h.svc.save('t1', 'w1', 'A');
+  const late = h.svc.save('t1', 'w1', 'B'); // the PUT passed its route check before the DELETE
+  h.setTabs([]);
+  const removed = h.svc.remove('t1');
+  release();
+  await first;
+  assert.deepEqual(await late, { ok: false, status: 404, error: CONSOLE_TEXT_MESSAGES.notFound });
+  await removed;
+  assert.deepEqual(h.disk(), {});
+  assert.deepEqual(h.svc.owners(), {});
 });

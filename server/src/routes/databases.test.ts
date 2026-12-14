@@ -92,6 +92,7 @@ let dsChanged = 0;
 let consoleDisk: Record<string, string> = {};
 const newConsoleText = () => new ConsoleTextService({
   store: { load: async () => ({ ...consoleDisk }), save: async (t: Record<string, string>) => { consoleDisk = { ...t }; } } as unknown as DbConsoleStore,
+  tabs: { ready: () => tabSvc.ready(), list: () => tabSvc.list() },
 });
 let consoleText = newConsoleText();
 let consoleCalls: string[] = [];
@@ -140,6 +141,7 @@ before(async () => {
       claim: (id, w) => consoleText.claim(id, w),
       owners: () => consoleText.owners(),
       remove: (id) => consoleText.remove(id),
+      sweep: () => consoleText.sweep(),
     },
     consoles: {
       closeTab: async (id) => { consoleCalls.push(`closeTab:${id}`); },
@@ -622,6 +624,19 @@ test('GET /workspace owners cover only listed console tabs', async () => {
   await call('POST', `/consoles/${c.id}/claim`, { windowId: 'w1' });
   consoleText.claim('ghost', 'w9'); // ownership of a tab that is gone
   assert.deepEqual((await (await call('GET', '/workspace')).json()).owners, { [c.id]: 'w1' });
+});
+
+test('GET /workspace drops console text and owners of tabs that are gone', async () => {
+  saved();
+  const keep = await openConsole();
+  const gone = await openConsole();
+  await call('PUT', `/consoles/${keep.id}`, { windowId: 'w1', text: 'SELECT 1' });
+  await call('PUT', `/consoles/${gone.id}`, { windowId: 'w2', text: 'SELECT 2' });
+  // The tab went away without its cleanup (a failed write, an older version).
+  await tabSvc.close(gone.id);
+  await call('GET', '/workspace');
+  assert.deepEqual(consoleDisk, { [keep.id]: 'SELECT 1' });
+  assert.deepEqual(consoleText.owners(), { [keep.id]: 'w1' });
 });
 
 test('closing a tab closes its console session and removes its text', async () => {

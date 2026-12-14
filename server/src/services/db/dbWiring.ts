@@ -41,7 +41,7 @@ export function createDbWiring(deps: DbWiringDeps): {
   const changed = () => { if (deps.isEnabled()) deps.emitChanged(); };
   const connections = new ConnectionManager({ driver: deps.driver, resolve: deps.resolve, onChange: changed });
   const tabs = new DbTabService({ store: deps.tabStore, onChange: changed });
-  const consoleText = new ConsoleTextService({ store: deps.consoleStore, onChange: changed });
+  const consoleText = new ConsoleTextService({ store: deps.consoleStore, onChange: changed, tabs });
   const consoles = new ConsoleService({
     driver: deps.driver,
     resolve: deps.resolve,

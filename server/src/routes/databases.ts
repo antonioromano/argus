@@ -22,7 +22,7 @@ export interface DatabaseRouteDeps {
   testConnection: (ds: DataSource, secrets: { password: string | null }) => Promise<TestConnectionResult>;
   connections: Pick<ConnectionManager, 'acquire' | 'use' | 'state' | 'close'>;
   tabs: Pick<DbTabService, 'ready' | 'list' | 'open' | 'close' | 'removeForDataSource'>;
-  consoleText: Pick<ConsoleTextService, 'ready' | 'get' | 'save' | 'claim' | 'owners' | 'remove'>;
+  consoleText: Pick<ConsoleTextService, 'ready' | 'get' | 'save' | 'claim' | 'owners' | 'remove' | 'sweep'>;
   /** Console / table-tab sessions: closed with their tab, and when their data source changes or goes. */
   consoles: Pick<ConsoleService, 'closeTab' | 'closeForDataSource'>;
   /** Defaults to `services/db/introspect`; tests pass fakes. */
@@ -158,6 +158,8 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     for (const id of orphans) {
       try { await removeTabsOf(id); } catch { /* retried on the next read */ }
     }
+    // Text and owners of consoles closed without their cleanup: same, best effort.
+    try { await consoleText.sweep(); } catch { /* retried on the next read */ }
     const listed = tabs.list().filter((t) => service.get(t.dataSourceId));
     const consoleIds = new Set(listed.filter((t) => t.kind === 'console').map((t) => t.id));
     const body: DbWorkspace = {
