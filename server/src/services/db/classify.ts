@@ -3,7 +3,7 @@
  *
  * This decides whether a statement may run on a read-only data source and whether a
  * prod-colored source asks for confirmation first, so every doubt resolves to `write`:
- * empty input, unknown leading keywords, unterminated quotes in every reading, a NUL byte,
+ * empty input, unknown leading keywords, unterminated quotes in every reading, control bytes,
  * and anything the tokenizer is not sure about.
  *
  * The tokenizer follows MySQL's lexer where it matters for hiding tokens:
@@ -15,7 +15,11 @@
  * - `#` and `-- ` comments run to `\n`. `--` starts a comment only before an ASCII
  *   char <= 0x20 or end of input; `--` before anything else (a non-ASCII space included) is code.
  * - `/* … *\/` is skipped. `/*! … *\/`, `/*!NNNNN … *\/`, `/*M! … *\/` and `/*+ … *\/` are read
- *   as code: MySQL executes versioned comments.
+ *   both as code and as a skipped comment, every combination for up to 4 of them: MySQL runs a
+ *   versioned comment at or below its version and skips it otherwise. Such a body holding a
+ *   quote, backtick, `#`, `--` or `/*`, an unterminated one, or a fifth one, fails closed.
+ * - NUL, DEL and C1 control characters anywhere fail closed (MySQL may count a control
+ *   character after `--` as whitespace).
  * - Non-ASCII characters split words, so a keyword glued to one is still seen.
  *
  * Known limits (accepted, preflight F19): a stored function with side effects called from a
@@ -50,11 +54,20 @@ function isWordChar(c: string): boolean {
   return /[A-Za-z0-9_$]/.test(c);
 }
 
-function lex(sql: string, r: Reading): LexResult {
+/** Most executable / hint comments read both ways; past this the statement fails closed. */
+const MAX_EXEC_COMMENTS = 4;
+
+/**
+ * Lexes `sql` under quote reading `r`. Executable and hint comments are read as code when
+ * their bit in `execMask` is set, else skipped as plain comments (MySQL skips `/*!NNNNN` above
+ * the server version, `/*+` away from the first keyword, `/*M!` always).
+ */
+function lex(sql: string, r: Reading, execMask: number): LexResult {
   const out: Token[] = [];
   const n = sql.length;
   let i = 0;
-  let inExec = false;
+  let execIndex = 0;
+  let execEnd = -1; // index of the `*/` closing the executable comment being read as code
   while (i < n) {
     const c = sql[i];
     if (c <= ' ') { i++; continue; }
@@ -83,24 +96,30 @@ function lex(sql: string, r: Reading): LexResult {
       i = end;
       continue;
     }
-    if (c === '/' && sql[i + 1] === '*') {
-      const executable = /^\/\*(?:!|M!|\+)/.exec(sql.slice(i, i + 4));
-      if (executable) {
-        if (inExec) return 'reject';
-        inExec = true;
-        i += executable[0].length;
-        while (i < n && /[0-9]/.test(sql[i])) i++;
-        continue;
-      }
-      if (inExec) return 'reject'; // a comment nested in an executable comment: unclear to MySQL too
-      const end = sql.indexOf('*/', i + 2);
-      const stop = end < 0 ? n : end + 2;
-      i = stop;
+    if (i === execEnd) { // `*/` closing an executable comment read as code
+      execEnd = -1;
+      i += 2;
       continue;
     }
-    if (inExec && c === '*' && sql[i + 1] === '/') {
-      inExec = false;
-      i += 2;
+    if (c === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2);
+      const executable = /^\/\*(?:!|M!|\+)/.exec(sql.slice(i, i + 4));
+      if (executable) {
+        // Unterminated, or a body whose quotes / comments would lex differently in the two
+        // readings: fail closed rather than track where each reading thinks the comment ends.
+        if (end < 0) return 'reject';
+        const body = sql.slice(i + executable[0].length, end);
+        if (/['"`#]|--|\/\*/.test(body)) return 'reject';
+        if (execIndex >= MAX_EXEC_COMMENTS) return 'reject';
+        const asCode = (execMask & (1 << execIndex)) !== 0;
+        execIndex++;
+        if (!asCode) { i = end + 2; continue; }
+        execEnd = end;
+        i += executable[0].length;
+        while (i < end && /[0-9]/.test(sql[i])) i++;
+        continue;
+      }
+      i = end < 0 ? n : end + 2;
       continue;
     }
     if (isWordChar(c)) {
@@ -198,14 +217,17 @@ function classifyTokens(tokens: Token[]): StatementKind {
 
 /** `read` only when every way MySQL could lex `sql` reads it as a read. */
 export function classifyStatement(sql: string): StatementKind {
-  if (sql.includes('\u0000')) return 'write';
+  // NUL ends a MySQL comment early; DEL and C1 controls may count as `-- ` whitespace.
+  if (/[\u0000\u007f-\u009f]/.test(sql)) return 'write';
   let lexed = 0;
   for (const reading of READINGS) {
-    const tokens = lex(sql, reading);
-    if (tokens === 'reject') return 'write';
-    if (tokens === 'unterminated') continue;
-    lexed++;
-    if (classifyTokens(tokens) === 'write') return 'write';
+    for (let mask = 0; mask < 1 << MAX_EXEC_COMMENTS; mask++) {
+      const tokens = lex(sql, reading, mask);
+      if (tokens === 'reject') return 'write';
+      if (tokens === 'unterminated') continue;
+      lexed++;
+      if (classifyTokens(tokens) === 'write') return 'write';
+    }
   }
   return lexed > 0 ? 'read' : 'write';
 }

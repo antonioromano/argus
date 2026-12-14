@@ -150,7 +150,7 @@ test('executable comments are code; plain comments are not', () => {
     ['SELECT * FROM t /*!FOR UPDATE*/', 'write'],
     ['SELECT * FROM t /*!80000 FOR UPDATE */', 'write'],
     ['SELECT * FROM t /*M!100000 FOR UPDATE */', 'write'],
-    ['/*!40101 SELECT 1 */', 'read'],
+    ['/*!40101 SELECT 1; SELECT 2 */ SELECT 3', 'read'],
     ["/*!50000 SELECT '*/' INTO @v */", 'write'],
     ['SELECT 1 /* INTO @v */', 'read'],
     ['/* DELETE FROM t */ SELECT 1', 'read'],
@@ -219,4 +219,40 @@ test('quoteIdent rejects empty and over-64-character names', () => {
   assert.throws(() => quoteIdent(''));
   assert.throws(() => quoteIdent('x'.repeat(65)));
   assert.throws(() => quoteIdent('😀'.repeat(65)));
+});
+
+test('executable and hint comments are read both as code and as skipped comments', () => {
+  check([
+    // MySQL skips these bodies (version above the server, hint not after the first keyword,
+    // MariaDB syntax on MySQL); a quote inside must not swallow the real code after it.
+    ["SELECT 1 /*!99999 ' */ INTO OUTFILE '/tmp/x' /*!99999 ' */", 'write'],
+    ["SELECT 1 /*+ ' */ INTO OUTFILE '/tmp/x' /*+ ' */", 'write'],
+    ["SELECT 1 /*M! ' */ INTO OUTFILE '/tmp/x' /*M! ' */", 'write'],
+    ["SELECT 1 /*!99999 ' */ FOR UPDATE /*!99999 ' */", 'write'],
+    ['SELECT 1 /*!99999 " */ FOR UPDATE /*!99999 " */', 'write'],
+    ['SELECT 1 /*!99999 ` */ FOR UPDATE /*!99999 ` */', 'write'],
+    ['SELECT 1 /*!99999 # */ FOR UPDATE', 'write'],
+    ['SELECT 1 /*!99999 -- */ FOR UPDATE', 'write'],
+    ['SELECT 1 /*! /* */ INTO @a */', 'write'],
+    ['SELECT 1 /*!99999 unterminated', 'write'],
+    // The first comment, before the leading keyword, is read both ways too.
+    ['/*!99999 DELETE FROM t */ SELECT 1', 'write'],
+    ['/*!99999 SELECT 1 */ DELETE FROM t', 'write'],
+    ['/*!99999 SELECT */ CALL p()', 'write'],
+    ['/*!99999 SELECT 1 FROM t WHERE 1 = */ /*!10000 CALL */ p()', 'write'],
+    // Bodies without quotes or comments stay usable.
+    ['SELECT /*+ MAX_EXECUTION_TIME(1000) */ * FROM t', 'read'],
+    ['SELECT /*!40001 SQL_NO_CACHE */ * FROM t', 'read'],
+    ['/*!40101 SELECT 1 */', 'write'],
+    ['SELECT 1 /*!1 */ /*!2 */ /*!3 */ /*!4 */ /*!5 */', 'write'],
+  ]);
+});
+
+test('DEL and C1 control characters fail closed', () => {
+  check([
+    ["SELECT 1 --\x7f'\nINTO OUTFILE '/tmp/x' --\x7f'", 'write'],
+    ["SELECT 1 --\x85'\nINTO OUTFILE '/tmp/x' --\x85'", 'write'],
+    ["SELECT '\x7f' FROM t", 'write'],
+    ['SELECT 1\x9f', 'write'],
+  ]);
 });
