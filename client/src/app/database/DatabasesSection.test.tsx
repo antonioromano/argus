@@ -30,6 +30,7 @@ interface Extra {
   activeTabId?: string | null;
   expanded?: string[];
   connectErrors?: Record<string, unknown>;
+  pending?: string[];
 }
 
 function render(dataSources: DataSourceView[], extra: Extra = {}) {
@@ -45,6 +46,7 @@ function render(dataSources: DataSourceView[], extra: Extra = {}) {
       activeTabId={extra.activeTabId ?? null}
       expanded={new Set(extra.expanded ?? [])}
       connectErrors={extra.connectErrors ?? {}}
+      pendingTabIds={new Set(extra.pending ?? [])}
       {...h}
     />,
   ));
@@ -127,6 +129,16 @@ describe('DatabasesSection', () => {
       connections: [conn('a')], expanded: ['a'], tabs: [tab('t1', 'a'), tab('t2', 'a')], activeTabId: 't2',
     });
     expect(tabRows().map((r) => r.getAttribute('aria-current'))).toEqual([null, 'true']);
+  });
+
+  it('a tab row shows the unsaved-changes dot only when its id is in pendingTabIds; the slot is always laid out', () => {
+    render([view('a')], {
+      connections: [conn('a')], expanded: ['a'], tabs: [tab('t1', 'a'), tab('t2', 'a'), tab('t3', 'a')], pending: ['t2', 'other'],
+    });
+    expect(tabRows().map((r) => !!r.querySelector('[aria-label="Unsaved changes"]'))).toEqual([false, true, false]);
+    expect(tabRows().every((r) => r.querySelector('.argus-db-tab-dot'))).toBe(true);
+    // A data source row never gets one.
+    expect(rows()[0].querySelector('.argus-db-tab-dot')).toBeNull();
   });
 
   it('the dot has data-connected only for connected sources', () => {

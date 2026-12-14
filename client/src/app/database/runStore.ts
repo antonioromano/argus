@@ -2,6 +2,8 @@ import type { Socket } from 'socket.io-client';
 import type {
   ClientToServerEvents, DbCell, DbResultColumn, DbResultEvent, DbRunAck, DbSimpleAck, ServerToClientEvents,
 } from '@argus/shared';
+import { EditStore } from './editStore.js';
+import { pendingCount } from './editModel.js';
 import { runLimitError } from './sqlStatements.js';
 
 /*
@@ -14,6 +16,11 @@ import { runLimitError } from './sqlStatements.js';
  *
  * Cells arrive encoded by the server (NULL, plain values, or a DbCellLong for text over 64 KB
  * and any binary value, BIT included, as hex). They are kept exactly as sent.
+ *
+ * Grid edits (Plan 4): the registry also keeps one EditStore per result of a tab's current run
+ * (`editsFor`). A store holds only the edits of that run's rows, so a new runId for the tab
+ * disposes the old run's stores; `pendingTabs` lists the tabs with any pending change (the tab
+ * strip and the sidebar show a dot).
  *
  * The prod confirmation: when the server answers a run with `confirm`, the store keeps the
  * exact statements it sent and the console text they came from. Only that script can be resent
@@ -338,9 +345,17 @@ export class RunStore {
   }
 }
 
-/** One per window: the `db:result` listener and the tabs' stores. */
+/** One tab's edit stores: those of its current run, by result index. */
+interface TabEdits { runId: string; stores: Map<number, { store: EditStore; off: () => void }> }
+
+const NO_TABS: ReadonlySet<string> = Object.freeze(new Set<string>());
+
+/** One per window: the `db:result` listener, the tabs' run stores and their results' edit stores. */
 export class DbRunRegistry {
   private readonly stores = new Map<string, RunStore>();
+  private readonly edits = new Map<string, TabEdits>();
+  private pending: ReadonlySet<string> = NO_TABS;
+  private readonly pendingListeners = new Set<() => void>();
   private readonly onResult = (e: DbResultEvent) => {
     for (const store of this.stores.values()) store.apply(e);
   };
@@ -352,7 +367,10 @@ export class DbRunRegistry {
   private readonly windowId: string;
   private readonly onWrite: ((tabId: string) => void) | undefined;
 
-  /** `onWrite(tabId)`: a statement of that tab's run answered `ok` (a write or DDL). */
+  /**
+   * `onWrite(tabId)`: a statement of that tab's run answered `ok` (a write or DDL), or a Submit of
+   * one of its results was applied (`EditStore.saved`).
+   */
   constructor(socket: DbSocket, windowId: string, onWrite?: (tabId: string) => void) {
     this.socket = socket;
     this.windowId = windowId;
@@ -371,7 +389,38 @@ export class DbRunRegistry {
     return store;
   }
 
+  /**
+   * The pending edits of result `index` of the tab's run `runId`, created on first use. A runId
+   * other than the tab's current one disposes the stores of the old run (and their edits).
+   */
+  editsFor(tabId: string, runId: string, index: number): EditStore {
+    let tab = this.edits.get(tabId);
+    if (tab && tab.runId !== runId) {
+      this.disposeEdits(tabId);
+      tab = undefined;
+    }
+    if (!tab) {
+      tab = { runId, stores: new Map() };
+      this.edits.set(tabId, tab);
+    }
+    const found = tab.stores.get(index);
+    if (found) return found.store;
+    const store = new EditStore(() => this.onWrite?.(tabId));
+    const off = store.subscribe(() => this.syncPending());
+    tab.stores.set(index, { store, off });
+    return store;
+  }
+
+  /** The tabs with at least one pending change; the same set object until that changes. */
+  pendingTabs = (): ReadonlySet<string> => this.pending;
+
+  subscribePending = (fn: () => void): (() => void) => {
+    this.pendingListeners.add(fn);
+    return () => { this.pendingListeners.delete(fn); };
+  };
+
   drop(tabId: string): void {
+    this.disposeEdits(tabId);
     const store = this.stores.get(tabId);
     if (!store) return;
     this.stores.delete(tabId);
@@ -381,7 +430,33 @@ export class DbRunRegistry {
   dispose(): void {
     this.socket.off('db:result', this.onResult);
     this.socket.off('disconnect', this.onDisconnect);
+    for (const tabId of [...this.edits.keys()]) this.disposeEdits(tabId);
     for (const store of this.stores.values()) store.dispose();
     this.stores.clear();
+  }
+
+  private disposeEdits(tabId: string): void {
+    const tab = this.edits.get(tabId);
+    if (!tab) return;
+    this.edits.delete(tabId);
+    for (const { store, off } of tab.stores.values()) {
+      off();
+      store.dispose();
+    }
+    this.syncPending();
+  }
+
+  /** Recomputes `pendingTabs`; notifies only when the set of tabs changed. */
+  private syncPending(): void {
+    const next = new Set<string>();
+    for (const [tabId, tab] of this.edits) {
+      for (const { store } of tab.stores.values()) {
+        if (pendingCount(store.getSnapshot().pending) > 0) { next.add(tabId); break; }
+      }
+    }
+    const cur = this.pending;
+    if (next.size === cur.size && [...next].every((id) => cur.has(id))) return;
+    this.pending = next.size === 0 ? NO_TABS : next;
+    for (const fn of [...this.pendingListeners]) fn();
   }
 }

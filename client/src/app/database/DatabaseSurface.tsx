@@ -19,6 +19,8 @@ interface DatabaseSurfaceProps {
   /** Names and prod tint for the strip. */
   dataSources: DataSourceView[];
   activeTab: DbTab;
+  /** Tabs with unsaved grid changes (the window's DbRunRegistry `pendingTabs`): dots in the strip. */
+  pendingTabIds: ReadonlySet<string>;
   /** The active tab's data source. */
   dataSource: DataSourceView;
   /** Its live connection; the footer's server version stays blank without one. */
@@ -59,7 +61,7 @@ export type TreeMode =
  * console's body is freed. Leaving the surface unmounts them all.
  */
 export function DatabaseSurface({
-  tabs, dataSources, activeTab, dataSource, connection, treeStore, storeFor, owners, windowId,
+  tabs, dataSources, activeTab, pendingTabIds, dataSource, connection, treeStore, storeFor, owners, windowId,
   onSelectTab, onCloseTab, onOpenTable, onNewConsole, tree = { state: 'live' },
 }: DatabaseSurfaceProps) {
   useOverlaySuppression('all');
@@ -93,6 +95,7 @@ export function DatabaseSurface({
         tabs={tabs}
         dataSources={dataSources}
         activeTabId={activeTab.id}
+        pendingTabIds={pendingTabIds}
         onSelect={onSelectTab}
         onClose={onCloseTab}
       />

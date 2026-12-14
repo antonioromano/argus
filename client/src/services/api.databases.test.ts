@@ -160,3 +160,30 @@ describe('databases renderer secret', () => {
     expect(seen[0].headers.get('X-Argus-Db-Secret')).toBe('S');
   });
 });
+
+describe('databases grid changes api', () => {
+  const req = {
+    schema: 'app', table: 't1',
+    changes: [{ op: 'delete' as const, key: { id: '1' } }],
+    confirmed: true,
+  };
+
+  it('submitDbChanges POSTs the changeset to the encoded id and returns the answer', async () => {
+    stub(200, { kind: 'applied', updated: 0, inserted: 0, deleted: 1 });
+    expect(await api.submitDbChanges('ds/1', req)).toEqual({ kind: 'applied', updated: 0, inserted: 0, deleted: 1 });
+    expect(calls[0]).toMatchObject({ url: '/api/databases/ds%2F1/changes', method: 'POST' });
+    expect(JSON.parse(calls[0].body!)).toEqual(req);
+  });
+
+  it('a rolled-back changeset is an answer, not an error', async () => {
+    stub(200, { kind: 'failed', change: 0, error: 'Duplicate entry' });
+    expect(await api.submitDbChanges('ds', req)).toEqual({ kind: 'failed', change: 0, error: 'Duplicate entry' });
+  });
+
+  it('a non-200 rejects with an ApiError carrying the server message', async () => {
+    stub(409, { error: 'A save is already running for this table.' });
+    await expect(api.submitDbChanges('ds', req)).rejects.toMatchObject({
+      name: 'ApiError', status: 409, message: 'A save is already running for this table.',
+    });
+  });
+});

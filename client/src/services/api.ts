@@ -3,6 +3,7 @@ import type { SessionInfo, CreateSessionRequest, RestartSessionRequest, PathComp
 import type { DataSourceView, DataSourceInput, DataSourceListResponse, TestConnectionResult } from '@argus/shared';
 import type { DbWorkspace, DbOpenTabRequest, DbTab, DbConnectionState, DbPage, DbSchemaInfo, DbObjectInfo, DbObjectKind, DbTableDetail } from '@argus/shared';
 import type { DbConsoleState, DbCellRequest, DbCellValue, DbExportRequest, DbExportStart, DbExportStatus } from '@argus/shared';
+import type { DbChangesetRequest, DbChangesetResponse } from '@argus/shared';
 
 // PR diff (B4) — kept on its own line, a line apart, so parallel edits to the import above don't conflict.
 import type { SessionPrDiffResponse } from '@argus/shared';
@@ -1205,6 +1206,20 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
       signal,
+    });
+    return (await requireOk(res)).json();
+  },
+
+  /**
+   * Grid changes in one transaction. Every answer of the transaction is a 200 (`preview`,
+   * `confirm`, `applied`, or `failed` = rolled back); anything else (invalid changeset, unknown
+   * source, read-only source, a save already running for the table) rejects with an ApiError.
+   */
+  submitDbChanges: async (id: string, req: DbChangesetRequest): Promise<DbChangesetResponse> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/changes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
     });
     return (await requireOk(res)).json();
   },

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import { Database, SquareTerminal } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
@@ -55,6 +55,9 @@ const withSet = (s: ReadonlySet<string>, id: string, on: boolean): Set<string> =
   return next;
 };
 
+const NO_PENDING_TABS: ReadonlySet<string> = new Set();
+const noPendingTabs = () => NO_PENDING_TABS;
+
 const treeStoreFor = (id: string) => new SchemaTreeStore({
   schemas: (offset) => api.listDbSchemas(id, offset),
   objects: (schema, kind, offset) => api.listDbObjects(id, schema, kind, offset),
@@ -75,7 +78,8 @@ const treeStoreFor = (id: string) => new SchemaTreeStore({
  * RunStore per tab, kept across tab switches). A tab's store is dropped when the tab closes,
  * here or in another window, when its data source is deleted or disconnected; the registry is
  * disposed when the beta goes off, on unmount and when the page goes away. A dropped store
- * cancels its run and ignores every late event.
+ * cancels its run and ignores every late event. The registry also holds each result's pending
+ * grid edits (dropped with the tab's runs); its `pendingTabs` puts a dot on those tabs.
  */
 export function useDatabasesUi(
   enabled: boolean,
@@ -214,6 +218,9 @@ export function useDatabasesUi(
       setRegistry((cur) => (cur === r ? null : cur));
     };
   }, [enabled, socket, windowId]);
+  // Tabs with unsaved grid changes (dots in the strip and the sidebar).
+  const subscribePending = useCallback((fn: () => void) => registry?.subscribePending(fn) ?? (() => {}), [registry]);
+  const pendingTabIds = useSyncExternalStore(subscribePending, registry?.pendingTabs ?? noPendingTabs);
   const registryRef = useRef(registry);
   useEffect(() => { registryRef.current = registry; });
   /**
@@ -411,6 +418,7 @@ export function useDatabasesUi(
       connections={connections}
       tabs={tabs}
       activeTabId={onDatabase ? surface.activeTabId : null}
+      pendingTabIds={pendingTabIds}
       expanded={expanded}
       connectErrors={connectErrors}
       onToggleExpand={toggleExpand}
@@ -430,6 +438,7 @@ export function useDatabasesUi(
         tabs={tabs}
         dataSources={dataSources}
         activeTab={activeTab}
+        pendingTabIds={pendingTabIds}
         dataSource={activeDs}
         connection={connections.find((c) => c.dataSourceId === activeDs.id)}
         treeStore={storeOf(activeDs.id)}

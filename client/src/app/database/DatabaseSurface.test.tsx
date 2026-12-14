@@ -60,7 +60,7 @@ const tabs = [
   tab('orders', { dataSourceId: 'prod', kind: 'table', schema: 'shop', table: 'orders' }),
 ];
 
-async function render(activeId: string, connection?: DbConnectionState, list: DbTab[] = tabs) {
+async function render(activeId: string, connection?: DbConnectionState, list: DbTab[] = tabs, pending: string[] = []) {
   const h = { onSelectTab: vi.fn(), onCloseTab: vi.fn(), onOpenTable: vi.fn(), onNewConsole: vi.fn() };
   const active = list.find((t) => t.id === activeId)!;
   await act(async () => {
@@ -69,6 +69,7 @@ async function render(activeId: string, connection?: DbConnectionState, list: Db
         tabs={list}
         dataSources={sources}
         activeTab={active}
+        pendingTabIds={new Set(pending)}
         dataSource={sources.find((s) => s.id === active.dataSourceId)!}
         connection={connection}
         treeStore={store()}
@@ -89,6 +90,11 @@ describe('DatabaseSurface', () => {
     expect(stripTabs().map((t) => t.getAttribute('data-title'))).toEqual(['Console 1', 'users', 'orders']);
     expect(stripTabs().map((t) => t.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false']);
     expect(stripTabs()[2].textContent).toContain('prod');
+  });
+
+  it('the strip marks the tabs with unsaved changes', async () => {
+    await render('users', undefined, tabs, ['orders']);
+    expect(stripTabs().map((t) => !!t.querySelector('[aria-label="Unsaved changes"]'))).toEqual([false, false, true]);
   });
 
   it('a tab click selects it', async () => {
@@ -215,7 +221,7 @@ describe('DatabaseSurface', () => {
     await act(async () => {
       root.render(
         <DatabaseSurface
-          tabs={tabs} dataSources={sources} activeTab={active} dataSource={sources[0]} treeStore={store()}
+          tabs={tabs} dataSources={sources} activeTab={active} pendingTabIds={new Set()} dataSource={sources[0]} treeStore={store()}
           storeFor={storeFor} owners={{}} windowId="w1"
           tree={{ state: 'idle', onConnect }}
           onSelectTab={vi.fn()} onCloseTab={vi.fn()} onOpenTable={vi.fn()} onNewConsole={vi.fn()}

@@ -3691,6 +3691,10 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-tab .argus-db-tab-close { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
 .argus-db-tab:hover .argus-db-tab-close,
 .argus-db-tab:focus-within .argus-db-tab-close { opacity: 1; }
+/* Unsaved grid changes: a dot after the tab's title (sidebar row and strip). Its slot is laid
+   out on every tab, transparent while nothing is pending, so a dot appearing never reflows. */
+.argus-db-tab-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: transparent; }
+.argus-db-tab-dot[data-pending] { background: var(--accent); }
 .argus-db-new-console { color: var(--fg-2); }
 .argus-db-pick { border: 0; background: transparent; font: inherit; width: 100%; box-sizing: border-box; text-align: left; }
 .argus-db-port { width: 96px; flex-shrink: 0; }

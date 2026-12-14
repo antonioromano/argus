@@ -8,6 +8,7 @@ import { ContextMenu, type ContextMenuEntry } from '../../components/primitives/
 import { Tooltip } from '../../components/primitives/Tooltip.js';
 import { InlineErrorState } from '../../components/primitives/States.js';
 import { Row, Spacer, Text } from '../../components/primitives/Layout.js';
+import { UnsavedDot } from './UnsavedDot.js';
 
 interface DatabasesSectionProps {
   dataSources: DataSourceView[];
@@ -20,6 +21,8 @@ interface DatabasesSectionProps {
   tabs: DbTab[];
   /** Highlighted only while the surface is Database (the caller passes null otherwise). */
   activeTabId: string | null;
+  /** Tabs with unsaved grid changes: their rows get a dot after the title. */
+  pendingTabIds: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
   /** The last failed connect per data source id (rendered through describeError). */
   connectErrors: Readonly<Record<string, unknown>>;
@@ -47,10 +50,11 @@ const activateOnKey = (run: () => void) => (e: KeyboardEvent) => {
  * Databases beta: the sidebar section listing saved data sources. A row click
  * expands the source to its open tabs and a New console row. Rows change
  * background on hover only; hover-revealed controls (the header ＋, a tab's ×)
- * are always laid out and only fade in, so nothing reflows.
+ * are always laid out and only fade in, and a tab's unsaved-changes dot has its
+ * slot on every row, so nothing reflows.
  */
 export function DatabasesSection({
-  dataSources, error, onRetry, connections, tabs, activeTabId, expanded, connectErrors,
+  dataSources, error, onRetry, connections, tabs, activeTabId, pendingTabIds, expanded, connectErrors,
   onNew, onEdit, onTest, onDelete, onToggleExpand, onRetryConnect, onOpenTab, onCloseTab, onNewConsole, onDisconnect,
 }: DatabasesSectionProps) {
   const [menu, setMenu] = useState<{ x: number; y: number; ds: DataSourceView } | null>(null);
@@ -92,6 +96,7 @@ export function DatabasesSection({
           >
             <Icon icon={t.kind === 'console' ? SquareTerminal : Table2} size="sm" aria-hidden="true" />
             <Text truncate className="argus-db-name">{t.title}</Text>
+            <UnsavedDot pending={pendingTabIds.has(t.id)} />
             <IconButton
               icon={X}
               label={`Close ${t.title}`}

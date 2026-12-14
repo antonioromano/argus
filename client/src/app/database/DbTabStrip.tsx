@@ -6,12 +6,15 @@ import { Icon } from '../../components/primitives/Icon.js';
 import { IconButton } from '../../components/primitives/IconButton.js';
 import { Text } from '../../components/primitives/Layout.js';
 import { Tooltip } from '../../components/primitives/Tooltip.js';
+import { UnsavedDot } from './UnsavedDot.js';
 
 interface DbTabStripProps {
   /** Every open tab, from every data source. */
   tabs: DbTab[];
   dataSources: DataSourceView[];
   activeTabId: string;
+  /** Tabs with unsaved grid changes: they get a dot after the title. */
+  pendingTabIds: ReadonlySet<string>;
   onSelect: (tab: DbTab) => void;
   onClose: (tab: DbTab) => void;
 }
@@ -22,10 +25,11 @@ interface DbTabStripProps {
  * tinted red. The strip is one tab stop (roving tabindex): ←/→ (wrapping),
  * Home and End move focus, Enter / Space select, Delete closes. The × sits
  * beside the tab, not inside it, and is out of the tab order; it is always
- * laid out and only fades in on hover, so nothing reflows. A crowded strip
- * scrolls sideways.
+ * laid out and only fades in on hover, so nothing reflows. A tab with unsaved
+ * grid changes shows a dot after its title; the dot's slot is laid out on every
+ * tab, so it never reflows either. A crowded strip scrolls sideways.
  */
-export function DbTabStrip({ tabs, dataSources, activeTabId, onSelect, onClose }: DbTabStripProps) {
+export function DbTabStrip({ tabs, dataSources, activeTabId, pendingTabIds, onSelect, onClose }: DbTabStripProps) {
   const byId = new Map(dataSources.map((d) => [d.id, d]));
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -77,6 +81,7 @@ export function DbTabStrip({ tabs, dataSources, activeTabId, onSelect, onClose }
               >
                 <Icon icon={t.kind === 'console' ? SquareTerminal : Table2} size="sm" aria-hidden="true" />
                 <Text truncate className="argus-db-strip-title">{t.title}</Text>
+                <UnsavedDot pending={pendingTabIds.has(t.id)} />
                 {ds && <Text size="caption" tone="faint" truncate className="argus-db-strip-source">{ds.name}</Text>}
               </div>
             </Tooltip>

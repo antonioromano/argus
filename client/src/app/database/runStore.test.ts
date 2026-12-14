@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { DbCell, DbResultColumn, DbResultEvent, DbRunAck, DbSimpleAck } from '@argus/shared';
 import { applyResultEvent, DbRunRegistry, EMPTY_RUN, type RunState } from './runStore.js';
+import { addRow, NO_EDITS, revertRows } from './editModel.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -434,5 +435,102 @@ describe('DbRunRegistry', () => {
     expect(socket.count('db:result')).toBe(0);
     expect(socket.count('disconnect')).toBe(0);
     expect(a.getSnapshot()).toEqual(EMPTY_RUN);
+  });
+});
+
+describe('DbRunRegistry edit stores', () => {
+  it('editsFor keeps one store per (tab, runId, index)', () => {
+    const a = registry.editsFor('tab-a', 'r1', 0);
+    expect(registry.editsFor('tab-a', 'r1', 0)).toBe(a);
+    expect(registry.editsFor('tab-a', 'r1', 1)).not.toBe(a);
+    expect(registry.editsFor('tab-b', 'r1', 0)).not.toBe(a);
+  });
+
+  it('a new runId for the tab drops the old run’s stores and their pending changes', () => {
+    const old0 = registry.editsFor('tab-a', 'r1', 0);
+    const old1 = registry.editsFor('tab-a', 'r1', 1);
+    const other = registry.editsFor('tab-b', 'r1', 0);
+    old0.update((p) => addRow(p, 'n1'));
+    other.update((p) => addRow(p, 'n1'));
+    const fresh = registry.editsFor('tab-a', 'r2', 0);
+    expect(fresh).not.toBe(old0);
+    expect(fresh.getSnapshot().pending).toBe(NO_EDITS);
+    expect(old0.getSnapshot().pending).toBe(NO_EDITS);
+    expect(old1.getSnapshot().pending).toBe(NO_EDITS);
+    // A dropped store's late edit counts nowhere.
+    old0.update((p) => addRow(p, 'n2'));
+    expect(registry.pendingTabs()).toEqual(new Set(['tab-b']));
+    expect(other.getSnapshot().pending.added).toHaveLength(1);
+    expect(registry.editsFor('tab-a', 'r1', 0)).not.toBe(old0);
+  });
+
+  it('pendingTabs follows the stores becoming non-empty and empty; subscribePending fires on each change', () => {
+    const fn = vi.fn();
+    const off = registry.subscribePending(fn);
+    const empty = registry.pendingTabs();
+    expect(empty.size).toBe(0);
+    const s0 = registry.editsFor('tab-a', 'r1', 0);
+    const s1 = registry.editsFor('tab-a', 'r1', 1);
+    expect(fn).not.toHaveBeenCalled();
+    s0.update((p) => addRow(p, 'n1'));
+    const one = registry.pendingTabs();
+    expect(one).toEqual(new Set(['tab-a']));
+    expect(fn).toHaveBeenCalledTimes(1);
+    // Still pending: same snapshot, no notification.
+    s1.update((p) => addRow(p, 'n1'));
+    expect(registry.pendingTabs()).toBe(one);
+    s0.setSubmitting(true);
+    expect(fn).toHaveBeenCalledTimes(1);
+    s0.reset();
+    expect(registry.pendingTabs()).toBe(one);
+    s1.update((p) => revertRows(p, [], ['n1']));
+    expect(registry.pendingTabs().size).toBe(0);
+    expect(fn).toHaveBeenCalledTimes(2);
+    off();
+    s0.update((p) => addRow(p, 'n9'));
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('drop(tabId) drops its edit stores and clears it from pendingTabs', () => {
+    const s = registry.editsFor('tab-a', 'r1', 0);
+    s.update((p) => addRow(p, 'n1'));
+    registry.editsFor('tab-b', 'r1', 0).update((p) => addRow(p, 'n1'));
+    const fn = vi.fn();
+    registry.subscribePending(fn);
+    registry.drop('tab-a');
+    expect(registry.pendingTabs()).toEqual(new Set(['tab-b']));
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(s.getSnapshot().pending).toBe(NO_EDITS);
+    expect(registry.editsFor('tab-a', 'r1', 0)).not.toBe(s);
+  });
+
+  it('drop of a tab with edit stores but no run store still drops them', () => {
+    const s = registry.editsFor('tab-x', 'r1', 0);
+    s.update((p) => addRow(p, 'n1'));
+    registry.drop('tab-x');
+    expect(registry.pendingTabs().size).toBe(0);
+    expect(s.getSnapshot().pending).toBe(NO_EDITS);
+  });
+
+  it('dispose drops every edit store and clears pendingTabs', () => {
+    const s = registry.editsFor('tab-a', 'r1', 0);
+    s.update((p) => addRow(p, 'n1'));
+    const fn = vi.fn();
+    registry.subscribePending(fn);
+    registry.dispose();
+    expect(registry.pendingTabs().size).toBe(0);
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(s.getSnapshot().pending).toBe(NO_EDITS);
+  });
+
+  it('a saved edit store reports a write for its tab (its source forgets its table details)', () => {
+    const onWrite = vi.fn();
+    const r = new DbRunRegistry(socket as never, 'win-1', onWrite);
+    const s = r.editsFor('tab-a', 'r1', 0);
+    s.update((p) => addRow(p, 'n1'));
+    s.saved();
+    expect(onWrite).toHaveBeenCalledExactlyOnceWith('tab-a');
+    expect(r.pendingTabs().size).toBe(0);
+    r.dispose();
   });
 });
