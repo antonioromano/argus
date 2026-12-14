@@ -110,7 +110,7 @@ let consoleText = newConsoleText();
 let consoleCalls: string[] = [];
 
 let introspected: Array<{ fn: string; args: unknown[] }> = [];
-let tableDetail: unknown = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
+let tableDetail: unknown = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false }], indexes: [], foreignKeys: [], engine: 'InnoDB' };
 const introspect = {
   listSchemas: async (_p: DbPool, offset: number) => { introspected.push({ fn: 'listSchemas', args: [offset] }); return { items: [{ name: 'app', system: false }], offset, hasMore: false }; },
   listObjects: async (_p: DbPool, schema: string, kind: DbObjectKind, offset: number) => {
@@ -231,7 +231,7 @@ beforeEach(async () => {
   connections = newConnections(); connectError = null; opened = []; poolsClosed = 0; closedIds = [];
   tabSvc = newTabs(); removedFor = []; introspected = []; dsChanged = 0;
   consoleDisk = {}; consoleText = newConsoleText(); consoleCalls = []; poolAnswers = []; poolQueries = [];
-  tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
+  tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false }], indexes: [], foreignKeys: [], engine: 'InnoDB' };
   await exportSvc.closeAll();
   exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = []; exportFail = null;
   exportStatement = { dataSourceId: 'abc', sql: 'SELECT n FROM app.t', params: [] };
@@ -810,9 +810,9 @@ test('the /workspace orphan prune closes the orphans\' sessions and removes thei
 
 // Full cell values. The pool answers OCTET_LENGTH first, then the value.
 const cellTable = { columns: [
-  { name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null },
-  { name: 'body', type: 'mediumtext', nullable: true, primaryKey: false, defaultValue: null },
-], indexes: [], foreignKeys: [] };
+  { name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false },
+  { name: 'body', type: 'mediumtext', nullable: true, primaryKey: false, defaultValue: null, generated: false, autoIncrement: false },
+], indexes: [], foreignKeys: [], engine: 'InnoDB' };
 const cellReq = (over: Record<string, unknown> = {}) => ({ schema: 'app', table: 'posts', column: 'body', key: { id: 5 }, ...over });
 
 test('POST /:id/cell returns the full value by primary key', async () => {

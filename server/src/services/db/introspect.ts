@@ -45,9 +45,10 @@ export async function listObjects(pool: DbPool, schema: string, kind: DbObjectKi
 
 export async function describeTable(pool: DbPool, schema: string, table: string): Promise<DbTableDetail | null> {
   const p = [schema, table];
-  const [cols, idx, fks] = await Promise.all([
-    pool.query<{ name: string; type: string; nullable: string; columnKey: string; defaultValue: string | null }>(
-      `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_KEY AS columnKey, COLUMN_DEFAULT AS defaultValue
+  const [cols, idx, fks, tables] = await Promise.all([
+    pool.query<{ name: string; type: string; nullable: string; columnKey: string; defaultValue: string | null; extra: string | null }>(
+      `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_KEY AS columnKey, COLUMN_DEFAULT AS defaultValue,
+              EXTRA AS extra
          FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
         ORDER BY ORDINAL_POSITION`, p, METADATA_TIMEOUT_MS),
@@ -62,6 +63,10 @@ export async function describeTable(pool: DbPool, schema: string, table: string)
          FROM information_schema.KEY_COLUMN_USAGE
         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL
         ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION`, p, METADATA_TIMEOUT_MS),
+    pool.query<{ engine: string | null }>(
+      `SELECT ENGINE AS engine
+         FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`, p, METADATA_TIMEOUT_MS),
   ]);
   if (cols.length === 0) return null;
 
@@ -71,6 +76,7 @@ export async function describeTable(pool: DbPool, schema: string, table: string)
     nullable: c.nullable === 'YES',
     primaryKey: c.columnKey === 'PRI',
     defaultValue: c.defaultValue == null ? null : String(c.defaultValue),
+    ...columnExtra(c.extra),
   }));
 
   const indexes = new Map<string, DbIndexInfo>();
@@ -87,5 +93,16 @@ export async function describeTable(pool: DbPool, schema: string, table: string)
     cur.refColumns.push(String(r.refColumn));
     foreignKeys.set(r.name, cur);
   }
-  return { columns, indexes: [...indexes.values()], foreignKeys: [...foreignKeys.values()] };
+  const engine = tables[0]?.engine;
+  return { columns, indexes: [...indexes.values()], foreignKeys: [...foreignKeys.values()], engine: engine == null ? null : String(engine) };
+}
+
+/**
+ * COLUMNS.EXTRA: `VIRTUAL GENERATED` / `STORED GENERATED` mark a generated column; MySQL 8's
+ * `DEFAULT_GENERATED` only marks an expression default (the column is writable), so it is matched
+ * as whole words, never as a substring.
+ */
+function columnExtra(extra: string | null): { generated: boolean; autoIncrement: boolean } {
+  const text = String(extra ?? '');
+  return { generated: /\b(virtual|stored) generated\b/i.test(text), autoIncrement: /\bauto_increment\b/i.test(text) };
 }

@@ -254,7 +254,7 @@ test('a truncated-cell lookup with mayOpen false never opens a pool', async () =
   };
   const { describe, fetchCell } = (h.w.exports as unknown as { deps: Deps }).deps;
   const req = { schema: 's', table: 't', column: 'c', key: { id: 1 } };
-  const detail = { schema: 's', name: 't', columns: [], indexes: [], foreignKeys: [] };
+  const detail = { schema: 's', name: 't', columns: [], indexes: [], foreignKeys: [], engine: 'InnoDB' };
   assert.equal(await describe('ds1', 's', 't', false), null);
   assert.equal(await fetchCell('ds1', req, detail, false), null);
   assert.equal(h.w.connections.state().length, 0, 'no pool opened');

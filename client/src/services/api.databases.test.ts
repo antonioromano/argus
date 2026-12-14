@@ -51,7 +51,7 @@ describe('databases explorer api', () => {
     stub(200, { items: [], offset: 0, hasMore: false });
     await api.listDbObjects('ds', 'my schema', 'view', 0);
     expect(calls[0].url).toBe('/api/databases/ds/objects?schema=my%20schema&kind=view&offset=0');
-    stub(200, { columns: [], indexes: [], foreignKeys: [] });
+    stub(200, { columns: [], indexes: [], foreignKeys: [], engine: 'InnoDB' });
     await api.describeDbTable('ds', 'a/b', 't?x#y');
     expect(calls[0].url).toBe('/api/databases/ds/table?schema=a%2Fb&name=t%3Fx%23y');
   });
@@ -60,7 +60,7 @@ describe('databases explorer api', () => {
     stub(200, { items: [], offset: 0, hasMore: false });
     await api.listDbObjects('ds', '..', 'table', 0);
     expect(calls[0].url).toBe('/api/databases/ds/objects?schema=..&kind=table&offset=0');
-    stub(200, { columns: [], indexes: [], foreignKeys: [] });
+    stub(200, { columns: [], indexes: [], foreignKeys: [], engine: 'InnoDB' });
     await api.describeDbTable('ds', '.', '...');
     expect(calls[0].url).toBe('/api/databases/ds/table?schema=.&name=...');
   });

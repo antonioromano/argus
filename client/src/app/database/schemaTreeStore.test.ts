@@ -14,8 +14,8 @@ const page = <T,>(items: T[], offset = 0, hasMore = false): DbPage<T> => ({ item
 const schema = (name: string, system = false): DbSchemaInfo => ({ name, system });
 const obj = (name: string, kind: DbObjectKind = 'table'): DbObjectInfo => ({ name, kind });
 const detail: DbTableDetail = {
-  columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }],
-  indexes: [], foreignKeys: [],
+  columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false }],
+  indexes: [], foreignKeys: [], engine: 'InnoDB',
 };
 
 function fakes(over: Partial<SchemaTreeFetchers> = {}) {
@@ -332,7 +332,7 @@ describe('SchemaTreeStore', () => {
 
   it('forgetTables drops every table detail, reloads the expanded ones, and a describe in flight lands nowhere', async () => {
     const first = deferred<DbTableDetail>();
-    const wide: DbTableDetail = { ...detail, columns: [...detail.columns, { name: 'v', type: 'int', nullable: false, primaryKey: true, defaultValue: null }] };
+    const wide: DbTableDetail = { ...detail, columns: [...detail.columns, { name: 'v', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false }] };
     const table = vi.fn<SchemaTreeFetchers['table']>().mockImplementationOnce(() => first.promise).mockResolvedValue(wide);
     const store = new SchemaTreeStore(fakes({ table }));
     const shown = tableKey('app', 'shown');

@@ -35,11 +35,16 @@ test('mysql integration: introspection lists schemas, tables, views and table de
     await conn.query(`CREATE TABLE \`${schema}\`.parent (id INT PRIMARY KEY, k INT, UNIQUE KEY uq_k (k))`);
     await conn.query(`CREATE TABLE \`${schema}\`.child (id INT PRIMARY KEY, pid INT NOT NULL, CONSTRAINT fk_pid FOREIGN KEY (pid) REFERENCES parent (id))`);
     await conn.query(`CREATE VIEW \`${schema}\`.v AS SELECT id FROM \`${schema}\`.parent`);
+    await conn.query(`CREATE TABLE \`${schema}\`.extras (
+      id INT AUTO_INCREMENT PRIMARY KEY, a INT, v INT AS (a + 1) VIRTUAL, s INT AS (a * 2) STORED,
+      at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB`);
+    await conn.query(`CREATE TABLE \`${schema}\`.my (id INT PRIMARY KEY) ENGINE=MyISAM`);
 
     const schemas = await listSchemas(pool, 0);
     assert.ok(schemas.items.some(s => s.name === schema && !s.system));
     assert.ok(schemas.items.some(s => s.name === 'information_schema' && s.system));
-    assert.deepEqual((await listObjects(pool, schema, 'table', 0)).items.map(o => o.name), ['child', 'parent']);
+    assert.deepEqual((await listObjects(pool, schema, 'table', 0)).items.map(o => o.name), ['child', 'extras', 'my', 'parent']);
     assert.deepEqual((await listObjects(pool, schema, 'view', 0)).items, [{ name: 'v', kind: 'view' }]);
 
     const parent = await describeTable(pool, schema, 'parent');
@@ -49,6 +54,14 @@ test('mysql integration: introspection lists schemas, tables, views and table de
     const child = await describeTable(pool, schema, 'child');
     assert.deepEqual(child?.foreignKeys, [{ name: 'fk_pid', columns: ['pid'], refSchema: schema, refTable: 'parent', refColumns: ['id'] }]);
     assert.equal(await describeTable(pool, schema, 'missing'), null);
+
+    // Real COLUMNS.EXTRA strings: an expression default (DEFAULT_GENERATED …) is not a generated column.
+    const extras = await describeTable(pool, schema, 'extras');
+    assert.deepEqual(extras?.columns.map(c => [c.name, c.generated, c.autoIncrement]), [
+      ['id', false, true], ['a', false, false], ['v', true, false], ['s', true, false], ['at', false, false],
+    ]);
+    assert.equal(extras?.engine, 'InnoDB');
+    assert.equal((await describeTable(pool, schema, 'my'))?.engine, 'MyISAM');
   } finally {
     await conn.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
     await pool.close();

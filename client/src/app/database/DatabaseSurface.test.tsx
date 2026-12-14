@@ -37,7 +37,7 @@ const runStore = () => new RunStore({ connected: true, emit: vi.fn(), on: vi.fn(
 const store = () => new SchemaTreeStore({
   schemas: vi.fn(async () => ({ items: [], offset: 0, hasMore: false })),
   objects: vi.fn(async () => ({ items: [], offset: 0, hasMore: false })),
-  table: vi.fn(async () => ({ columns: [], indexes: [], foreignKeys: [] })),
+  table: vi.fn(async () => ({ columns: [], indexes: [], foreignKeys: [], engine: 'InnoDB' })),
 });
 
 const stores = new Map<string, RunStore>();

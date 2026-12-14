@@ -13,11 +13,12 @@ const ds = (over: Partial<DataSourceView> = {}): DataSourceView => ({
 });
 const detail: DbTableDetail = {
   columns: [
-    { name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null },
-    { name: 'note', type: 'varchar(20)', nullable: true, primaryKey: false, defaultValue: null },
+    { name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false },
+    { name: 'note', type: 'varchar(20)', nullable: true, primaryKey: false, defaultValue: null, generated: false, autoIncrement: false },
   ],
   indexes: [{ name: 'ix_note', unique: false, columns: ['note'] }],
   foreignKeys: [],
+  engine: 'InnoDB',
 };
 
 function fetchers(over: Partial<SchemaTreeFetchers> = {}): SchemaTreeFetchers {

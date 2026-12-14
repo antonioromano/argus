@@ -2237,10 +2237,15 @@ export interface DbPage<T> { items: T[]; offset: number; hasMore: boolean }
 export interface DbSchemaInfo { name: string; system: boolean }
 export type DbObjectKind = 'table' | 'view';
 export interface DbObjectInfo { name: string; kind: DbObjectKind }
-export interface DbColumnInfo { name: string; type: string; nullable: boolean; primaryKey: boolean; defaultValue: string | null }
+/**
+ * `generated`: a VIRTUAL / STORED generated column (read-only cell); an expression default
+ * (`DEFAULT_GENERATED`) is not one. `autoIncrement`: may be left empty in a new row.
+ */
+export interface DbColumnInfo { name: string; type: string; nullable: boolean; primaryKey: boolean; defaultValue: string | null; generated: boolean; autoIncrement: boolean }
 export interface DbIndexInfo { name: string; unique: boolean; columns: string[] }
 export interface DbForeignKeyInfo { name: string; columns: string[]; refSchema: string; refTable: string; refColumns: string[] }
-export interface DbTableDetail { columns: DbColumnInfo[]; indexes: DbIndexInfo[]; foreignKeys: DbForeignKeyInfo[] }
+/** `engine` from information_schema.TABLES (`InnoDB`, `MyISAM`, …); null when the server reports none. */
+export interface DbTableDetail { columns: DbColumnInfo[]; indexes: DbIndexInfo[]; foreignKeys: DbForeignKeyInfo[]; engine: string | null }
 
 // Consoles and result grids (the `db:run` / `db:result` protocol).
 /** A cell the server didn't send as a plain value: text over 64 KB, or any binary value (hex preview). */
@@ -2251,7 +2256,10 @@ export type DbCell = string | number | null | DbCellLong;
  * statement gave it (`FROM t a` → `a`): a self-join has two aliases of one table.
  */
 export interface DbResultColumn { name: string; type: string; schema: string; table: string; tableAlias: string; orgName: string; primaryKey: boolean; numeric: boolean }
-export interface DbRunRequest { tabId: string; windowId: string; runId: string; statements?: string[]; confirmed?: boolean }
+/** A table tab's page query: user SQL placed in `WHERE (…)`, and one ORDER BY column (the PK is appended as tiebreak). */
+export interface DbTableQuery { filter?: string; orderBy?: { column: string; dir: 'asc' | 'desc' } }
+/** `table`: table tabs only; ignored for consoles. */
+export interface DbRunRequest { tabId: string; windowId: string; runId: string; statements?: string[]; confirmed?: boolean; table?: DbTableQuery }
 export type DbRunAck =
   | { ok: true }
   | { ok: false; error: string }
@@ -2268,6 +2276,22 @@ export type DbResultEvent =
 export interface DbConsoleState { text: string; owner: string | null }
 export interface DbCellRequest { schema: string; table: string; column: string; key: Record<string, string | number | null> }
 export interface DbCellValue { kind: 'text' | 'binary'; value: string; bytes: number }
+
+// Grid editing: the changeset protocol (Plan 4). Values are literal strings end to end; the server never converts them.
+export type DbEditValue = string | null;
+export type DbKeyValue = string | number | null;
+/** `key` is exactly the table's primary key; `original` holds the loaded value of each column in `set`. */
+export type DbRowChange =
+  | { op: 'update'; key: Record<string, DbKeyValue>; set: Record<string, DbEditValue>; original: Record<string, DbKeyValue> }
+  | { op: 'insert'; values: Record<string, DbEditValue> }
+  | { op: 'delete'; key: Record<string, DbKeyValue> };
+export interface DbChangesetRequest { schema: string; table: string; changes: DbRowChange[]; dryRun?: boolean; confirmed?: boolean }
+export type DbChangesetResponse =
+  | { kind: 'preview'; statements: string[] }
+  | { kind: 'confirm'; target: string; updates: number; inserts: number; deletes: number }
+  | { kind: 'applied'; updated: number; inserted: number; deleted: number }
+  /** Rolled back. `change` = index into the request's `changes`, null when no single change failed (timeout, COMMIT). */
+  | { kind: 'failed'; change: number | null; error: string };
 
 // Export to a file (Plan 3b).
 export type DbExportFormat = 'csv' | 'tsv' | 'json' | 'jsonl' | 'sql' | 'markdown' | 'xlsx';

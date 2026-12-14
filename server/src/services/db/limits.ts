@@ -27,3 +27,13 @@ export const EXPORT_BODY_MAX_BYTES = 33554432;
  * long values would otherwise read without end). Past it the rest are written as previews.
  */
 export const FULL_VALUE_EXPORT_BUDGET_BYTES = 268435456;
+/** Most row changes in one Submit (grid editing). */
+export const MAX_CHANGES_PER_SUBMIT = 5000;
+/** The changeset route's own JSON body limit (express `limit` syntax). */
+export const CHANGESET_BODY_LIMIT = '32mb';
+/** A whole Submit (open, statements, COMMIT); past it the session is destroyed and the server rolls back. */
+export const CHANGESET_TIMEOUT_MS = 60000;
+/** `innodb_lock_wait_timeout` for a changeset session: `max_execution_time` only bounds SELECTs. */
+export const LOCK_WAIT_TIMEOUT_S = 15;
+/** A table tab's filter text, in characters. */
+export const FILTER_MAX_CHARS = 4096;

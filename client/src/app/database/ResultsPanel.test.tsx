@@ -92,7 +92,7 @@ function fakeTree(tables: Record<string, TreeLoad<DbTableDetail>> = {}) {
 }
 const detail = (...pk: string[]): TreeLoad<DbTableDetail> => ({
   status: 'ready',
-  data: { columns: pk.map((name) => ({ name, type: 'INT', nullable: false, primaryKey: true, defaultValue: null })), indexes: [], foreignKeys: [] },
+  data: { columns: pk.map((name) => ({ name, type: 'INT', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false })), indexes: [], foreignKeys: [], engine: 'InnoDB' },
 });
 
 const dataSource = (over: Partial<DataSourceView> = {}): DataSourceView => ({

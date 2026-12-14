@@ -6,8 +6,8 @@ import { format } from 'mysql2';
 import { fetchCellValue, isBinaryType } from './cellValue.js';
 import { FULL_VALUE_MAX_BYTES } from './limits.js';
 
-const col = (name: string, type: string, primaryKey = false): DbColumnInfo => ({ name, type, nullable: !primaryKey, primaryKey, defaultValue: null });
-const table = (...columns: DbColumnInfo[]): DbTableDetail => ({ columns, indexes: [], foreignKeys: [] });
+const col = (name: string, type: string, primaryKey = false): DbColumnInfo => ({ name, type, nullable: !primaryKey, primaryKey, defaultValue: null, generated: false, autoIncrement: false });
+const table = (...columns: DbColumnInfo[]): DbTableDetail => ({ columns, indexes: [], foreignKeys: [], engine: 'InnoDB' });
 
 /** A pool that answers each query with the next scripted rowset and records what it was sent. */
 function fakePool(...answers: unknown[][]) {

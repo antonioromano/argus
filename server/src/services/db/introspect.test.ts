@@ -91,12 +91,13 @@ test('listObjects: kind filters TABLE_TYPE', async () => {
   assert.doesNotMatch(t.calls[0].sql, /SYSTEM VIEW/);
 });
 
-function describeResponder(over: { columns?: unknown[] } = {}) {
+function describeResponder(over: { columns?: unknown[]; tables?: unknown[] } = {}) {
   return (sql: string): unknown[] => {
     if (sql.includes('information_schema.COLUMNS')) return over.columns ?? [
-      { name: 'id', type: 'int(11)', nullable: 'NO', columnKey: 'PRI', defaultValue: null },
-      { name: 'email', type: 'varchar(255)', nullable: 'YES', columnKey: 'UNI', defaultValue: 'x' },
+      { name: 'id', type: 'int(11)', nullable: 'NO', columnKey: 'PRI', defaultValue: null, extra: 'auto_increment' },
+      { name: 'email', type: 'varchar(255)', nullable: 'YES', columnKey: 'UNI', defaultValue: 'x', extra: '' },
     ];
+    if (sql.includes('information_schema.TABLES')) return over.tables ?? [{ engine: 'InnoDB' }];
     if (sql.includes('information_schema.STATISTICS')) return [
       { name: 'PRIMARY', nonUnique: 0, column: 'id', seq: 1 },
       { name: 'ab', nonUnique: 1, column: 'a', seq: 1 },
@@ -115,16 +116,18 @@ test('describeTable: maps columns, indexes and foreign keys', async () => {
   const d = await describeTable(pool, 'app', 'users');
   assert.deepEqual(d, {
     columns: [
-      { name: 'id', type: 'int(11)', nullable: false, primaryKey: true, defaultValue: null },
-      { name: 'email', type: 'varchar(255)', nullable: true, primaryKey: false, defaultValue: 'x' },
+      { name: 'id', type: 'int(11)', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: true },
+      { name: 'email', type: 'varchar(255)', nullable: true, primaryKey: false, defaultValue: 'x', generated: false, autoIncrement: false },
     ],
     indexes: [
       { name: 'PRIMARY', unique: true, columns: ['id'] },
       { name: 'ab', unique: false, columns: ['a', 'b'] },
     ],
     foreignKeys: [{ name: 'fk1', columns: ['org_id', 'org_k'], refSchema: 'app', refTable: 'orgs', refColumns: ['id', 'k'] }],
+    engine: 'InnoDB',
   });
   const col = calls.find(c => c.sql.includes('information_schema.COLUMNS'))!;
+  assert.match(col.sql, /EXTRA AS extra/);
   assert.match(col.sql, /ORDER BY ORDINAL_POSITION/);
   assert.match(col.sql, /COLUMN_TYPE/);
   assert.deepEqual(col.params, ['app', 'users']);
@@ -152,4 +155,44 @@ test('describeTable: a functional index part (MySQL 8, COLUMN_NAME NULL) shows a
   assert.deepEqual(d?.indexes, [{ name: 'fx', unique: false, columns: ['a', '(expression)'] }]);
   // EXPRESSION doesn't exist on 5.7: never selected.
   assert.doesNotMatch(calls.find(c => c.sql.includes('STATISTICS'))!.sql, /EXPRESSION/);
+});
+
+test('describeTable: EXTRA marks generated and auto-increment columns; an expression default is not generated', async () => {
+  const row = (name: string, extra: string) => ({ name, type: 'int', nullable: 'YES', columnKey: '', defaultValue: null, extra });
+  const { pool } = fakePool(describeResponder({ columns: [
+    row('ai', 'auto_increment'),
+    row('v', 'VIRTUAL GENERATED'),
+    row('s', 'STORED GENERATED'),
+    row('d', 'DEFAULT_GENERATED'),
+    row('u', 'DEFAULT_GENERATED on update CURRENT_TIMESTAMP'),
+    row('plain', ''),
+  ] }));
+  const d = await describeTable(pool, 'app', 'users');
+  assert.deepEqual(d?.columns.map(c => [c.name, c.generated, c.autoIncrement]), [
+    ['ai', false, true],
+    ['v', true, false],
+    ['s', true, false],
+    ['d', false, false],
+    ['u', false, false],
+    ['plain', false, false],
+  ]);
+});
+
+test('describeTable: engine comes from information_schema.TABLES with identifiers as params only', async () => {
+  const { pool, calls } = fakePool(describeResponder({ tables: [{ engine: 'MyISAM' }] }));
+  const d = await describeTable(pool, 'app', 'users');
+  assert.equal(d?.engine, 'MyISAM');
+  const t = calls.find(c => c.sql.includes('information_schema.TABLES'))!;
+  assert.deepEqual(t.params, ['app', 'users']);
+  assert.match(t.sql, /ENGINE AS engine/);
+  assert.match(t.sql, /TABLE_SCHEMA = \? AND TABLE_NAME = \?/);
+  assert.equal(t.timeoutMs, METADATA_TIMEOUT_MS);
+  assert.equal(calls.length, 4);
+});
+
+test('describeTable: no TABLES row (or a NULL engine) -> engine null', async () => {
+  const a = fakePool(describeResponder({ tables: [] }));
+  assert.equal((await describeTable(a.pool, 'app', 'users'))?.engine, null);
+  const b = fakePool(describeResponder({ tables: [{ engine: null }] }));
+  assert.equal((await describeTable(b.pool, 'app', 'users'))?.engine, null);
 });
