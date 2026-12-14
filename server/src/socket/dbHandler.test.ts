@@ -1,0 +1,164 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Socket } from 'socket.io';
+import type { ClientToServerEvents, DbFetchMoreRequest, DbResultEvent, DbRunRequest, ServerToClientEvents } from '@argus/shared';
+import { attachDbSocketHandlers, BETA_OFF, type DbSocketDeps } from './dbHandler.js';
+import type { DbResultSink } from '../services/db/ConsoleService.js';
+
+type Handler = (...args: unknown[]) => unknown;
+
+/** A socket that records listeners and what was emitted to it. */
+/** `null`: no socket.data at all. */
+function fakeSocket(given: Record<string, unknown> | null | 'local' = 'local') {
+  const data = given === 'local' ? { exposedRequest: false } : (given ?? undefined);
+  const handlers = new Map<string, Handler[]>();
+  const emitted: Array<[string, unknown]> = [];
+  const socket = {
+    id: `s${Math.random()}`,
+    data,
+    on(ev: string, fn: Handler) { handlers.set(ev, [...(handlers.get(ev) ?? []), fn]); return socket; },
+    listeners(ev: string) { return handlers.get(ev) ?? []; },
+    emit(ev: string, payload: unknown) { emitted.push([ev, payload]); return true; },
+  };
+  const trigger = async (ev: string, ...args: unknown[]): Promise<void> => {
+    for (const fn of handlers.get(ev) ?? []) await fn(...args);
+  };
+  return { socket: socket as unknown as Socket<ClientToServerEvents, ServerToClientEvents>, emitted, trigger, listeners: socket.listeners };
+}
+
+function fakeConsoles() {
+  const calls = { run: [] as Array<[DbRunRequest, DbResultSink]>, fetchMore: [] as Array<[DbFetchMoreRequest, DbResultSink]>, cancel: [] as Array<[string, string]>, dropSink: [] as DbResultSink[] };
+  const consoles: DbSocketDeps['consoles'] = {
+    run: async (req, sink) => { calls.run.push([req, sink]); return { ok: true }; },
+    fetchMore: async (req, sink) => { calls.fetchMore.push([req, sink]); return { ok: true }; },
+    cancel: async (tabId, runId) => { calls.cancel.push([tabId, runId]); },
+    dropSink: (sink) => { calls.dropSink.push(sink); },
+  };
+  return { consoles, calls };
+}
+
+const TAB = '0b7a4c1e-6d1f-4f3a-9a52-2f6c1c1d9e10';
+const RUN = '5d2e9a8b-1c3f-4e6d-8a7b-9c0d1e2f3a4b';
+const okRun = { tabId: TAB, windowId: 'w_1', runId: RUN, statements: ['SELECT 1'] };
+
+async function ackOf(trigger: (ev: string, ...a: unknown[]) => Promise<void>, ev: string, payload: unknown): Promise<unknown> {
+  let got: unknown = 'no ack';
+  await trigger(ev, payload, (a: unknown) => { got = a; });
+  return got;
+}
+
+test('db: a local socket gets db:run, db:fetch-more and db:cancel listeners', () => {
+  const s = fakeSocket({ exposedRequest: false });
+  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles: fakeConsoles().consoles });
+  for (const ev of ['db:run', 'db:fetch-more', 'db:cancel']) assert.equal(s.listeners(ev).length, 1, ev);
+});
+
+test('db: an exposed or unknown socket gets no db listeners (fail closed)', () => {
+  for (const data of [{ exposedRequest: true }, {}, null]) {
+    const s = fakeSocket(data);
+    attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles: fakeConsoles().consoles });
+    for (const ev of ['db:run', 'db:fetch-more', 'db:cancel', 'disconnect']) assert.equal(s.listeners(ev).length, 0, `${ev} ${JSON.stringify(data)}`);
+  }
+});
+
+test('db: beta off refuses every event and never calls the service', async () => {
+  const s = fakeSocket();
+  const { consoles, calls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { isEnabled: () => false, consoles });
+  assert.equal(BETA_OFF, 'Databases are a beta feature that is switched off.');
+  assert.deepEqual(await ackOf(s.trigger, 'db:run', okRun), { ok: false, error: BETA_OFF });
+  assert.deepEqual(await ackOf(s.trigger, 'db:fetch-more', { tabId: TAB, runId: RUN, index: 0 }), { ok: false, error: BETA_OFF });
+  await s.trigger('db:cancel', { tabId: TAB, runId: RUN });
+  assert.deepEqual(calls, { run: [], fetchMore: [], cancel: [], dropSink: [] });
+});
+
+test('db: a valid run reaches the service with a clean request and acks its answer', async () => {
+  const s = fakeSocket();
+  const { consoles, calls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles });
+  assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...okRun, confirmed: true, extra: 'x' }), { ok: true });
+  assert.deepEqual(calls.run[0][0], { ...okRun, confirmed: true });
+  // Table tabs send no statements; confirmed is only ever literally true.
+  await ackOf(s.trigger, 'db:run', { tabId: TAB, windowId: 'w_1', runId: RUN });
+  assert.deepEqual(calls.run[1][0], { tabId: TAB, windowId: 'w_1', runId: RUN, statements: undefined, confirmed: false });
+  assert.deepEqual(await ackOf(s.trigger, 'db:fetch-more', { tabId: TAB, runId: RUN, index: 2 }), { ok: true });
+  assert.deepEqual(calls.fetchMore[0][0], { tabId: TAB, runId: RUN, index: 2 });
+  await s.trigger('db:cancel', { tabId: TAB, runId: RUN });
+  assert.deepEqual(calls.cancel, [[TAB, RUN]]);
+});
+
+test('db: malformed payloads never throw and never call the service', async () => {
+  const s = fakeSocket();
+  const { consoles, calls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles });
+  const badRuns: unknown[] = [
+    null, undefined, 'str', 42, [], {},
+    { ...okRun, tabId: 7 }, { ...okRun, tabId: '../x' }, { ...okRun, tabId: 'a'.repeat(65) },
+    { ...okRun, windowId: null }, { ...okRun, windowId: 'w 1' }, { ...okRun, runId: {} },
+    { ...okRun, statements: 'SELECT 1' }, { ...okRun, statements: [1] }, { ...okRun, statements: ['SELECT 1', null] },
+    { ...okRun, statements: Array(101).fill('SELECT 1') }, { ...okRun, statements: ['x'.repeat(262145)] },
+    { ...okRun, confirmed: 'yes' },
+  ];
+  for (const p of badRuns) {
+    const ack = await ackOf(s.trigger, 'db:run', p) as { ok: boolean; error?: string };
+    assert.equal(ack.ok, false, JSON.stringify(p)?.slice(0, 80));
+    assert.equal(typeof ack.error, 'string');
+  }
+  const badMore: unknown[] = [null, {}, { tabId: TAB, runId: RUN }, { tabId: TAB, runId: RUN, index: -1 }, { tabId: TAB, runId: RUN, index: 1.5 }, { tabId: TAB, runId: RUN, index: '0' }, { tabId: 1, runId: RUN, index: 0 }, { tabId: TAB, runId: RUN, index: 100 }];
+  for (const p of badMore) assert.equal((await ackOf(s.trigger, 'db:fetch-more', p) as { ok: boolean }).ok, false, JSON.stringify(p));
+  for (const p of [null, 'x', {}, { tabId: TAB }, { tabId: TAB, runId: 5 }]) await s.trigger('db:cancel', p);
+  // A missing or non-function ack is replaced by a no-op: no throw, and still no service call for a bad payload.
+  await s.trigger('db:run', { ...okRun, tabId: 7 });
+  await s.trigger('db:run', { ...okRun, tabId: 7 }, 'not a function');
+  await s.trigger('db:fetch-more', null);
+  assert.deepEqual(calls, { run: [], fetchMore: [], cancel: [], dropSink: [] });
+  // A valid run with no ack still runs.
+  await s.trigger('db:run', okRun);
+  assert.equal(calls.run.length, 1);
+});
+
+test('db: a service that throws acks an error instead of killing the socket', async () => {
+  const s = fakeSocket();
+  const { consoles } = fakeConsoles();
+  consoles.run = async () => { throw new Error('boom password=hunter2'); };
+  consoles.fetchMore = async () => { throw new Error('boom'); };
+  consoles.cancel = async () => { throw new Error('boom'); };
+  attachDbSocketHandlers(s.socket, { isEnabled: () => true, consoles });
+  const ack = await ackOf(s.trigger, 'db:run', okRun) as { ok: boolean; error: string };
+  assert.equal(ack.ok, false);
+  assert.doesNotMatch(ack.error, /hunter2|boom/);
+  assert.equal((await ackOf(s.trigger, 'db:fetch-more', { tabId: TAB, runId: RUN, index: 0 }) as { ok: boolean }).ok, false);
+  await s.trigger('db:cancel', { tabId: TAB, runId: RUN });
+});
+
+test('db: db:result events reach only the issuing socket', async () => {
+  const a = fakeSocket();
+  const b = fakeSocket();
+  const { consoles, calls } = fakeConsoles();
+  attachDbSocketHandlers(a.socket, { isEnabled: () => true, consoles });
+  attachDbSocketHandlers(b.socket, { isEnabled: () => true, consoles });
+  await ackOf(a.trigger, 'db:run', okRun);
+  const e: DbResultEvent = { runId: RUN, type: 'end', cancelled: false };
+  calls.run[0][1].emit(e);
+  assert.deepEqual(a.emitted, [['db:result', e]]);
+  assert.deepEqual(b.emitted, []);
+});
+
+test("db: disconnect drops the socket's runs", async () => {
+  const a = fakeSocket();
+  const b = fakeSocket();
+  const { consoles, calls } = fakeConsoles();
+  attachDbSocketHandlers(a.socket, { isEnabled: () => true, consoles });
+  attachDbSocketHandlers(b.socket, { isEnabled: () => false, consoles });
+  await ackOf(a.trigger, 'db:run', okRun);
+  await ackOf(a.trigger, 'db:fetch-more', { tabId: TAB, runId: RUN, index: 0 });
+  await a.trigger('disconnect');
+  assert.equal(calls.dropSink.length, 1);
+  // One sink per socket: the run's and the fetch's are the same object, and it is the one dropped.
+  assert.equal(calls.dropSink[0], calls.run[0][1]);
+  assert.equal(calls.dropSink[0], calls.fetchMore[0][1]);
+  // Even with the beta off, a disconnect still drops (so statements stop).
+  await b.trigger('disconnect');
+  assert.equal(calls.dropSink.length, 2);
+  assert.notEqual(calls.dropSink[1], calls.dropSink[0]);
+});

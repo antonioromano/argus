@@ -1,0 +1,120 @@
+import type { Socket } from 'socket.io';
+import type {
+  ClientToServerEvents, DbFetchMoreRequest, DbRunAck, DbRunRequest, DbSimpleAck, ServerToClientEvents,
+} from '@argus/shared';
+import { MESSAGES, type ConsoleService, type DbResultSink } from '../services/db/ConsoleService.js';
+import { CONSOLE_TEXT_MAX_CHARS, MAX_STATEMENTS_PER_RUN } from '../services/db/limits.js';
+
+type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
+
+export interface DbSocketDeps {
+  /** The Databases beta flag, read live on every event. */
+  isEnabled(): boolean;
+  consoles: Pick<ConsoleService, 'run' | 'fetchMore' | 'cancel' | 'dropSink'>;
+}
+
+export const BETA_OFF = 'Databases are a beta feature that is switched off.';
+const INVALID = 'Invalid request.';
+const TOO_LONG = `The statements are too long to run. A run can hold at most ${CONSOLE_TEXT_MAX_CHARS} characters.`;
+const RUN_FAILED = 'Couldn’t run the statements. Try again.';
+const MORE_FAILED = 'Couldn’t load more rows. Try again.';
+
+/** Same id rules as the /api/databases routes: tab and run ids are UUIDs, window ids may hold `_`. */
+const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+const WINDOW_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const isId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v);
+const isWindowId = (v: unknown): v is string => typeof v === 'string' && WINDOW_ID_RE.test(v);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+
+function parseRun(p: unknown): Parsed<DbRunRequest> {
+  if (!isRecord(p) || !isId(p.tabId) || !isWindowId(p.windowId) || !isId(p.runId)) return { ok: false, error: INVALID };
+  if (p.confirmed !== undefined && typeof p.confirmed !== 'boolean') return { ok: false, error: INVALID };
+  let statements: string[] | undefined;
+  if (p.statements !== undefined) {
+    if (!Array.isArray(p.statements)) return { ok: false, error: INVALID };
+    if (p.statements.length > MAX_STATEMENTS_PER_RUN) return { ok: false, error: MESSAGES.tooMany };
+    let chars = 0;
+    for (const s of p.statements) {
+      if (typeof s !== 'string') return { ok: false, error: INVALID };
+      chars += s.length;
+    }
+    if (chars > CONSOLE_TEXT_MAX_CHARS) return { ok: false, error: TOO_LONG };
+    statements = [...(p.statements as string[])];
+  }
+  // A fresh object: nothing the client added beyond the protocol reaches the service. The prod
+  // confirmation is stateless: only a literal `true` on this very request confirms.
+  return { ok: true, value: { tabId: p.tabId, windowId: p.windowId, runId: p.runId, statements, confirmed: p.confirmed === true } };
+}
+
+function parseFetchMore(p: unknown): Parsed<DbFetchMoreRequest> {
+  if (!isRecord(p) || !isId(p.tabId) || !isId(p.runId)) return { ok: false, error: INVALID };
+  const { index } = p;
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= MAX_STATEMENTS_PER_RUN) {
+    return { ok: false, error: INVALID };
+  }
+  return { ok: true, value: { tabId: p.tabId, runId: p.runId, index } };
+}
+
+/** An ack that is always callable, answers at most once, and never throws into the socket. */
+function once<A>(ack: unknown): (a: A) => void {
+  let done = false;
+  return (a) => {
+    if (done || typeof ack !== 'function') return;
+    done = true;
+    try { (ack as (a: A) => void)(a); } catch { /* a broken ack must not kill the socket */ }
+  };
+}
+
+/**
+ * Beta Databases console events, for one socket. Attached only to sockets known to be on this
+ * Mac (`socket.data.exposedRequest === false`; missing counts as exposed), and every event also
+ * refuses while the beta is off. Results go to this socket alone through its one sink: never a
+ * room, never `io.emit`. When the socket goes away its runs are cancelled.
+ */
+export function attachDbSocketHandlers(socket: TypedSocket, deps: DbSocketDeps): void {
+  if ((socket.data as { exposedRequest?: boolean } | undefined)?.exposedRequest !== false) return;
+  const sink: DbResultSink = { emit: (e) => { socket.emit('db:result', e); } };
+
+  socket.on('db:run', async (payload: unknown, rawAck?: unknown) => {
+    const ack = once<DbRunAck>(rawAck);
+    if (!deps.isEnabled()) { ack({ ok: false, error: BETA_OFF }); return; }
+    const req = parseRun(payload);
+    if (!req.ok) { ack({ ok: false, error: req.error }); return; }
+    try {
+      ack(await deps.consoles.run(req.value, sink));
+    } catch (err) {
+      console.error('[db] run failed:', (err as Error)?.name ?? 'Error');
+      ack({ ok: false, error: RUN_FAILED });
+    }
+  });
+
+  socket.on('db:fetch-more', async (payload: unknown, rawAck?: unknown) => {
+    const ack = once<DbSimpleAck>(rawAck);
+    if (!deps.isEnabled()) { ack({ ok: false, error: BETA_OFF }); return; }
+    const req = parseFetchMore(payload);
+    if (!req.ok) { ack({ ok: false, error: req.error }); return; }
+    try {
+      ack(await deps.consoles.fetchMore(req.value, sink));
+    } catch (err) {
+      console.error('[db] load more failed:', (err as Error)?.name ?? 'Error');
+      ack({ ok: false, error: MORE_FAILED });
+    }
+  });
+
+  socket.on('db:cancel', async (payload: unknown) => {
+    if (!deps.isEnabled()) return;
+    if (!isRecord(payload) || !isId(payload.tabId) || !isId(payload.runId)) return;
+    try {
+      await deps.consoles.cancel(payload.tabId, payload.runId);
+    } catch (err) {
+      console.error('[db] cancel failed:', (err as Error)?.name ?? 'Error');
+    }
+  });
+
+  // Not gated by the beta: a socket leaving must always stop its statements and free their sessions.
+  socket.on('disconnect', () => {
+    try { deps.consoles.dropSink(sink); } catch (err) { console.error('[db] dropping runs failed:', (err as Error)?.name ?? 'Error'); }
+  });
+}

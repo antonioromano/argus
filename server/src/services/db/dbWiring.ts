@@ -26,8 +26,8 @@ export interface DbWiringDeps {
  * The server's database state: pools, open tabs, console text and ownership,
  * and console sessions. A pool, tab or owner changing (or a saved data source
  * changing, via `notifyChanged`) emits `db:changed`, but only while the beta is
- * on. `applyBeta` runs on every config change: with the beta off, every pool is
- * closed at once instead of waiting for the idle timer.
+ * on. `applyBeta` runs on every config change: with the beta off, every pool and
+ * every console session is closed at once instead of waiting for the idle timer.
  */
 export function createDbWiring(deps: DbWiringDeps): {
   connections: ConnectionManager;
@@ -54,7 +54,7 @@ export function createDbWiring(deps: DbWiringDeps): {
     kill: async (id, threadId) => { await connections.use(id, (pool) => pool.query('KILL QUERY ?', [threadId], KILL_TIMEOUT_MS)); },
   });
   const applyBeta = async (): Promise<void> => {
-    if (!deps.isEnabled()) await connections.closeAll();
+    if (!deps.isEnabled()) await Promise.all([connections.closeAll(), consoles.closeAll()]);
   };
   return { connections, tabs, consoleText, consoles, applyBeta, notifyChanged: changed };
 }

@@ -185,7 +185,7 @@ function applyConfig(cfg: AppConfig): void {
   sessionManager.setWorktreeLifecycleEnabled(isBetaEnabled(cfg, 'betaWorktreeLifecycle'));
   sessionManager.setActivityTimelineEnabled(isBetaEnabled(cfg, 'betaActivityTimeline'));
   sessionManager.setUsageMeterConfig({ enabled: cfg.showUsageMeter !== false, plan: isPlanPartOn(cfg) });
-  // Beta Databases switched off: close every pool now, not after the idle timeout.
+  // Beta Databases switched off: close every pool and console session now, not after the idle timeout.
   void dbWiring.applyBeta().catch((err) => console.error('[db] closing pools failed:', err));
 }
 
@@ -664,6 +664,8 @@ app.use('/api/windows', createWindowRoutes(
 setupSocketHandler(io, sessionManager, authService, updateService, {
   inputQueue: sharedInputQueue,
   onUserInput: (id) => chainEngine.noteUserInput(id),
+  // db:result goes back to the issuing local socket only (never a room, never io.emit).
+  db: { isEnabled: isDatabaseEnabled, consoles: dbWiring.consoles },
 });
 
 // Production static file serving
@@ -744,8 +746,13 @@ export async function startServer(): Promise<void> {
     });
 }
 
-const closeDbConnections = (): Promise<void> =>
-  dbWiring.connections.closeAll().catch((err) => { console.error('Failed to close database connections:', err); });
+// Pools and console sessions close concurrently; each catches its own failure so neither holds up quit.
+const closeDbConnections = async (): Promise<void> => {
+  await Promise.all([
+    dbWiring.connections.closeAll().catch((err) => { console.error('Failed to close database connections:', err); }),
+    dbWiring.consoles.closeAll().catch((err) => { console.error('Failed to close database consoles:', err); }),
+  ]);
+};
 
 export async function shutdownServer(): Promise<void> {
   updateService.stop();

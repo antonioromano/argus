@@ -8,6 +8,7 @@ import type { UpdateService } from '../services/UpdateService.js';
 import { createOutputCoalescer, type OutputCoalescer } from '../utils/outputCoalescer.js';
 import { BROADCAST_RATE, SessionInputQueue, SlidingWindowLimiter, runBroadcast, validateBroadcast } from './broadcast.js';
 import { clampGrid } from '../utils/clampGrid.js';
+import { attachDbSocketHandlers, type DbSocketDeps } from './dbHandler.js';
 
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
 
@@ -141,6 +142,8 @@ export function setupSocketHandler(
     inputQueue?: SessionInputQueue;
     /** A user keystroke reached a session (beta F13 waits for a quiet moment before typing). */
     onUserInput?: (sessionId: string) => void;
+    /** Beta Databases console events (`db:run` / `db:fetch-more` / `db:cancel`); local sockets only. */
+    db?: DbSocketDeps;
   } = {},
 ): void {
   // One input queue for all connections: keystrokes and broadcasts to a session
@@ -178,6 +181,7 @@ export function setupSocketHandler(
     // Missing handshake data counts as exposed (fail closed).
     if ((socket.data as SocketAuthData | undefined)?.exposedRequest === false) {
       void socket.join(DB_LOCAL_ROOM);
+      if (opts.db) attachDbSocketHandlers(socket, opts.db);
     }
     // Re-emit cached update status so late-joining clients see the button,
     // then trigger a fresh check (cooldown-guarded to avoid hammering GitHub)

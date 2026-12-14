@@ -228,3 +228,42 @@ test('exposed sockets never join db:local', () => {
   assert.equal(connectWith({}).has(DB_LOCAL_ROOM), false, 'no recorded exposure → treated as exposed');
   assert.equal(connectWith(undefined).has(DB_LOCAL_ROOM), false, 'no socket.data → treated as exposed');
 });
+
+/** Drive the real connection handler with db deps; returns the socket's listener counts. */
+function dbListenersWith(data: Record<string, unknown> | undefined): Record<string, number> {
+  const listeners = new Map<string, number>();
+  let connection: ((socket: Socket) => void) | undefined;
+  const io = {
+    use: () => io,
+    on: (ev: string, fn: (socket: Socket) => void) => { if (ev === 'connection') connection ??= fn; return io; },
+  };
+  setupSocketHandler(
+    io as unknown as Server,
+    {} as SessionManager,
+    new AuthService(),
+    { broadcastToSocket: () => {}, checkForUpdate: async () => {} } as unknown as UpdateService,
+    { db: { isEnabled: () => true, consoles: { run: async () => ({ ok: true }), fetchMore: async () => ({ ok: true }), cancel: async () => {}, dropSink: () => {} } } },
+  );
+  const socket = {
+    id: 's1',
+    handshake: { auth: {}, query: {} },
+    data,
+    on: (ev: string) => { listeners.set(ev, (listeners.get(ev) ?? 0) + 1); },
+    listeners: (ev: string) => Array(listeners.get(ev) ?? 0),
+    emit: () => {},
+    join: () => {},
+    leave: () => {},
+  } as unknown as Socket;
+  connection!(socket);
+  const out: Record<string, number> = {};
+  for (const ev of ['db:run', 'db:fetch-more', 'db:cancel']) out[ev] = socket.listeners(ev).length;
+  return out;
+}
+
+test('db: socket events are attached only to local sockets', () => {
+  const none = { 'db:run': 0, 'db:fetch-more': 0, 'db:cancel': 0 };
+  assert.deepEqual(dbListenersWith({ exposedRequest: false }), { 'db:run': 1, 'db:fetch-more': 1, 'db:cancel': 1 });
+  assert.deepEqual(dbListenersWith({ exposedRequest: true }), none);
+  assert.deepEqual(dbListenersWith({}), none);
+  assert.deepEqual(dbListenersWith(undefined), none);
+});

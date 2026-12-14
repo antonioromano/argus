@@ -89,3 +89,14 @@ test('console kill goes over the metadata pool as KILL QUERY ?', async () => {
   assert.deepEqual(h.queries, [{ sql: 'KILL QUERY ?', params: [42] }]);
   await h.w.connections.closeAll();
 });
+
+test('wiring: turning the beta off closes every console', async () => {
+  const h = harness();
+  let closedConsoles = 0;
+  h.w.consoles.closeAll = async () => { closedConsoles++; };
+  await h.w.applyBeta();
+  assert.equal(closedConsoles, 0, 'beta on keeps consoles');
+  h.setEnabled(false);
+  await h.w.applyBeta();
+  assert.equal(closedConsoles, 1);
+});
