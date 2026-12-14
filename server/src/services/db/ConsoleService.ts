@@ -40,6 +40,17 @@ export function tablePage(base: string, offset: number): string {
   return `${base} LIMIT ${RESULT_PAGE + 1} OFFSET ${offset}`;
 }
 
+/** Leading whitespace and comments (not executable `/*!` ones), then `USE`. */
+const USE_RE = /^(?:\s+|\/\*(?![!+]|M!)[\s\S]*?\*\/|(?:#|--(?=\s))[^\n]*(?:\n|$))*use\b/i;
+
+/**
+ * May this statement change what a later statement in the same session sees (schema,
+ * variables, character set, data)? USE, and every write (SET included): conservative.
+ */
+export function changesSession(sql: string): boolean {
+  return USE_RE.test(sql) || /\/\*(?:!|M!)/.test(sql) || classifyStatement(sql) === 'write';
+}
+
 export function timeoutMessage(timeoutMs: number): string {
   const s = timeoutMs / 1000;
   return `Stopped after ${Number.isInteger(s) ? s : Number(s.toFixed(3))} s (console timeout).`;
@@ -77,10 +88,15 @@ interface Planned {
   table?: { base: string };
 }
 
+/** Which session, in which state, ran a result: Load more must find the same one (console only). */
+interface SessionMark { gen: number; epoch: number }
+
 /** A finished row result of the tab's last run: what Load more and export can serve. */
 interface Paged extends Planned {
   rowCount: number;
   hasMore: boolean;
+  /** The session it ran on, for a console result; a table tab's SELECT names its schema. */
+  ranOn: SessionMark | null;
 }
 
 interface LastRun {
@@ -115,6 +131,8 @@ interface SessionEntry {
   dataSourceId: string;
   /** The READ ONLY backstop the session was opened with. */
   readOnly: boolean;
+  /** Bumped by every statement that may change the session's state (USE, SET, writes). */
+  epoch: number;
   password: string | null;
   session: DbSession | null;
   idle: ReturnType<typeof setTimeout> | null;
@@ -200,6 +218,14 @@ export class ConsoleService {
     const ds = this.deps.dataSource(tab.dataSourceId);
     if (!ds) return { ok: false, error: MESSAGES.dataSourceNotFound };
     if (!this.servable(paged)) return { ok: false, error: MESSAGES.outOfDate };
+    if (paged.ranOn) {
+      // A console statement re-runs in the session's current schema and settings: only the
+      // session it ran on, unchanged since (no reopen, no USE / SET), gives the same rows.
+      const entry = this.sessions.get(tab.id);
+      if (!entry?.session?.isOpen() || entry.gen !== paged.ranOn.gen || entry.epoch !== paged.ranOn.epoch) {
+        return { ok: false, error: MESSAGES.outOfDate };
+      }
+    }
 
     const active = this.begin(tab, req.runId, sink);
     setImmediate(() => { void this.executeMore(active, ds, req.index, paged, last); });
@@ -311,7 +337,7 @@ export class ConsoleService {
         const p = planned[index];
         const outcome = await this.statement(active, ds, index, p, 0);
         if (!outcome) return;
-        if (outcome.kind === 'rows') this.record(active, index, { ...p, rowCount: outcome.rowCount, hasMore: outcome.hasMore });
+        if (outcome.kind === 'rows') this.record(active, index, { ...p, rowCount: outcome.rowCount, hasMore: outcome.hasMore, ranOn: p.table ? null : outcome.ranOn });
         if (active.stop) {
           // The last statement finished before the stop took effect: nothing left to cancel.
           if (index + 1 < planned.length) this.emit(active, { runId: active.runId, index: index + 1, type: 'error', message: this.stopMessage(active.stop) });
@@ -370,7 +396,7 @@ export class ConsoleService {
    */
   private async statement(
     active: Active, ds: DataSourceLike, index: number, p: Planned, loaded: number,
-  ): Promise<{ kind: 'rows'; rowCount: number; hasMore: boolean } | { kind: 'ok' } | null> {
+  ): Promise<{ kind: 'rows'; rowCount: number; hasMore: boolean; ranOn: SessionMark } | { kind: 'ok' } | null> {
     const { runId } = active;
     const paging = loaded > 0;
     if (active.stop) {
@@ -389,6 +415,8 @@ export class ConsoleService {
       this.emit(active, { runId, index, type: 'error', message: this.stopMessage(active.stop) });
       return null;
     }
+    const entry = this.sessions.get(active.tabId);
+    const ranOn: SessionMark = { gen: entry?.gen ?? -1, epoch: entry?.epoch ?? -1 };
 
     const t0 = Date.now();
     const skip = p.table ? 0 : loaded;
@@ -432,6 +460,8 @@ export class ConsoleService {
     active.timer = null;
     active.running = null;
     await active.killing;
+    // Even a failed one: it may have switched the schema before failing (conservative).
+    if (entry && entry.session === session && changesSession(p.sql)) entry.epoch++;
     if (!session.isOpen()) this.dropSession(active.tabId, session);
 
     if (failure !== undefined || !outcome) {
@@ -457,7 +487,7 @@ export class ConsoleService {
     chunks.end();
     const rowCount = loaded + sent;
     this.emit(active, { runId, index, type: 'done', rowCount, hasMore, elapsedMs: Date.now() - t0 });
-    return { kind: 'rows', rowCount, hasMore };
+    return { kind: 'rows', rowCount, hasMore, ranOn };
   }
 
   /** KILL QUERY on the side connection, bounded as a whole (pool acquire included, F10). */
@@ -506,7 +536,7 @@ export class ConsoleService {
       throw new OpenError(MESSAGES.secretUnavailable);
     }
     if (!opts) throw new OpenError(MESSAGES.dataSourceNotFound);
-    const entry: SessionEntry = { gen: this.nextGen++, dataSourceId: ds.id, readOnly: ds.readOnly, password: opts.password, session: null, idle: null };
+    const entry: SessionEntry = { gen: this.nextGen++, dataSourceId: ds.id, readOnly: ds.readOnly, epoch: 0, password: opts.password, session: null, idle: null };
     this.sessions.set(tabId, entry);
     let session: DbSession;
     try {

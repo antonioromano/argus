@@ -708,3 +708,49 @@ test('tablePage inlines only safe, non-negative integer offsets', () => {
   assert.equal(tablePage('SELECT * FROM `a?`', 500), 'SELECT * FROM `a?` LIMIT 501 OFFSET 500');
   for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => tablePage('SELECT 1', bad));
 });
+
+test('Load more is out of date once the session was reopened or changed by USE / SET', async () => {
+  // Idle close: the next session starts in the default schema again.
+  const h = setup({ idleMs: 20 });
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG'] }, s);
+  await until(ended(s));
+  await until(() => h.sessions[0].closed === 1);
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, sink()), { ok: false, error: MESSAGES.outOfDate });
+
+  // A lost session, reopened by nothing yet.
+  const lost = setup();
+  const l = sink();
+  await lost.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG', 'SELECT LOST'] }, l);
+  await until(ended(l));
+  assert.deepEqual(await lost.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, sink()), { ok: false, error: MESSAGES.outOfDate });
+
+  for (const later of ['USE other', '/* go */ use other', 'SET @x = 1', 'SET NAMES latin1']) {
+    const u = setup();
+    const e = sink();
+    await u.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG', later] }, e);
+    await until(ended(e));
+    assert.deepEqual(await u.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, sink()), { ok: false, error: MESSAGES.outOfDate }, later);
+  }
+});
+
+test('Load more still serves a read followed by other reads, and a table tab after an idle close', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG', 'SELECT n'] }, s);
+  await until(ended(s));
+  const more = sink();
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, more), { ok: true });
+  await until(doneAt(more, 1));
+
+  // A table tab's SELECT names its schema: a new session serves the next page just as well.
+  const t = setup({ idleMs: 20 });
+  const ts = sink();
+  await t.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, ts);
+  await until(ended(ts));
+  await until(() => t.sessions[0].closed === 1);
+  const tmore = sink();
+  assert.deepEqual(await t.svc.fetchMore({ tabId: 't1', runId: 'r1', index: 0 }, tmore), { ok: true });
+  await until(doneAt(tmore, 1));
+  assert.equal(rowsOf(tmore.events)[0].values[0], 501);
+});
