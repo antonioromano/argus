@@ -173,3 +173,33 @@ test('POST /:id/test uses the stored password; unknown id is 404', async () => {
   assert.equal(tested[0].password, 'stored-pw');
   assert.equal((await call('POST', '/zzz/test')).status, 404);
 });
+
+test('POST /test with a saved id but a changed host never releases the stored password', async () => {
+  items = [{ ...input(), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
+  stored.abc = 'stored-pw';
+  await call('POST', '/test', { ...input({ host: 'attacker.example' }), id: 'abc' });
+  assert.equal(tested[0].password, null);
+});
+
+test('POST /test with a saved id and an identical target uses the stored password', async () => {
+  items = [{ ...input({ database: 'app', options: { tls: true } }), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
+  stored.abc = 'stored-pw';
+  await call('POST', '/test', { ...input({ database: 'app', options: { tls: true } }), id: 'abc' });
+  assert.equal(tested[0].password, 'stored-pw');
+});
+
+test('POST /test with a changed ssh target or tls or user or database or port gets no stored password', async () => {
+  const ssh = { host: 's', port: 22, user: 'u', keyPath: '/k' };
+  items = [{ ...input({ ssh }), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
+  stored.abc = 'stored-pw';
+  for (const over of [{ ssh: { ...ssh, host: 'evil' } }, { ssh: undefined }, { user: 'x', ssh }, { port: 1, ssh }, { database: 'd', ssh }, { options: { tls: true }, ssh }]) {
+    tested = [];
+    await call('POST', '/test', { ...input(over as Partial<DataSourceInput>), id: 'abc' });
+    assert.equal(tested[0].password, null, JSON.stringify(over));
+  }
+});
+
+test('POST /test never forwards unknown body fields', async () => {
+  await call('POST', '/test', { ...input({ password: 'p' }), extra: 'x', __proto_like: 1, sshPassphrase: 'z' });
+  assert.deepEqual(Object.keys(tested[0].ds).sort(), ['color', 'engine', 'host', 'id', 'name', 'port', 'readOnly', 'user']);
+});

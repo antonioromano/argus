@@ -14,6 +14,16 @@ export interface DatabaseRouteDeps {
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const PLACEHOLDER_ID = 'unsaved';
+const TARGET_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'color', 'readOnly', 'ssh', 'options'] as const;
+
+/** True when everything a password could be sent to is unchanged. */
+function sameTarget(a: DataSource, b: DataSource): boolean {
+  const ssh = (d: DataSource) => (d.ssh ? [d.ssh.host, d.ssh.port, d.ssh.user, d.ssh.keyPath] : null);
+  return a.host === b.host && a.port === b.port && a.user === b.user
+    && (a.database ?? null) === (b.database ?? null)
+    && (a.options?.tls ?? null) === (b.options?.tls ?? null)
+    && JSON.stringify(ssh(a)) === JSON.stringify(ssh(b));
+}
 
 /**
  * `/api/databases` — saved connections and connection tests. Local-only: the
@@ -45,18 +55,21 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
 
   // Registered before '/:id/…' so 'test' is never read as an id.
   router.post('/test', asyncHandler(async (req, res) => {
-    const input = (req.body ?? {}) as Partial<DataSourceInput> & { id?: unknown };
-    const { password, sshPassphrase: _ssh, id, ...rest } = input;
-    const meta = { ...rest, id: PLACEHOLDER_ID } as DataSource;
+    const body = (req.body ?? {}) as Partial<DataSourceInput> & { id?: unknown };
+    // Explicit field list: unknown body fields never reach the driver.
+    const meta = { id: PLACEHOLDER_ID } as DataSource;
+    for (const k of TARGET_FIELDS) if (body[k] !== undefined) (meta as unknown as Record<string, unknown>)[k] = body[k];
     const invalid = validateDataSource(meta);
     if (invalid) {
       res.status(400).json({ error: invalid });
       return;
     }
     let pw: string | null = null;
-    if (typeof password === 'string') pw = password;
-    else if (password === undefined && typeof id === 'string' && ID_RE.test(id) && service.get(id)) {
-      pw = service.resolveSecrets(id).password;
+    if (typeof body.password === 'string') pw = body.password;
+    else if (body.password === undefined && typeof body.id === 'string' && ID_RE.test(body.id)) {
+      // A saved password goes only to the exact target it was saved for.
+      const saved = service.get(body.id);
+      if (saved && sameTarget(saved, meta)) pw = service.resolveSecrets(body.id).password;
     }
     res.json(await deps.testConnection(meta, { password: pw }));
   }));
