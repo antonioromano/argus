@@ -2286,6 +2286,8 @@ export interface DbExportRequest {
   name: string;
   /** scope 'rows' */ columns?: DbResultColumn[]; rows?: DbCell[][];
   /** scope 'whole' */ source?: { tabId: string; runId: string; index: number };
+  /** The requesting window's id: the save dialog opens as a sheet on it (never a path). */
+  windowId?: string;
 }
 /**
  * An export's progress. `fileName` is the base name only: no path ever reaches the renderer.

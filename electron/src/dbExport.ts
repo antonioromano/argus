@@ -32,3 +32,11 @@ export function createDialogQueue(): <T>(open: () => Promise<T>) => Promise<T> {
     return next;
   };
 }
+
+/**
+ * The window the save dialog is a sheet on: the one that asked (by its id, never a path), or
+ * the focused window when that one is gone or no id came; null → an app-modal dialog.
+ */
+export function dialogParent<W>(windowId: string | undefined, lookup: (id: string) => W | null, focused: () => W | null): W | null {
+  return (windowId ? lookup(windowId) : null) ?? focused();
+}

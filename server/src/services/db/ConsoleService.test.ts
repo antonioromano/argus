@@ -18,6 +18,8 @@ interface FakeSession extends DbSession {
   destroyed: number;
   /** The sink returned false (the session would KILL the rest). */
   sawFalse: boolean;
+  /** The session's current schema, as SELECT DATABASE() answers. */
+  schema: string | null;
   /** A KILL QUERY landed: the running statement fails with 1317. */
   interrupt(): void;
 }
@@ -35,6 +37,16 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
     return { kind: 'rows', stopped: false };
   };
   if (/SLEEP/.test(sql)) return new Promise<DbRunOutcome>(() => {});
+  const use = /^\s*use\s+`?([^`\s]+)`?/i.exec(sql);
+  if (use) {
+    s.schema = use[1];
+    return { kind: 'ok', affectedRows: 0, info: '' };
+  }
+  if (sql === 'SELECT DATABASE()') {
+    sink.columns([COL]);
+    sink.row([s.schema]);
+    return { kind: 'rows', stopped: false };
+  }
   if (/^(UPDATE|INSERT|DELETE)/i.test(sql)) return { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3' };
   if (/FAIL/.test(sql)) throw Object.assign(new Error(`You have an error near '${PASSWORD}'`), { errno: 1064 });
   if (/T3024/.test(sql)) throw Object.assign(new Error('Query execution was interrupted, maximum statement execution time exceeded'), { errno: 3024 });
@@ -67,6 +79,7 @@ function makeSession(threadId: number, canKill: boolean, tableRows: () => number
     closed: 0,
     destroyed: 0,
     sawFalse: false,
+    schema: null,
     serverVersion: () => '8.4.0',
     isOpen: () => open,
     run(sql, params, sink) {
@@ -627,8 +640,8 @@ test('statementOf: a finished read of the last run; null otherwise', async () =>
   const s = sink();
   await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n', 'SELECT m'] }, s);
   await until(ended(s));
-  assert.deepEqual(h.svc.statementOf('c1', 'r1', 0), { dataSourceId: 'ds1', sql: 'SELECT n', params: [] });
-  assert.deepEqual(h.svc.statementOf('c1', 'r1', 1), { dataSourceId: 'ds1', sql: 'SELECT m', params: [] });
+  assert.deepEqual(h.svc.statementOf('c1', 'r1', 0), { dataSourceId: 'ds1', sql: 'SELECT n', params: [], schema: null });
+  assert.deepEqual(h.svc.statementOf('c1', 'r1', 1), { dataSourceId: 'ds1', sql: 'SELECT m', params: [], schema: null });
   assert.equal(h.svc.statementOf('c1', 'r1', 2), null);
   assert.equal(h.svc.statementOf('c1', 'old', 0), null);
   assert.equal(h.svc.statementOf('nope', 'r1', 0), null);
@@ -740,7 +753,7 @@ test('statementOf (whole export) is null once the console session was reopened o
   const s = sink();
   await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG'] }, s);
   await until(ended(s));
-  assert.deepEqual(h.svc.statementOf('c1', 'r1', 0), { dataSourceId: 'ds1', sql: 'SELECT BIG', params: [] });
+  assert.deepEqual(h.svc.statementOf('c1', 'r1', 0), { dataSourceId: 'ds1', sql: 'SELECT BIG', params: [], schema: null });
   await until(() => h.sessions[0].closed === 1);
   assert.equal(h.svc.statementOf('c1', 'r1', 0), null, 'idle close');
 
@@ -765,6 +778,17 @@ test('statementOf (whole export) is null once the console session was reopened o
   await until(ended(ts));
   await until(() => t.sessions[0].closed === 1);
   assert.ok(t.svc.statementOf('t1', 'r1', 0));
+});
+
+test('statementOf carries the schema a console result was produced in (USE before it)', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT a', 'USE other', 'SELECT n'] }, s);
+  await until(ended(s));
+  assert.equal(h.svc.statementOf('c1', 'r1', 0), null, 'the session changed since (USE)');
+  assert.deepEqual(h.svc.statementOf('c1', 'r1', 2), { dataSourceId: 'ds1', sql: 'SELECT n', params: [], schema: 'other' });
+  // Asked once, right after the USE; reads never ask.
+  assert.deepEqual(h.sessions[0].runs.map((r) => r.sql), ['SELECT a', 'USE other', 'SELECT DATABASE()', 'SELECT n']);
 });
 
 test('Load more still serves a read followed by other reads, and a table tab after an idle close', async () => {

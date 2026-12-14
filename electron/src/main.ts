@@ -39,7 +39,7 @@ import { appEnvironment, appInfo, readBuildStamp, type AppFacts } from './appInf
 import { DOCS_URL, REPO_URL, buildIssueUrl } from './helpLinks.js';
 import { createLogRing, installConsoleCapture, readTail } from './logRing.js';
 import { mintDbRendererSecret, answerDbRendererSecret } from './dbRendererSecret.js';
-import { createDialogQueue, dbExportDialogOptions } from './dbExport.js';
+import { createDialogQueue, dbExportDialogOptions, dialogParent } from './dbExport.js';
 
 // The warn/error tail behind Help → Copy Diagnostics. Installed before the
 // server is imported so its warnings land here too (it logs to a stdout a
@@ -1291,9 +1291,10 @@ async function main() {
   // time; each export gets its own answer. Reveal is driven by an export id on the server.
   const exportDialogs = createDialogQueue();
   server.setDbExportHost({
-    pickSavePath: (o: { defaultName: string; extension: string }): Promise<string | null> => exportDialogs(async () => {
+    pickSavePath: (o: { defaultName: string; extension: string; windowId?: string }): Promise<string | null> => exportDialogs(async () => {
       const opts = dbExportDialogOptions(o.defaultName, o.extension, app.getPath('documents'));
-      const win = BrowserWindow.getFocusedWindow();
+      // A sheet on the window that asked; the focused one if it has closed since.
+      const win = dialogParent(o.windowId, getAppWindow, () => BrowserWindow.getFocusedWindow());
       const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
       return r.canceled ? null : (r.filePath ?? null);
     }),

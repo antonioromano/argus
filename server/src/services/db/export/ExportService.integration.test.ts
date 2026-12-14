@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createReadStream } from 'fs';
-import { access, mkdtemp, readFile, rm, stat } from 'fs/promises';
+import { access, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { createInterface } from 'readline';
@@ -148,6 +148,17 @@ test('export integration: whole result streams with bounded memory, XLSX cut, ro
       { message: 'This result is out of date. Run it again.' },
     );
 
+    // ---- a console USE before the read: the export re-runs in that schema, not the default ----
+    const other = `${schema}_o`;
+    await side.query(`CREATE DATABASE \`${other}\``);
+    await side.query(`CREATE TABLE \`${other}\`.t (v INT PRIMARY KEY)`);
+    await side.query(`INSERT INTO \`${other}\`.t VALUES (7), (8)`);
+    await run(con.tab, 'r3b', [`USE \`${other}\``, 'SELECT v FROM t ORDER BY v']);
+    const used = await exportOf({ options: csv, scope: 'whole', name: 'used', source: { tabId: con.tab.id, runId: 'r3b', index: 1 } });
+    const usedDone = await finished(used.id);
+    assert.equal(usedDone.state, 'done', usedDone.error);
+    assert.equal(await readFile(path.join(dir, 'used.csv'), 'utf8'), 'v\n7\n8\n');
+
     // ---- rows scope: a truncated preview completed by primary key ----
     const cols = [
       { name: 'id', type: 'LONG', schema, table: 'wide', tableAlias: 'wide', orgName: 'id', primaryKey: true, numeric: true },
@@ -162,14 +173,31 @@ test('export integration: whole result streams with bounded memory, XLSX cut, ro
     assert.equal(rDone.truncatedCells, undefined);
     assert.equal(await readFile(path.join(dir, 'sel.jsonl'), 'utf8'), JSON.stringify([2, 'z'.repeat(70000)]) + '\n');
 
-    // ---- cancel: KILL QUERY lands, the file is removed ----
+    // ---- cancel: KILL QUERY lands, the temp file is removed, the file it would replace survives ----
+    await writeFile(path.join(dir, 'slow.csv'), 'ORIGINAL');
     await run(con.tab, 'r4', [`SELECT n, SLEEP(0.002) FROM \`${schema}\`.big`]);
     const slow = await exportOf({ options: csv, scope: 'whole', name: 'slow', source: { tabId: con.tab.id, runId: 'r4', index: 0 } });
     await until(() => (w.exports.status(slow.id)?.rows ?? 0) > 10, 10000);
     assert.equal(await w.exports.cancel(slow.id), true);
     const slowDone = await finished(slow.id, 10000);
     assert.equal(slowDone.state, 'cancelled');
-    assert.equal(await exists(path.join(dir, 'slow.csv')), false);
+    assert.equal(await readFile(path.join(dir, 'slow.csv'), 'utf8'), 'ORIGINAL');
+    assert.deepEqual((await readdir(dir)).filter((f) => f.includes('argus-export')), []);
+
+    // ---- a stopped rows export fetches no more truncated cells: no pool reopened after a close ----
+    const many = await exportOf({
+      options: { ...csv, format: 'jsonl', headers: false }, scope: 'rows', name: 'many', columns: cols,
+      rows: Array.from({ length: 400 }, () => [2, { kind: 'text', preview: 'zzz', bytes: 70000, truncated: true }]),
+    });
+    await until(() => (w.exports.status(many.id)?.rows ?? 0) >= 1, 10000);
+    const poolsAtStop = poolsOpened;
+    await w.closeAll();
+    const manyDone = await finished(many.id, 10000);
+    assert.equal(manyDone.state, 'cancelled');
+    assert.ok(manyDone.rows < 400, `stopped early (${manyDone.rows} rows)`);
+    await new Promise((res) => setTimeout(res, 200));
+    assert.equal(poolsOpened, poolsAtStop, 'no pool reopened by a stopped rows export');
+    assert.equal(await exists(path.join(dir, 'many.jsonl')), false);
 
     // ---- closeAll (quit) mid-export: stopped, file removed, no pool reopened ----
     await run(con.tab, 'r5', [`SELECT n, SLEEP(0.002) FROM \`${schema}\`.big`]);
@@ -191,6 +219,7 @@ test('export integration: whole result streams with bounded memory, XLSX cut, ro
   } finally {
     await w.closeAll();
     await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
+    await side.query(`DROP DATABASE IF EXISTS \`${schema}_o\``).catch(() => {});
     await side.close();
     await rm(dir, { recursive: true, force: true });
   }

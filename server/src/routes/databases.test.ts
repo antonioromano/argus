@@ -15,7 +15,7 @@ import { ConsoleTextService } from '../services/db/ConsoleTextService.js';
 import type { DbConsoleStore } from '../persistence/DbConsoleStore.js';
 import { CONSOLE_TEXT_MAX_BYTES, FULL_VALUE_MAX_BYTES } from '../services/db/limits.js';
 import { createDbRendererGate, DB_SECRET_HEADER, RENDERER_ONLY } from '../middleware/dbRendererGate.js';
-import { mkdtemp, readFile, rm } from 'fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import type { DbExportOptions, DbExportRequest, DbExportStatus } from '@argus/shared';
@@ -89,6 +89,7 @@ const newConnections = () => new ConnectionManager({
 });
 let connections = newConnections();
 let closedIds: string[] = [];
+let closeLog: string[] = [];
 
 let tabIds = 0;
 const memStore = (): DbTabStore => {
@@ -127,11 +128,16 @@ let revealedPaths: string[] = [];
 let exportStatement: { dataSourceId: string; sql: string; params: unknown[] } | null = null;
 let exportSessions: DbSessionInit[] = [];
 let exportCalls: string[] = [];
+/** When set, the whole-export statement fails after its first row. */
+let exportFail: Error | null = null;
 const exportSession = (): DbSession => ({
   threadId: 9, canKill: true, serverVersion: () => '8.0', isOpen: () => true,
   run: async (_sql, _params, sink) => {
     sink.columns([{ name: 'n', type: 'LONG', schema: 'app', table: 't', tableAlias: 't', orgName: 'n', primaryKey: false, numeric: true }]);
-    for (const n of [1, 2]) await sink.row([n]);
+    for (const n of [1, 2]) {
+      await sink.row([n]);
+      if (exportFail) throw exportFail;
+    }
     return { kind: 'rows', stopped: false };
   },
   close: async () => {}, destroy: () => {},
@@ -147,7 +153,7 @@ const newExports = () => new ExportService({
 });
 let exportSvc = newExports();
 const fakeHost = (): DbExportHost => ({
-  pickSavePath: async ({ defaultName }) => { picked.push(defaultName); return path.join(exportDir, defaultName); },
+  pickSavePath: async ({ defaultName, windowId }) => { picked.push(windowId ? `${windowId}:${defaultName}` : defaultName); return path.join(exportDir, defaultName); },
   reveal: (p) => { revealedPaths.push(p); },
 });
 
@@ -169,7 +175,7 @@ before(async () => {
       acquire: (id) => connections.acquire(id),
       use: (id, fn) => connections.use(id, fn),
       state: () => connections.state(),
-      close: async (id) => { closedIds.push(id); await connections.close(id); },
+      close: async (id) => { closedIds.push(id); closeLog.push('pool'); await connections.close(id); },
     },
     tabs: {
       ready: () => tabSvc.ready(),
@@ -189,14 +195,23 @@ before(async () => {
     },
     consoles: {
       closeTab: async (id) => { consoleCalls.push(`closeTab:${id}`); },
-      closeForDataSource: async (id) => { consoleCalls.push(`closeForDataSource:${id}`); },
+      closeForDataSource: async (id) => {
+        consoleCalls.push(`closeForDataSource:${id}`);
+        await new Promise((r) => setTimeout(r, 2));
+        closeLog.push('consoles');
+      },
     },
     exports: {
       start: (id, b) => { exportCalls.push(`start:${id}`); return exportSvc.start(id, b); },
       status: (id) => exportSvc.status(id),
       cancel: (id) => exportSvc.cancel(id),
       reveal: (id) => exportSvc.reveal(id),
-      closeForDataSource: async (id) => { exportCalls.push(`closeForDataSource:${id}`); await exportSvc.closeForDataSource(id); },
+      closeForDataSource: async (id) => {
+        exportCalls.push(`closeForDataSource:${id}`);
+        await exportSvc.closeForDataSource(id);
+        await new Promise((r) => setTimeout(r, 2));
+        closeLog.push('exports');
+      },
     },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
@@ -217,7 +232,7 @@ beforeEach(async () => {
   consoleDisk = {}; consoleText = newConsoleText(); consoleCalls = []; poolAnswers = []; poolQueries = [];
   tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
   await exportSvc.closeAll();
-  exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = [];
+  exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = []; exportFail = null;
   exportStatement = { dataSourceId: 'abc', sql: 'SELECT n FROM app.t', params: [] };
 });
 
@@ -926,6 +941,35 @@ test('whole export runs on a READ ONLY session and writes every row', async () =
   assert.equal(await readFile(path.join(exportDir, 'result.csv'), 'utf8'), 'n\n1\n2\n');
 });
 
+test('a failed export leaves the file it would replace untouched, and no temp file behind', async () => {
+  saved('abc', { readOnly: false });
+  const target = path.join(exportDir, 'result.csv');
+  await writeFile(target, 'ORIGINAL');
+  exportFail = Object.assign(new Error('Lost connection to MySQL server during query'), { errno: 2013 });
+  const failed = await finishedExport(((await (await call('POST', '/abc/exports', wholeExport())).json()) as DbExportStatus).id);
+  assert.equal(failed.state, 'error');
+  assert.equal(await readFile(target, 'utf8'), 'ORIGINAL');
+  assert.deepEqual((await readdir(exportDir)).filter((f) => f.includes('argus-export')), []);
+  exportFail = null;
+  const done = await finishedExport(((await (await call('POST', '/abc/exports', wholeExport())).json()) as DbExportStatus).id);
+  assert.equal(done.state, 'done');
+  assert.equal(await readFile(target, 'utf8'), 'n\n1\n2\n');
+  assert.deepEqual((await readdir(exportDir)).filter((f) => f.includes('argus-export')), []);
+});
+
+test('POST /:id/exports: unknown body keys are 400; the window id reaches the save dialog', async () => {
+  saved();
+  for (const body of [{ ...rowsExport(), path: '/etc/x' }, { ...rowsExport(), extra: 1 }, { ...rowsExport(), options: { ...(rowsExport().options as object), extra: 1 } }]) {
+    const res = await call('POST', '/abc/exports', body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual(picked, []);
+  const res = await call('POST', '/abc/exports', { ...rowsExport(), windowId: 'win_2' });
+  assert.equal(res.status, 201);
+  assert.deepEqual(picked, ['win_2:users.csv']);
+  await finishedExport(((await res.json()) as DbExportStatus).id);
+});
+
 test('whole export of a prod source without confirmed → 409 confirm; with it → 201', async () => {
   saved('abc', { color: 'prod' });
   const res = await call('POST', '/abc/exports', wholeExport());
@@ -1005,6 +1049,20 @@ test('needsReconnect compares options and ssh deeply', async () => {
   assert.equal(needsReconnect(ds, { ...ds, database: 'other' }, input()), true);
   assert.equal(needsReconnect(ds, { ...ds, user: 'v' }, input()), true);
   assert.equal(needsReconnect(ds, ds, input({ password: 'new' })), true);
+});
+
+test('close paths stop consoles and exports before the pool closes (their KILL still finds it open)', async () => {
+  saved();
+  const settled = () => { const log = [...closeLog]; closeLog = []; return log; };
+  closeLog = [];
+  assert.equal((await call('POST', '/abc/disconnect')).status, 204);
+  assert.deepEqual(settled().slice(-1), ['pool'], 'disconnect');
+  assert.equal((await call('PUT', '/abc', input({ host: 'other.local' }))).status, 200);
+  assert.deepEqual(settled().slice(-1), ['pool'], 'PUT');
+  assert.equal((await call('DELETE', '/abc')).status, 204);
+  const log = settled();
+  assert.deepEqual(log.slice(-1), ['pool'], 'delete');
+  assert.deepEqual([...log].sort(), ['consoles', 'exports', 'pool']);
 });
 
 test('delete and disconnect close the data source\'s exports', async () => {

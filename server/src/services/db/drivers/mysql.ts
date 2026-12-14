@@ -250,8 +250,9 @@ export async function openMysqlSession(
     close: async () => {
       open = false;
       abortRun?.(connectionGone('The session was closed.'));
+      // The session's own destroy: mysql2's conn.destroy() only half-closes the socket.
       await withDeadline(new Promise<void>((resolve, reject) => conn.end((err) => (err ? reject(err) : resolve()))), 1000, 'close timed out')
-        .catch(() => conn.destroy());
+        .catch(() => destroy());
     },
     destroy,
   };

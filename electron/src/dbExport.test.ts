@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDialogQueue, dbExportDialogOptions } from './dbExport.js';
+import { createDialogQueue, dbExportDialogOptions, dialogParent } from './dbExport.js';
 
 test('dbExportDialogOptions: titled Export Data, defaults into Documents, one filter for the extension', () => {
   assert.deepEqual(dbExportDialogOptions('users.csv', 'csv', '/Users/me/Documents'), {
@@ -33,4 +33,14 @@ test('createDialogQueue opens one dialog at a time, each with its own answer', a
   // A failed dialog does not block the next one.
   await assert.rejects(run(async () => { throw new Error('boom'); }));
   assert.equal(await run(async () => 'c'), 'c');
+});
+
+test('dialogParent: the requesting window, else the focused one, else none', () => {
+  const a = { id: 'a' };
+  const f = { id: 'focused' };
+  const lookup = (id: string) => (id === 'main' ? a : null);
+  assert.equal(dialogParent('main', lookup, () => f), a);
+  assert.equal(dialogParent('gone', lookup, () => f), f, 'closed since: the focused window');
+  assert.equal(dialogParent(undefined, lookup, () => f), f);
+  assert.equal(dialogParent(undefined, lookup, () => null), null);
 });

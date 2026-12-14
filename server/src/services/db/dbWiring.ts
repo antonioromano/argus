@@ -11,6 +11,9 @@ import { KILL_TIMEOUT_MS } from './limits.js';
 import { ExportService, type DbExportHost, type ExportServiceDeps } from './export/ExportService.js';
 import type { DbConnectOptions, DbDriver, DbPool } from './drivers/types.js';
 
+/** Quit waits at most this long for consoles, exports and pools, together. */
+export const QUIT_DEADLINE_MS = 5000;
+
 export interface DbWiringDeps {
   /** The Databases beta flag, read live. */
   isEnabled: () => boolean;
@@ -26,6 +29,8 @@ export interface DbWiringDeps {
   exportHost?: () => DbExportHost | undefined;
   /** Tests only: the export file writer. */
   openWriter?: ExportServiceDeps['openWriter'];
+  /** Tests only: moves the finished temp file over the target. */
+  renameExport?: ExportServiceDeps['rename'];
 }
 
 /**
@@ -46,11 +51,16 @@ export function createDbWiring(deps: DbWiringDeps): {
   exports: ExportService;
   applyBeta: () => Promise<void>;
   /**
-   * Beta off and quit (G5): consoles first (their KILLs still find the pools open), then the
-   * pools, then the exports, whose KILL then finds no pool and destroys the session instead:
-   * a close path never opens a pool. A failing step is logged and the next one still runs.
+   * Beta off (G5): consoles and exports stop together first, so their KILLs still find the pools
+   * open (a close path never opens one, and a dropped socket is the backstop); then the pools
+   * close. A failing step is logged and the next one still runs.
    */
   closeAll: () => Promise<void>;
+  /**
+   * Quit: `closeAll` under one overall deadline (default 5 s). When the stops have not settled
+   * by then, the pools are closed anyway and quit goes on.
+   */
+  quit: (deadlineMs?: number) => Promise<void>;
   /** `db:changed` for a data source create / update / delete; gated like the rest. */
   notifyChanged: () => void;
 } {
@@ -83,29 +93,49 @@ export function createDbWiring(deps: DbWiringDeps): {
     host: () => deps.exportHost?.(),
     statementOf: (tabId, runId, index) => consoles.statementOf(tabId, runId, index),
     // A truncated cell of the rows sent: its full value by primary key, on the metadata pool.
-    fetchCell: (id, req) => connections.use(id, async (pool) => {
-      const detail = await describeTable(pool, req.schema, req.table);
-      const r = detail ? await fetchCellValue(pool, req, detail) : null;
-      return r === null || typeof r === 'string' ? null : r;
-    }),
+    // Once the export is stopped (mayOpen false) only a pool that is still open serves it (G5).
+    fetchCell: async (id, req, mayOpen) => {
+      const read = async (pool: DbPool) => {
+        const detail = await describeTable(pool, req.schema, req.table);
+        const r = detail ? await fetchCellValue(pool, req, detail) : null;
+        return r === null || typeof r === 'string' ? null : r;
+      };
+      return mayOpen ? connections.use(id, read) : connections.useIfOpen(id, read);
+    },
     kill,
     openWriter: deps.openWriter,
+    rename: deps.renameExport,
   });
-  const closeAll = async (): Promise<void> => {
-    for (const [what, close] of [
-      ['consoles', () => consoles.closeAll()],
-      ['connections', () => connections.closeAll()],
-      ['exports', () => exports.closeAll()],
-    ] as const) {
-      try {
-        await close();
-      } catch (err) {
-        console.error(`[db] closing ${what} failed:`, err);
-      }
+  const logged = (what: string, close: () => Promise<void>) => async (): Promise<void> => {
+    try {
+      await close();
+    } catch (err) {
+      console.error(`[db] closing ${what} failed:`, err);
     }
+  };
+  const stopAll = () => Promise.all([logged('consoles', () => consoles.closeAll())(), logged('exports', () => exports.closeAll())()]);
+  const closePools = logged('connections', () => connections.closeAll());
+  const closeAll = async (): Promise<void> => {
+    await stopAll();
+    await closePools();
+  };
+  const quit = async (deadlineMs = QUIT_DEADLINE_MS): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let poolsClosing: Promise<void> | null = null;
+    const pools = () => (poolsClosing ??= closePools());
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        console.warn(`[db] quit: closing took over ${deadlineMs} ms; closing the pools anyway`);
+        void pools();
+        resolve();
+      }, deadlineMs);
+      timer.unref?.();
+    });
+    await Promise.race([stopAll().then(pools), deadline]);
+    clearTimeout(timer);
   };
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await closeAll();
   };
-  return { connections, tabs, consoleText, consoles, exports, applyBeta, closeAll, notifyChanged: changed };
+  return { connections, tabs, consoleText, consoles, exports, applyBeta, closeAll, quit, notifyChanged: changed };
 }

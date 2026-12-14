@@ -36,10 +36,11 @@ interface SessionScript {
 
 function harness(o: {
   color?: 'prod' | 'none'; readOnly?: boolean;
-  statement?: { dataSourceId: string; sql: string; params: unknown[] } | null;
+  statement?: { dataSourceId: string; sql: string; params: unknown[]; schema?: string | null } | null;
   pick?: string | null; host?: boolean; script?: SessionScript;
   rowFails?: Error; timeoutMs?: number; cut?: number;
   fetchCell?: (id: string, req: DbCellRequest) => Promise<DbCellValue | null>;
+  renameFails?: Error;
 } = {}) {
   const opened: DbSessionInit[] = [];
   const runs: Array<{ sql: string; params: unknown[] }> = [];
@@ -47,9 +48,12 @@ function harness(o: {
   const kills: Array<{ threadId: number; mayOpen: boolean }> = [];
   const writers: FakeWriter[] = [];
   const picks: Array<{ defaultName: string; extension: string }> = [];
+  const windowIds: Array<string | undefined> = [];
   const revealed: string[] = [];
   const statementCalls: unknown[][] = [];
   const cells: DbCellRequest[] = [];
+  const fetchMayOpen: boolean[] = [];
+  const renames: Array<[string, string]> = [];
   const script = o.script ?? { columns: [col('id', { numeric: true })], rows: [[1], [2], [3]] };
 
   const session = (): DbSession => {
@@ -84,7 +88,7 @@ function harness(o: {
     };
   };
   const host: DbExportHost = {
-    pickSavePath: async (p) => { picks.push(p); return o.pick === undefined ? `/Users/me/Documents/${p.defaultName}` : o.pick; },
+    pickSavePath: async (p) => { picks.push({ defaultName: p.defaultName, extension: p.extension }); windowIds.push(p.windowId); return o.pick === undefined ? `/Users/me/Documents/${p.defaultName}` : o.pick; },
     reveal: (p) => { revealed.push(p); },
   };
   let lastSession: DbSession | null = null;
@@ -97,7 +101,8 @@ function harness(o: {
       statementCalls.push(args);
       return o.statement === undefined ? { dataSourceId: 'ds1', sql: 'SELECT id FROM s.t', params: [] } : o.statement;
     },
-    fetchCell: async (id, req) => { cells.push(req); return o.fetchCell ? o.fetchCell(id, req) : null; },
+    fetchCell: async (id, req, mayOpen) => { cells.push(req); fetchMayOpen.push(mayOpen); return o.fetchCell ? o.fetchCell(id, req) : null; },
+    rename: async (from, to) => { if (o.renameFails) throw o.renameFails; renames.push([from, to]); },
     kill: async (_id, threadId, mayOpen) => { kills.push({ threadId, mayOpen }); },
     openWriter: (path) => {
       const w: FakeWriter = {
@@ -121,7 +126,7 @@ function harness(o: {
     await until(() => svc.status(id)?.state !== 'running', 'the export to finish');
     return svc.status(id)!;
   };
-  return { svc, opened, runs, sessions, kills, writers, picks, revealed, statementCalls, cells, finished, lastSession: () => lastSession };
+  return { svc, opened, runs, sessions, kills, writers, picks, windowIds, revealed, statementCalls, cells, fetchMayOpen, renames, finished, lastSession: () => lastSession };
 }
 
 const whole = (over: Partial<DbExportRequest> = {}): DbExportRequest => ({
@@ -210,7 +215,8 @@ test('status counts rows and carries only the base name, never a path', async ()
   const done = await h.finished(s.id);
   assert.equal(done.rows, 4);
   assert.deepEqual(h.writers[0].calls, ['begin', 'row', 'row', 'row', 'row', 'end']);
-  assert.equal(h.writers[0].path, '/Users/me/Documents/result.csv');
+  assert.match(h.writers[0].path, /^\/Users\/me\/Documents\/\.result\.csv\.argus-export-[0-9a-f]{16}$/);
+  assert.deepEqual(h.renames, [[h.writers[0].path, '/Users/me/Documents/result.csv']]);
   for (const st of [s, done]) assert.ok(!JSON.stringify(st).includes('/Users'), JSON.stringify(st));
   assert.deepEqual(Object.keys(done).sort(), ['fileName', 'id', 'rows', 'state']);
 });
@@ -403,5 +409,82 @@ test('validateExportRequest: shapes, options and the CSV delimiter', () => {
       validateExportRequest(whole({ options: options({ delimiter, quote }) })),
       'The delimiter and the quote must each be one character, not a line break, and different from each other.',
     );
+  }
+});
+
+// ---- fix round: temp file, stopped exports, schema, window, strict body ----
+
+test('the file is written to a temp file beside the target and renamed over it only on success', async () => {
+  const h = harness({ rowFails: new Error('ENOSPC: no space left on device') });
+  const s = started(await h.svc.start('ds1', whole()));
+  await h.finished(s.id);
+  assert.match(h.writers[0].path, /\/\.result\.csv\.argus-export-/);
+  assert.ok(h.writers[0].calls.includes('abort'), 'only the temp file is removed');
+  assert.deepEqual(h.renames, [], 'the original file is never touched');
+
+  const c = harness({ script: { columns: [col('n')], rows: [[1]], hang: true } });
+  const cs = started(await c.svc.start('ds1', whole()));
+  await until(() => c.writers[0]?.rows.length === 1, 'a row');
+  await c.svc.cancel(cs.id);
+  await c.finished(cs.id);
+  assert.deepEqual(c.renames, []);
+});
+
+test('a failed rename is an error and removes the temp file', async () => {
+  const h = harness({ renameFails: Object.assign(new Error("EACCES: permission denied, rename -> '/Users/me/Documents/result.csv'"), { code: 'EACCES' }) });
+  const s = started(await h.svc.start('ds1', whole()));
+  const done = await h.finished(s.id);
+  assert.equal(done.state, 'error');
+  assert.ok(!done.error!.includes('/Users'), done.error);
+  assert.ok(h.writers[0].calls.includes('abort'));
+});
+
+test('a stopped rows export fetches no more truncated cells (never reopens a pool)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const columns = [col('id', { primaryKey: true }), col('a'), col('b'), col('c')];
+  const long = (p: string): DbCell => ({ kind: 'text', preview: p, bytes: 9e4, truncated: true });
+  const h = harness({ fetchCell: async () => { await gate; return { kind: 'text', value: 'FULL', bytes: 4 }; } });
+  const s = started(await h.svc.start('ds1', rowsReq(columns, [[1, long('pa'), long('pb'), long('pc')], [2, long('qa'), 'x', 'y']])));
+  await until(() => h.cells.length === 1, 'the first fetch');
+  const closing = h.svc.closeAll();
+  release();
+  await closing;
+  assert.equal(h.svc.status(s.id)?.state, 'cancelled');
+  assert.equal(h.cells.length, 1, 'no fetch after the stop');
+  assert.deepEqual(h.fetchMayOpen, [true]);
+});
+
+test('whole export re-runs in the schema the result was produced in', async () => {
+  const h = harness({ statement: { dataSourceId: 'ds1', sql: 'SELECT * FROM t', params: [], schema: 'other`db' } });
+  const s = started(await h.svc.start('ds1', whole()));
+  assert.equal((await h.finished(s.id)).state, 'done');
+  assert.deepEqual(h.runs, [{ sql: 'USE `other``db`', params: [] }, { sql: 'SELECT * FROM t', params: [] }]);
+  for (const schema of [null, undefined]) {
+    const n = harness({ statement: { dataSourceId: 'ds1', sql: 'SELECT 1', params: [], schema } });
+    await n.finished(started(await n.svc.start('ds1', whole())).id);
+    assert.deepEqual(n.runs, [{ sql: 'SELECT 1', params: [] }]);
+  }
+});
+
+test('the requesting window id reaches the host; never a path', async () => {
+  const h = harness({ pick: null });
+  await h.svc.start('ds1', whole({ windowId: 'win_2' }));
+  await h.svc.start('ds1', whole());
+  assert.deepEqual(h.windowIds, ['win_2', undefined]);
+  assert.equal(typeof validateExportRequest(whole({ windowId: 'bad id/..' })), 'string');
+});
+
+test('validateExportRequest rejects unknown keys at every level', () => {
+  const extra = { surprise: 1 };
+  for (const bad of [
+    { ...whole(), ...extra },
+    { ...whole(), path: '/etc/passwd' },
+    { ...whole(), options: { ...options(), ...extra } },
+    { ...whole(), source: { tabId: 'tab1', runId: 'run1', index: 0, ...extra } },
+    { ...rowsReq([col('a')], [['x']]), columns: [{ ...col('a'), ...extra }] },
+    rowsReq([col('a')], [[{ kind: 'text', preview: 'p', bytes: 1, truncated: false, ...extra } as DbCell]]),
+  ]) {
+    assert.equal(validateExportRequest(bad), 'Invalid export request.', JSON.stringify(bad));
   }
 });

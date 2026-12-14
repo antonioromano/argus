@@ -195,33 +195,66 @@ test('a user cancel still sends KILL QUERY over the open metadata pool', async (
   await h.w.consoles.closeAll();
 });
 
-test('beta off closes consoles, connections, then exports', async () => {
+test('beta off stops consoles and exports together, then closes the pools', async () => {
   const h = harness();
   const order: string[] = [];
-  const step = (name: string) => async () => {
+  const step = (name: string, ms: number) => async () => {
     order.push(`${name}:start`);
-    await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, ms));
     order.push(`${name}:end`);
   };
-  h.w.consoles.closeAll = step('consoles');
-  h.w.connections.closeAll = step('connections');
-  h.w.exports.closeAll = step('exports');
+  h.w.consoles.closeAll = step('consoles', 5);
+  h.w.exports.closeAll = step('exports', 10);
+  h.w.connections.closeAll = step('connections', 1);
   h.setEnabled(false);
   await h.w.applyBeta();
-  assert.deepEqual(order, ['consoles:start', 'consoles:end', 'connections:start', 'connections:end', 'exports:start', 'exports:end']);
+  // Exports abort before the pools close, so their KILL can still run on an open pool (useIfOpen).
+  assert.deepEqual(order, ['consoles:start', 'exports:start', 'consoles:end', 'exports:end', 'connections:start', 'connections:end']);
   order.length = 0;
-  await h.w.closeAll(); // quit uses the same order
-  assert.deepEqual(order, ['consoles:start', 'consoles:end', 'connections:start', 'connections:end', 'exports:start', 'exports:end']);
+  await h.w.closeAll();
+  assert.deepEqual(order, ['consoles:start', 'exports:start', 'consoles:end', 'exports:end', 'connections:start', 'connections:end']);
 });
 
 test('a failing close step does not stop the later ones', async () => {
   const h = harness();
   const order: string[] = [];
   h.w.consoles.closeAll = async () => { order.push('consoles'); throw new Error('boom'); };
+  h.w.exports.closeAll = async () => { order.push('exports'); throw new Error('boom'); };
   h.w.connections.closeAll = async () => { order.push('connections'); };
-  h.w.exports.closeAll = async () => { order.push('exports'); };
   await h.w.closeAll();
-  assert.deepEqual(order, ['consoles', 'connections', 'exports']);
+  assert.deepEqual(order, ['consoles', 'exports', 'connections']);
+});
+
+test('quit: everything closes under one overall deadline, and the pools close even when a stop hangs', async () => {
+  const h = harness();
+  const order: string[] = [];
+  h.w.consoles.closeAll = async () => { order.push('consoles'); };
+  h.w.exports.closeAll = () => { order.push('exports'); return new Promise<void>(() => {}); }; // never settles
+  h.w.connections.closeAll = async () => { order.push('connections'); };
+  const t0 = Date.now();
+  await h.w.quit(60);
+  const took = Date.now() - t0;
+  assert.ok(took >= 50 && took < 1000, `took ${took}ms`);
+  assert.deepEqual(order, ['consoles', 'exports', 'connections']);
+
+  const fast = harness();
+  let pools = 0;
+  fast.w.connections.closeAll = async () => { pools++; };
+  const t1 = Date.now();
+  await fast.w.quit(5000);
+  assert.ok(Date.now() - t1 < 1000, 'quit does not wait out the deadline when everything closes');
+  assert.equal(pools, 1);
+});
+
+test('a truncated-cell lookup with mayOpen false never opens a pool', async () => {
+  const h = harness();
+  const fetchCell = (h.w.exports as unknown as { deps: { fetchCell: (id: string, req: unknown, mayOpen: boolean) => Promise<unknown> } }).deps.fetchCell;
+  const req = { schema: 's', table: 't', column: 'c', key: { id: 1 } };
+  assert.equal(await fetchCell('ds1', req, false), null);
+  assert.equal(h.w.connections.state().length, 0, 'no pool opened');
+  await fetchCell('ds1', req, true).catch(() => {});
+  assert.equal(h.w.connections.state().length, 1, 'an open-allowed lookup does open one');
+  await h.w.connections.closeAll();
 });
 
 test("exports uses the wiring's driver", async () => {
@@ -240,6 +273,7 @@ test("exports uses the wiring's driver", async () => {
     },
   };
   const written: string[] = [];
+  const renamed: Array<[string, string]> = [];
   const w = createDbWiring({
     isEnabled: () => true,
     emitChanged: () => {},
@@ -252,6 +286,7 @@ test("exports uses the wiring's driver", async () => {
     openWriter: (p) => ({
       begin: async () => { written.push(p); }, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0,
     }),
+    renameExport: async (from, to) => { renamed.push([from, to]); },
   });
   w.consoles.statementOf = () => statement;
   const r = await w.exports.start('ds1', {
@@ -262,5 +297,7 @@ test("exports uses the wiring's driver", async () => {
   for (let i = 0; i < 50 && w.exports.status(r.id)?.state === 'running'; i++) await new Promise((res) => setTimeout(res, 2));
   assert.equal(w.exports.status(r.id)?.state, 'done');
   assert.deepEqual(sessionInits, [{ maxExecutionMs: 600000, readOnly: true }]);
-  assert.deepEqual(written, ['/tmp/never-written/r.csv']);
+  assert.equal(written.length, 1);
+  assert.match(written[0], /^\/tmp\/never-written\/\.r\.csv\.argus-export-[0-9a-f]{16}$/);
+  assert.deepEqual(renamed, [[written[0], '/tmp/never-written/r.csv']]);
 });

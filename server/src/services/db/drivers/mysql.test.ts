@@ -680,6 +680,14 @@ test('destroy() drops the socket for real: mysql2\'s own destroy only half-close
   assert.equal(s.isOpen(), false);
 });
 
+test('close() that does not finish in time drops the socket, not just mysql2\'s half-close', async () => {
+  const { create, state, conn } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  (conn as unknown as { end: (cb?: (e: Error | null) => void) => void }).end = () => { state.ended++; }; // never answers
+  await s.close();
+  assert.deepEqual(state.calls.filter((c) => /destroy/.test(c)), ['destroy', 'stream.destroy']);
+});
+
 test('run() after close rejects at once without sending the statement', async () => {
   const { create, state } = fakeCore();
   const s = await openMysqlSession(opts(), init, create);

@@ -136,6 +136,13 @@ function sameTarget(a: DataSource, b: DataSource): boolean {
 export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   const router = Router();
   const { service, connections, tabs, consoleText, consoles, exports } = deps;
+  // Consoles and exports stop first, so their KILL QUERY still finds the pool open (it never
+  // reopens one on a close path); then the pool closes. A dropped socket is the backstop.
+  const closeDataSource = async (id: string): Promise<void> => {
+    const stopped = await Promise.allSettled([consoles.closeForDataSource(id), exports.closeForDataSource(id)]);
+    await connections.close(id);
+    for (const r of stopped) if (r.status === 'rejected') throw r.reason;
+  };
   const introspect = deps.introspect ?? realIntrospect;
   const dataSourcesChanged = () => deps.onDataSourcesChanged?.();
   /** The saved data source for a route id, or a 404 already sent. */
@@ -343,8 +350,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     // The open pool, sessions and exports were made for the old target, password and read-only
     // setting: a session must never outlive a readOnly turned on. A rename or recolor keeps them.
     if (!before || needsReconnect(before, r.dataSource, req.body as DataSourceInput)) {
-      const id = req.params.id;
-      await Promise.all([connections.close(id), consoles.closeForDataSource(id), exports.closeForDataSource(id)]);
+      await closeDataSource(req.params.id);
     }
     dataSourcesChanged();
     res.json(r.dataSource);
@@ -355,7 +361,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(404).json({ error: 'Data source not found.' });
       return;
     }
-    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id), exports.closeForDataSource(req.params.id)]);
+    await closeDataSource(req.params.id);
     await removeTabsOf(req.params.id);
     dataSourcesChanged();
     res.status(204).end();
@@ -387,7 +393,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(404).json({ error: NOT_FOUND });
       return;
     }
-    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id), exports.closeForDataSource(req.params.id)]);
+    await closeDataSource(req.params.id);
     res.status(204).end();
   }));
 

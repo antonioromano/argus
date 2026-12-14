@@ -1,6 +1,7 @@
 /* Databases beta: export a result to a file the user picks in the native save dialog. */
-import { randomUUID } from 'crypto';
-import { basename } from 'path';
+import { randomBytes, randomUUID } from 'crypto';
+import { rename as fsRename } from 'fs/promises';
+import { basename, dirname, join } from 'path';
 import type {
   DataSource, DbCell, DbCellRequest, DbCellValue, DbExportFormat, DbExportOptions, DbExportRequest, DbExportStart,
   DbExportStatus, DbResultColumn,
@@ -8,7 +9,7 @@ import type {
 import type { DbConnectOptions, DbDriver, DbRowSink, DbSession } from '../drivers/types.js';
 import type { ConsoleService } from '../ConsoleService.js';
 import { MESSAGES as CONSOLE_MESSAGES } from '../ConsoleService.js';
-import { classifyStatement } from '../classify.js';
+import { classifyStatement, quoteIdent } from '../classify.js';
 import { describeDbError } from '../connectOptions.js';
 import { withDeadline } from '../deadline.js';
 import { KILL_TIMEOUT_MS } from '../limits.js';
@@ -43,7 +44,8 @@ export function changedWarning(n: number): string {
 
 /** Injected by Electron main (`setDbExportHost`): the only source of a file path. */
 export interface DbExportHost {
-  pickSavePath(o: { defaultName: string; extension: string }): Promise<string | null>;
+  /** `windowId`: the requesting window, for a sheet on it (main falls back to the focused window). */
+  pickSavePath(o: { defaultName: string; extension: string; windowId?: string }): Promise<string | null>;
   reveal(path: string): void;
 }
 
@@ -70,6 +72,14 @@ export function sanitizeExportName(name: string): string {
 // ---- request validation ----
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+const WINDOW_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** Only these keys, at each level: anything else the client adds is a 400, never passed on. */
+const onlyKeys = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).every((k) => keys.includes(k));
+const BODY_KEYS = ['options', 'scope', 'confirmed', 'name', 'columns', 'rows', 'source', 'windowId'] as const;
+const OPTION_KEYS = ['format', 'delimiter', 'quote', 'headers', 'nullAs', 'dates', 'escapeFormulas'] as const;
+const SOURCE_KEYS = ['tabId', 'runId', 'index'] as const;
+const COLUMN_KEYS = ['name', 'type', 'schema', 'table', 'tableAlias', 'orgName', 'primaryKey', 'numeric'] as const;
+const LONG_CELL_KEYS = ['kind', 'preview', 'bytes', 'truncated'] as const;
 const MAX_COLUMNS = 4096;
 const MAX_NAME = 256;
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -77,6 +87,7 @@ const isStr = (v: unknown, max = MAX_NAME): v is string => typeof v === 'string'
 const HEX_PREVIEW = /^0x(?:[0-9a-f]{2})*$/i;
 
 function validOptions(o: unknown): DbExportOptions | string {
+  if (isObj(o) && !onlyKeys(o, OPTION_KEYS)) return EXPORT_MESSAGES.invalid;
   if (!isObj(o) || !Object.hasOwn(EXTENSIONS, o.format as string) || typeof o.headers !== 'boolean'
     || (o.nullAs !== 'empty' && o.nullAs !== 'NULL') || (o.dates !== 'asIs' && o.dates !== 'iso')
     || typeof o.escapeFormulas !== 'boolean') {
@@ -90,7 +101,7 @@ function validOptions(o: unknown): DbExportOptions | string {
 }
 
 function validColumn(c: unknown): DbResultColumn | null {
-  if (!isObj(c)) return null;
+  if (!isObj(c) || !onlyKeys(c, COLUMN_KEYS)) return null;
   const { name, type, schema, table, tableAlias, orgName, primaryKey, numeric } = c;
   if (!isStr(name) || !isStr(type, 64) || !isStr(schema) || !isStr(table) || !isStr(tableAlias) || !isStr(orgName)) return null;
   if (typeof primaryKey !== 'boolean' || typeof numeric !== 'boolean') return null;
@@ -100,22 +111,25 @@ function validColumn(c: unknown): DbResultColumn | null {
 function validCell(c: unknown): boolean {
   if (c === null || typeof c === 'string') return true;
   if (typeof c === 'number') return Number.isFinite(c);
-  if (!isObj(c) || (c.kind !== 'text' && c.kind !== 'binary') || typeof c.preview !== 'string' || typeof c.truncated !== 'boolean') return false;
+  if (!isObj(c) || !onlyKeys(c, LONG_CELL_KEYS) || (c.kind !== 'text' && c.kind !== 'binary') || typeof c.preview !== 'string' || typeof c.truncated !== 'boolean') return false;
   if (typeof c.bytes !== 'number' || !Number.isSafeInteger(c.bytes) || c.bytes < 0) return false;
   return c.kind === 'text' || HEX_PREVIEW.test(c.preview);
 }
 
 /** The body of `POST /:id/exports`, checked and copied field by field; a string is the 400 message. */
 export function validateExportRequest(body: unknown): DbExportRequest | string {
-  if (!isObj(body) || typeof body.name !== 'string' || body.name.length > 255) return EXPORT_MESSAGES.invalid;
+  if (!isObj(body) || !onlyKeys(body, BODY_KEYS) || typeof body.name !== 'string' || body.name.length > 255) return EXPORT_MESSAGES.invalid;
   if (body.confirmed !== undefined && typeof body.confirmed !== 'boolean') return EXPORT_MESSAGES.invalid;
+  if (body.windowId !== undefined && (typeof body.windowId !== 'string' || !WINDOW_ID_RE.test(body.windowId))) return EXPORT_MESSAGES.invalid;
   const options = validOptions(body.options);
   if (typeof options === 'string') return options;
   const out: DbExportRequest = { options, scope: 'rows', name: body.name };
   if (body.confirmed !== undefined) out.confirmed = body.confirmed as boolean;
+  if (body.windowId !== undefined) out.windowId = body.windowId as string;
   if (body.scope === 'whole') {
     const s = body.source;
-    if (!isObj(s) || typeof s.tabId !== 'string' || !ID_RE.test(s.tabId) || !isStr(s.runId, 128) || s.runId === ''
+    if (body.columns !== undefined || body.rows !== undefined) return EXPORT_MESSAGES.invalid;
+    if (!isObj(s) || !onlyKeys(s, SOURCE_KEYS) || typeof s.tabId !== 'string' || !ID_RE.test(s.tabId) || !isStr(s.runId, 128) || s.runId === ''
       || typeof s.index !== 'number' || !Number.isSafeInteger(s.index) || s.index < 0) {
       return EXPORT_MESSAGES.invalid;
     }
@@ -123,6 +137,7 @@ export function validateExportRequest(body: unknown): DbExportRequest | string {
     out.source = { tabId: s.tabId, runId: s.runId, index: s.index };
     return out;
   }
+  if (body.source !== undefined) return EXPORT_MESSAGES.invalid;
   if (body.scope !== 'rows' || !Array.isArray(body.columns) || !Array.isArray(body.rows)) return EXPORT_MESSAGES.invalid;
   if (body.columns.length === 0 || body.columns.length > MAX_COLUMNS) return EXPORT_MESSAGES.invalid;
   const columns: DbResultColumn[] = [];
@@ -168,21 +183,32 @@ export interface ExportServiceDeps {
   dataSource: (id: string) => Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'> | undefined;
   host: () => DbExportHost | undefined;
   statementOf: ConsoleService['statementOf'];
-  /** A cell's full value by primary key (null when it can't be read: no key, gone, too large). */
-  fetchCell: (dataSourceId: string, req: DbCellRequest) => Promise<DbCellValue | null>;
+  /**
+   * A cell's full value by primary key (null when it can't be read: no key, gone, too large).
+   * With `mayOpen` false it only uses a pool that is already open (never on a close path).
+   */
+  fetchCell: (dataSourceId: string, req: DbCellRequest, mayOpen: boolean) => Promise<DbCellValue | null>;
   /** KILL QUERY on the side connection; with `mayOpen` false it never opens a pool (close paths). */
   kill: (dataSourceId: string, threadId: number, mayOpen: boolean) => Promise<void>;
   openWriter?: (path: string, opts: DbExportOptions) => ExportWriter;
+  /** Moves the finished temp file over the target. Tests pass a fake. */
+  rename?: (from: string, to: string) => Promise<void>;
   timeoutMs?: number;
   keepMs?: number;
 }
 
 type StopReason = 'cancel' | 'timeout' | 'closed';
 
+/** A whole-result export: the statement, where it runs, and the schema it ran in (undefined: a table tab's SELECT names it). */
+interface Whole { sql: string; opts: DbConnectOptions; schema?: string | null }
+
 interface Job {
   id: string;
   dataSourceId: string;
+  /** The target the user picked. */
   path: string;
+  /** Where the file is written: beside the target, renamed over it only on success. */
+  tmpPath: string;
   fileName: string;
   state: DbExportStatus['state'];
   rows: number;
@@ -212,11 +238,13 @@ export class ExportService {
   private readonly timeoutMs: number;
   private readonly keepMs: number;
   private readonly openWriter: (path: string, opts: DbExportOptions) => ExportWriter;
+  private readonly rename: (from: string, to: string) => Promise<void>;
 
   constructor(private readonly deps: ExportServiceDeps) {
     this.timeoutMs = deps.timeoutMs ?? EXPORT_TIMEOUT_MS;
     this.keepMs = deps.keepMs ?? EXPORT_KEEP_MS;
     this.openWriter = deps.openWriter ?? realOpenWriter;
+    this.rename = deps.rename ?? fsRename;
   }
 
   /** Validates, asks for a path, and resolves as soon as writing begins. Throws ExportError when refused. */
@@ -228,7 +256,7 @@ export class ExportService {
     const host = this.deps.host();
     if (!host) throw new ExportError(501, EXPORT_MESSAGES.noHost);
 
-    let whole: { sql: string; opts: DbConnectOptions } | null = null;
+    let whole: Whole | null = null;
     if (req.scope === 'whole') {
       if (ds.color === 'prod' && req.confirmed !== true) throw new ExportError(409, EXPORT_MESSAGES.confirm, true);
       const { tabId, runId, index } = req.source!;
@@ -245,18 +273,20 @@ export class ExportService {
         throw new ExportError(502, EXPORT_MESSAGES.secretUnavailable);
       }
       if (!opts) throw new ExportError(404, EXPORT_MESSAGES.dataSourceNotFound);
-      whole = { sql: st.sql, opts };
+      whole = { sql: st.sql, opts, schema: st.schema };
     }
 
     const closeMark = this.closeMark(dataSourceId);
     const extension = exportExtension(req.options.format);
-    const path = await host.pickSavePath({ defaultName: `${sanitizeExportName(req.name)}.${extension}`, extension });
+    const path = await host.pickSavePath({ defaultName: `${sanitizeExportName(req.name)}.${extension}`, extension, windowId: req.windowId });
     if (!path) return { canceled: true };
     // Disconnected, deleted, edited or switched off while the dialog was open.
     if (this.closeMark(dataSourceId) !== closeMark || !this.deps.dataSource(dataSourceId)) return { canceled: true };
 
     const job: Job = {
       id: randomUUID(), dataSourceId, path, fileName: basename(path),
+      // Beside the target (same volume, so the rename is atomic) and hidden; the user's file stays until success.
+      tmpPath: join(dirname(path), `.${basename(path)}.argus-export-${randomBytes(8).toString('hex')}`),
       state: 'running', rows: 0, truncatedCells: 0, changedCells: 0,
       stop: null, session: null, killing: Promise.resolve(), timer: null, done: Promise.resolve(),
     };
@@ -322,27 +352,31 @@ export class ExportService {
     return v;
   }
 
-  private async execute(job: Job, req: DbExportRequest, whole: { sql: string; opts: DbConnectOptions } | null): Promise<void> {
+  private async execute(job: Job, req: DbExportRequest, whole: Whole | null): Promise<void> {
     let writer: ExportWriter | null = null;
     let failure: unknown;
-    let failed = false;
+    let renamed = false;
     job.timer = setTimeout(() => { void this.stop(job, 'timeout'); }, this.timeoutMs);
     job.timer.unref?.();
     try {
-      writer = this.openWriter(job.path, req.options);
-      if (whole) await this.runWhole(job, writer, whole.sql, whole.opts);
+      writer = this.openWriter(job.tmpPath, req.options);
+      if (whole) await this.runWhole(job, writer, whole);
       else await this.writeRows(job, writer, req);
       if (!job.stop) await writer.end();
+      if (!job.stop) {
+        await this.rename(job.tmpPath, job.path);
+        renamed = true;
+      }
     } catch (err) {
-      failed = true;
       failure = err;
     }
     if (job.timer) clearTimeout(job.timer);
     job.timer = null;
-    if (!failed && !job.stop) {
+    if (renamed) {
       job.changedCells = writer?.changedCells() ?? 0;
       job.state = 'done';
     } else {
+      // Removes the temp file only: the file the user picked is untouched until a success.
       await writer?.abort().catch((err) => { console.warn('[db] removing a failed export failed:', (err as Error)?.message); });
       if (job.stop === 'cancel' || job.stop === 'closed') job.state = 'cancelled';
       else {
@@ -356,11 +390,11 @@ export class ExportService {
 
   /** User-safe text: the password redacted, the full path shown as the file's name only. */
   private message(job: Job, err: unknown, password: string | null): string {
-    return describeDbError(err, password).split(job.path).join(job.fileName);
+    return describeDbError(err, password).split(job.tmpPath).join(job.fileName).split(job.path).join(job.fileName);
   }
 
   /** The statement again, on a new READ ONLY session (G6) with no parameters (G4), rows awaited (backpressure). */
-  private async runWhole(job: Job, writer: ExportWriter, sql: string, opts: DbConnectOptions): Promise<void> {
+  private async runWhole(job: Job, writer: ExportWriter, { sql, opts, schema }: Whole): Promise<void> {
     const session = await this.deps.driver.openSession(opts, { maxExecutionMs: this.timeoutMs, readOnly: true });
     if (job.stop) {
       session.destroy();
@@ -381,8 +415,14 @@ export class ExportService {
         return !job.stop;
       },
     };
+    const kill = (threadId: number) => this.killQuery(job, threadId);
     try {
-      await session.run(sql, [], sink, (threadId) => this.killQuery(job, threadId));
+      // The schema the result was produced in (a console `USE` before it), not the connection default.
+      if (typeof schema === 'string') {
+        await session.run(`USE ${quoteIdent(schema)}`, [], { columns: () => {}, row: () => true }, kill);
+        if (job.stop) return;
+      }
+      await session.run(sql, [], sink, kill);
       if (job.stop) return;
       await (begun.p ?? writer.begin([]));
     } catch (err) {
@@ -416,8 +456,9 @@ export class ExportService {
   private async cellValue(job: Job, options: DbExportOptions, columns: DbResultColumn[], row: DbCell[], i: number): Promise<ExportValue> {
     const c = row[i];
     if (c === null || typeof c === 'string' || typeof c === 'number') return c;
-    if (c.truncated) {
-      const full = await this.fullValue(job.dataSourceId, columns, row, i);
+    // Once stopped, no more lookups: a close path must never reopen the pool they run on (G5).
+    if (c.truncated && !job.stop) {
+      const full = await this.fullValue(job, columns, row, i);
       if (full) return full.kind === 'binary' ? Buffer.from(full.value, 'hex') : full.value;
       if (options.format === 'sql') throw new Error(EXPORT_MESSAGES.sqlPartial);
       job.truncatedCells++;
@@ -425,7 +466,7 @@ export class ExportService {
     return c.kind === 'binary' ? hexBuffer(c.preview) : c.preview;
   }
 
-  private async fullValue(dataSourceId: string, columns: DbResultColumn[], row: DbCell[], i: number): Promise<DbCellValue | null> {
+  private async fullValue(job: Job, columns: DbResultColumn[], row: DbCell[], i: number): Promise<DbCellValue | null> {
     const column = columns[i];
     if (!column.table || !column.orgName) return null;
     const sameTable = (c: DbResultColumn) => c.schema === column.schema && c.table === column.table && c.tableAlias === column.tableAlias;
@@ -441,7 +482,7 @@ export class ExportService {
     }
     if (!keyed) return null;
     try {
-      return await this.deps.fetchCell(dataSourceId, { schema: column.schema, table: column.table, column: column.orgName, key });
+      return await this.deps.fetchCell(job.dataSourceId, { schema: column.schema, table: column.table, column: column.orgName, key }, job.stop === null);
     } catch {
       return null;
     }

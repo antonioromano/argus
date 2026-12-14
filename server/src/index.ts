@@ -768,9 +768,9 @@ export async function startServer(): Promise<void> {
     });
 }
 
-// Consoles, then pools, then exports (ruling G5; see createDbWiring's closeAll). Each step
-// logs its own failure, so none holds up quit.
-const closeDbConnections = (): Promise<void> => dbWiring.closeAll();
+// Consoles and exports stop together, then the pools close (G5; see createDbWiring's quit), all
+// under one 5 s deadline. Each step logs its own failure, so none holds up quit.
+const closeDbConnections = (): Promise<void> => dbWiring.quit();
 
 export async function shutdownServer(): Promise<void> {
   updateService.stop();

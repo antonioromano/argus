@@ -47,6 +47,9 @@ const USE_RE = /^(?:\s+|\/\*(?![!+]|M!)[\s\S]*?\*\/|(?:#|--(?=\s))[^\n]*(?:\n|$)
  * May this statement change what a later statement in the same session sees (schema,
  * variables, character set, data)? USE, and every write (SET included): conservative.
  */
+/** May this statement switch the session's schema (a USE, or an executable comment that may hold one)? */
+const switchesSchema = (sql: string): boolean => USE_RE.test(sql) || /\/\*(?:!|M!)/.test(sql);
+
 export function changesSession(sql: string): boolean {
   return USE_RE.test(sql) || /\/\*(?:!|M!)/.test(sql) || classifyStatement(sql) === 'write';
 }
@@ -89,7 +92,12 @@ interface Planned {
 }
 
 /** Which session, in which state, ran a result: Load more must find the same one (console only). */
-interface SessionMark { gen: number; epoch: number }
+interface SessionMark {
+  gen: number;
+  epoch: number;
+  /** The session's schema then (`DATABASE()` after a USE); null: the connection default; undefined: unknown. */
+  schema: string | null | undefined;
+}
 
 /** A finished row result of the tab's last run: what Load more and export can serve. */
 interface Paged extends Planned {
@@ -133,6 +141,8 @@ interface SessionEntry {
   readOnly: boolean;
   /** Bumped by every statement that may change the session's state (USE, SET, writes). */
   epoch: number;
+  /** The current schema as last read after a USE; null: the connection default; undefined: unknown. */
+  schema: string | null | undefined;
   password: string | null;
   session: DbSession | null;
   idle: ReturnType<typeof setTimeout> | null;
@@ -244,13 +254,17 @@ export class ConsoleService {
    * (F15). A console result only while its session is the one it ran on, unchanged since, the
    * same rule as Load more.
    */
-  statementOf(tabId: string, runId: string, index: number): { dataSourceId: string; sql: string; params: unknown[] } | null {
+  statementOf(tabId: string, runId: string, index: number): { dataSourceId: string; sql: string; params: unknown[]; schema?: string | null } | null {
     const last = this.last.get(tabId);
     const paged = last?.runId === runId ? last.results.get(index) : undefined;
     if (!last || !paged) return null;
     const ds = this.deps.dataSource(last.dataSourceId);
     if (!ds || !this.servable(paged) || !this.sameSession(tabId, paged)) return null;
-    return { dataSourceId: last.dataSourceId, sql: paged.table ? paged.table.base : paged.sql, params: paged.table ? [] : [...paged.params] };
+    if (paged.table) return { dataSourceId: last.dataSourceId, sql: paged.table.base, params: [] };
+    // A console result: the schema it ran in (a USE before it); unknown → out of date, never the wrong schema.
+    const schema = paged.ranOn ? paged.ranOn.schema : null;
+    if (schema === undefined) return null;
+    return { dataSourceId: last.dataSourceId, sql: paged.sql, params: [...paged.params], schema };
   }
 
   async closeTab(tabId: string): Promise<void> {
@@ -290,6 +304,28 @@ export class ConsoleService {
    * it ran on, unchanged since (no reopen, no USE / SET), gives the same rows. A table tab's
    * SELECT names its schema, so any session serves it.
    */
+  /** `SELECT DATABASE()` on the session; undefined when it can't be read (export then says out of date). */
+  private async currentSchema(session: DbSession, dataSourceId: string, active: Active): Promise<string | null | undefined> {
+    if (!session.isOpen()) return undefined;
+    let value: unknown;
+    let got = false;
+    try {
+      await session.run('SELECT DATABASE()', [], {
+        columns: () => {},
+        row: (values) => {
+          if (!got) { value = values[0]; got = true; }
+          return true;
+        },
+      }, (threadId) => this.killQuery(dataSourceId, threadId, !active.closing));
+    } catch {
+      return undefined;
+    }
+    if (!got) return undefined;
+    if (value === null) return null;
+    if (Buffer.isBuffer(value)) return value.toString('utf8');
+    return typeof value === 'string' ? value : undefined;
+  }
+
   private sameSession(tabId: string, paged: Paged): boolean {
     if (!paged.ranOn) return true;
     const entry = this.sessions.get(tabId);
@@ -423,7 +459,7 @@ export class ConsoleService {
       return null;
     }
     const entry = this.sessions.get(active.tabId);
-    const ranOn: SessionMark = { gen: entry?.gen ?? -1, epoch: entry?.epoch ?? -1 };
+    const ranOn: SessionMark = { gen: entry?.gen ?? -1, epoch: entry?.epoch ?? -1, schema: entry ? entry.schema : undefined };
 
     const t0 = Date.now();
     const skip = p.table ? 0 : loaded;
@@ -468,7 +504,11 @@ export class ConsoleService {
     active.running = null;
     await active.killing;
     // Even a failed one: it may have switched the schema before failing (conservative).
-    if (entry && entry.session === session && changesSession(p.sql)) entry.epoch++;
+    if (entry && entry.session === session && changesSession(p.sql)) {
+      entry.epoch++;
+      // Whole export re-runs a later read in the schema it ran in: ask the session which one that is.
+      if (switchesSchema(p.sql)) entry.schema = active.stop ? undefined : await this.currentSchema(session, ds.id, active);
+    }
     if (!session.isOpen()) this.dropSession(active.tabId, session);
 
     if (failure !== undefined || !outcome) {
@@ -543,7 +583,7 @@ export class ConsoleService {
       throw new OpenError(MESSAGES.secretUnavailable);
     }
     if (!opts) throw new OpenError(MESSAGES.dataSourceNotFound);
-    const entry: SessionEntry = { gen: this.nextGen++, dataSourceId: ds.id, readOnly: ds.readOnly, epoch: 0, password: opts.password, session: null, idle: null };
+    const entry: SessionEntry = { gen: this.nextGen++, dataSourceId: ds.id, readOnly: ds.readOnly, epoch: 0, schema: null, password: opts.password, session: null, idle: null };
     this.sessions.set(tabId, entry);
     let session: DbSession;
     try {
