@@ -205,6 +205,27 @@ class DataSourceService {
 - [ ] **Step 4: Run** → PASS.
 - [ ] **Step 5: Commit** `feat(db): database routes`.
 
+### Task 7b: TLS by default
+
+Spec section "TLS" (added after the plan was written; the user asked for it).
+
+**Files:**
+- Modify: `shared/src/types.ts` (`export type TlsMode = 'verify' | 'encrypt' | 'off'`; `options.tls?: TlsMode`. Types only: the server can't import values from shared, so the default rule lives in `server/src/services/db/tls.ts` and the client keeps its own copy)
+- Modify: `server/src/persistence/DataSourceStore.ts` (accept `'verify' | 'encrypt' | 'off'`; migrate legacy booleans on load: `true` → `'verify'`, `false` → `'off'`)
+- Create: `server/src/services/db/tls.ts`
+- Modify: `server/src/services/db/drivers/mysql.ts`, `server/src/services/db/testConnection.ts`
+- Test: `server/src/services/db/tls.test.ts`, existing store and testConnection tests
+
+**Interfaces:**
+- Produces: `effectiveTlsMode(ds: Pick<DataSource, 'host' | 'options'>): TlsMode` (missing → `'off'` for loopback hosts `localhost` / `127.0.0.1` / `::1`, else `'verify'`); `isLoopbackHost(host: string): boolean`; `mysqlSslOptions(mode: TlsMode, host: string): object | undefined` (`'verify'` → `{ rejectUnauthorized: true }`, or the string `'Amazon RDS'` profile when host ends with `.rds.amazonaws.com`; `'encrypt'` → `{ rejectUnauthorized: false }`; `'off'` → `undefined`).
+- `DbConnectOptions.tls` becomes `TlsMode`. The client (Task 9) duplicates the small loopback rule for its form default; it may import `TlsMode` as a type.
+
+- [ ] **Step 1: Write failing tests**: `effectiveTlsMode` defaults (remote → verify, `localhost` → off, explicit wins); `mysqlSslOptions` for an RDS host returns the `Amazon RDS` profile; store loads `{ tls: true }` as `'verify'` and `{ tls: false }` as `'off'`; the driver never registers `mysql_clear_password`; with mode `'off'` and a non-loopback host the driver's connect options disable RSA public-key retrieval (mysql2 `authPlugins` / `allowPublicKeyRetrieval`-equivalent) and a server requesting it fails the `login` step with `This server wants the password sent without TLS. Turn TLS on for this data source.`
+- [ ] **Step 2: Run** `cd server && node --import tsx --test src/services/db/tls.test.ts` → FAIL.
+- [ ] **Step 3: Implement.** Verify mysql2's actual option names for public-key retrieval and the RDS profile in `node_modules/mysql2` before relying on them; if mysql2 cannot refuse public-key retrieval per connection, implement it via a custom `authPlugins.caching_sha2_password` that throws for the full-auth step when TLS is off and the host isn't loopback, and say so in the report.
+- [ ] **Step 4: Run** the new and existing db tests → PASS; `npm run verify` → PASS.
+- [ ] **Step 5: Commit** `feat(db): TLS on by default`.
+
 ### Task 8: Client API and `useDataSources`
 
 **Files:**
@@ -240,7 +261,7 @@ class DataSourceService {
 UI decisions (spec + preview the user approved):
 - Section header: eyebrow `Databases` with a ＋ icon button (tooltip "New data source"). Rows: engine badge `My`, name, a red inset stripe + `PROD` tag when `color === 'prod'`, a status dot reserved for "connected" (always the idle dot in this plan; live connections arrive in Plan 2). Empty state: one muted line "No data sources yet" + "New data source…" link button. Row context menu: Edit…, Test connection, Delete….
 - Hover changes background only (no reflow; reserve space for the hover ＋).
-- Sheet fields (General): Name, Host, Port (default 3306), User, Password (placeholder "Saved in Keychain" when `hasPassword`, plus a "Clear password" link), Database (optional), Color (Segmented: None / Test / Prod), Read only (Switch). SSH fields are **not** in this plan.
+- Sheet fields (General): Name, Host, Port (default 3306), User, Password (placeholder "Saved in Keychain" when `hasPassword`, plus a "Clear password" link), Database (optional), TLS (Segmented: Verify / Encrypt only / Off; default from the host — Off for localhost/127.0.0.1/::1, else Verify; Encrypt only and Off-for-a-remote-host show an inline warning), Color (Segmented: None / Test / Prod), Read only (Switch). SSH fields are **not** in this plan.
 - Test connection button shows each step with ✓ / ✕ and its ms; failure shows the step's error inline (`InlineErrorState`), not a toast.
 - Save errors → `toastError()`; 503 Keychain error shown inline under Password.
 - Delete → `AlertSheet`: title "Delete “<name>”?", body "Its saved password is removed from the Keychain too. This can’t be undone.", destructive button "Delete".
