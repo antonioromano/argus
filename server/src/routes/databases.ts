@@ -3,6 +3,7 @@ import type { DataSource, DataSourceInput, DataSourceListResponse, TestConnectio
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { isExposedRequest } from '../middleware/exposure.js';
 import { validateDataSource } from '../persistence/DataSourceStore.js';
+import { effectiveTlsMode } from '../services/db/tls.js';
 import type { DataSourceService } from '../services/db/DataSourceService.js';
 
 /** Beta Databases wiring. `isEnabled` false → every route 404s. */
@@ -21,7 +22,7 @@ function sameTarget(a: DataSource, b: DataSource): boolean {
   const ssh = (d: DataSource) => (d.ssh ? [d.ssh.host, d.ssh.port, d.ssh.user, d.ssh.keyPath] : null);
   return a.host === b.host && a.port === b.port && a.user === b.user
     && (a.database ?? null) === (b.database ?? null)
-    && (a.options?.tls ?? null) === (b.options?.tls ?? null)
+    && effectiveTlsMode(a) === effectiveTlsMode(b)
     && JSON.stringify(ssh(a)) === JSON.stringify(ssh(b));
 }
 

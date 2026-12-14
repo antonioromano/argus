@@ -2194,13 +2194,19 @@ export const PROFILE_MAX = 20;
 
 export type DbEngine = 'mysql';
 export type DataSourceColor = 'none' | 'test' | 'prod';
+/**
+ * verify = TLS with certificate chain + host name checks; encrypt = TLS without
+ * checks (self-signed dev servers); off = no TLS. Missing means the default:
+ * off for loopback hosts, verify for everything else.
+ */
+export type TlsMode = 'verify' | 'encrypt' | 'off';
 export interface DataSourceSsh { host: string; port: number; user: string; keyPath: string; hostKeyFingerprint?: string }
 export interface DataSource {
   id: string; name: string; engine: DbEngine;
   host: string; port: number; user: string; database?: string;
   color: DataSourceColor; readOnly: boolean;
   ssh?: DataSourceSsh;
-  options?: { tls?: boolean; connectTimeoutMs?: number };
+  options?: { tls?: TlsMode; connectTimeoutMs?: number };
 }
 /** What the renderer sees: never a secret. */
 export interface DataSourceView extends DataSource { hasPassword: boolean; hasSshPassphrase: boolean }

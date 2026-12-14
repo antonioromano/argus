@@ -106,3 +106,23 @@ test('testConnection bounds a stalled query and destroys the connection', async 
   assert.match(r.steps[2].error ?? '', /timed out/i);
   assert.equal(destroyed, 1);
 });
+
+for (const code of ['PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED', 'MYSQL_CLEAR_PASSWORD_NOT_ENABLED']) {
+  test(`testConnection ${code} -> connect ok, login failed with the TLS message`, async () => {
+    const { driver } = fake({ connectErr: coded(code, 'mysql2 long explanation') });
+    const r = await testConnection(ds, { password: 'pw' }, driver);
+    assert.equal(r.ok, false);
+    assert.deepEqual(r.steps.map((s) => [s.id, s.ok]), [['connect', true], ['login', false]]);
+    assert.equal(r.steps[1].error, 'This server wants the password sent without TLS. Turn TLS on for this data source.');
+  });
+}
+
+test('testConnection passes the effective TLS mode to the driver', async () => {
+  const seen: unknown[] = [];
+  const conn: DbConnection = { query: async () => [], serverVersion: () => 'x', close: async () => {} };
+  const driver: DbDriver = { connect: async (o) => { seen.push(o.tls); return conn; } };
+  await testConnection({ ...ds, host: 'db.example.com' }, { password: null }, driver);
+  await testConnection({ ...ds, host: 'localhost' }, { password: null }, driver);
+  await testConnection({ ...ds, host: 'db.example.com', options: { tls: 'encrypt' } }, { password: null }, driver);
+  assert.deepEqual(seen, ['verify', 'off', 'encrypt']);
+});

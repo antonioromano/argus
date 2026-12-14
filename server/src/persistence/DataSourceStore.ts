@@ -1,6 +1,7 @@
 import { readFile, copyFile } from 'fs/promises';
 import type { DataSource, DataSourceSsh } from '@argus/shared';
 import { atomicWrite } from '../utils/atomicWrite.js';
+import { isTlsMode } from '../services/db/tls.js';
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const COLORS = new Set(['none', 'test', 'prod']);
@@ -29,10 +30,19 @@ export function validateDataSource(v: unknown): string | null {
   if (!COLORS.has(d.color)) return 'Invalid color.';
   if (typeof d.readOnly !== 'boolean') return 'readOnly must be a boolean.';
   if (d.ssh !== undefined && !isSsh(d.ssh)) return 'Invalid SSH settings.';
+  if (d.options !== undefined && (!d.options || typeof d.options !== 'object' || Array.isArray(d.options))) return 'Invalid options.';
+  if (d.options?.tls !== undefined && !isTlsMode(d.options.tls)) return 'Invalid TLS setting.';
   return null;
 }
 
 const isDataSource = (v: unknown): v is DataSource => validateDataSource(v) === null;
+
+/** Files written before TLS modes stored a boolean: true -> verify, false -> off. */
+function migrateLegacy(v: unknown): unknown {
+  const o = (v as { options?: { tls?: unknown } } | null)?.options;
+  if (!o || typeof o !== 'object' || typeof o.tls !== 'boolean') return v;
+  return { ...(v as object), options: { ...o, tls: o.tls ? 'verify' : 'off' } };
+}
 
 /** Copy only the DataSource keys: a caller's extra fields (a password) never reach disk. */
 function strip(d: DataSource): DataSource {
@@ -65,7 +75,7 @@ export class DataSourceStore {
         await this.backup();
         return [];
       }
-      const valid = data.filter(isDataSource);
+      const valid = data.map(migrateLegacy).filter(isDataSource);
       if (valid.length !== data.length) {
         console.warn(`[DataSourceStore] dropped ${data.length - valid.length} invalid entries; backing up`);
         await this.backup();

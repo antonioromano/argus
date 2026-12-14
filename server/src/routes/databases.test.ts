@@ -182,9 +182,9 @@ test('POST /test with a saved id but a changed host never releases the stored pa
 });
 
 test('POST /test with a saved id and an identical target uses the stored password', async () => {
-  items = [{ ...input({ database: 'app', options: { tls: true } }), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
+  items = [{ ...input({ database: 'app', options: { tls: 'encrypt' } }), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
   stored.abc = 'stored-pw';
-  await call('POST', '/test', { ...input({ database: 'app', options: { tls: true } }), id: 'abc' });
+  await call('POST', '/test', { ...input({ database: 'app', options: { tls: 'encrypt' } }), id: 'abc' });
   assert.equal(tested[0].password, 'stored-pw');
 });
 
@@ -192,10 +192,28 @@ test('POST /test with a changed ssh target or tls or user or database or port ge
   const ssh = { host: 's', port: 22, user: 'u', keyPath: '/k' };
   items = [{ ...input({ ssh }), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
   stored.abc = 'stored-pw';
-  for (const over of [{ ssh: { ...ssh, host: 'evil' } }, { ssh: undefined }, { user: 'x', ssh }, { port: 1, ssh }, { database: 'd', ssh }, { options: { tls: true }, ssh }]) {
+  for (const over of [{ ssh: { ...ssh, host: 'evil' } }, { ssh: undefined }, { user: 'x', ssh }, { port: 1, ssh }, { database: 'd', ssh }, { options: { tls: 'off' }, ssh }]) {
     tested = [];
     await call('POST', '/test', { ...input(over as Partial<DataSourceInput>), id: 'abc' });
     assert.equal(tested[0].password, null, JSON.stringify(over));
+  }
+});
+
+test('POST /test compares the effective TLS mode: default and explicit verify are the same target', async () => {
+  // db.local is remote, so a saved entry without a mode means verify.
+  items = [{ ...input(), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
+  stored.abc = 'stored-pw';
+  await call('POST', '/test', { ...input({ options: { tls: 'verify' } }), id: 'abc' });
+  assert.equal(tested[0].password, 'stored-pw');
+});
+
+test('POST /test with a changed TLS mode releases no password', async () => {
+  items = [{ ...input({ options: { tls: 'verify' } }), id: 'abc', hasPassword: true, hasSshPassphrase: false } as DataSourceView];
+  stored.abc = 'stored-pw';
+  for (const tls of ['encrypt', 'off'] as const) {
+    tested = [];
+    await call('POST', '/test', { ...input({ options: { tls } }), id: 'abc' });
+    assert.equal(tested[0].password, null, tls);
   }
 });
 

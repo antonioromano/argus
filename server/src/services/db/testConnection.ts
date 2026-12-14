@@ -1,9 +1,12 @@
 import type { DataSource, TestConnectionResult, TestConnectionStep } from '@argus/shared';
 import { withDeadline } from './deadline.js';
+import { effectiveTlsMode, TLS_REFUSED_MESSAGE } from './tls.js';
 import type { DbConnection, DbDriver } from './drivers/types.js';
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
 const AUTH_CODES = new Set(['ER_ACCESS_DENIED_ERROR', 'ER_DBACCESS_DENIED_ERROR', 'ER_ACCESS_DENIED_NO_PASSWORD_ERROR']);
+/** mysql2 refusing to send the password without TLS (see buildMysqlConfig). */
+const TLS_REFUSED_CODES = new Set(['PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED', 'MYSQL_CLEAR_PASSWORD_NOT_ENABLED']);
 
 /**
  * mysql2 folds TCP connect, handshake and authentication into one
@@ -29,13 +32,18 @@ export async function testConnection(
       user: ds.user,
       password: secrets.password,
       database: ds.database,
-      tls: ds.options?.tls,
+      tls: effectiveTlsMode(ds),
       connectTimeoutMs: timeoutMs,
     });
   } catch (err) {
     const ms = Date.now() - t0;
+    const code = (err as { code?: string })?.code ?? '';
+    if (TLS_REFUSED_CODES.has(code)) {
+      steps.push({ id: 'connect', ok: true, ms }, { id: 'login', ok: false, ms, error: TLS_REFUSED_MESSAGE });
+      return { ok: false, steps };
+    }
     const error = describe(err, secrets.password);
-    if (AUTH_CODES.has((err as { code?: string })?.code ?? '')) {
+    if (AUTH_CODES.has(code)) {
       steps.push({ id: 'connect', ok: true, ms }, { id: 'login', ok: false, ms, error });
     } else {
       steps.push({ id: 'connect', ok: false, ms, error });

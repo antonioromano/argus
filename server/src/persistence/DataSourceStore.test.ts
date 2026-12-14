@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'no
 import os from 'node:os';
 import path from 'node:path';
 import type { DataSource } from '@argus/shared';
-import { DataSourceStore } from './DataSourceStore.js';
+import { DataSourceStore, validateDataSource } from './DataSourceStore.js';
 
 const D = (id: string, over: Record<string, unknown> = {}): DataSource => ({
   id, name: id, engine: 'mysql', host: 'db.local', port: 3306, user: 'root',
@@ -20,7 +20,7 @@ test('round-trip including ssh and options', async (t) => {
   const s = new DataSourceStore(path.join(dir(t), 'ds.json'));
   const full = D('a', { database: 'app', color: 'prod', readOnly: true,
     ssh: { host: 'bastion', port: 22, user: 'me', keyPath: '/k', hostKeyFingerprint: 'SHA256:x' },
-    options: { tls: true, connectTimeoutMs: 5000 } });
+    options: { tls: 'encrypt', connectTimeoutMs: 5000 } });
   await s.save([full, D('b')]);
   assert.deepEqual(await s.load(), [full, D('b')]);
 });
@@ -75,4 +75,23 @@ test('save strips to DataSource fields (no secrets, no extras)', async (t) => {
   const [entry] = JSON.parse(raw);
   assert.deepEqual(Object.keys(entry).sort(), ['color', 'engine', 'host', 'id', 'name', 'port', 'readOnly', 'ssh', 'user']);
   assert.deepEqual(Object.keys(entry.ssh).sort(), ['host', 'keyPath', 'port', 'user']);
+});
+
+test('legacy boolean tls migrates on load: true -> verify, false -> off', async (t) => {
+  const f = path.join(dir(t), 'ds.json');
+  writeFileSync(f, JSON.stringify([D('a', { options: { tls: true } }), D('b', { options: { tls: false, connectTimeoutMs: 5 } })]));
+  const list = await new DataSourceStore(f).load();
+  assert.deepEqual(list.map((d) => d.options), [{ tls: 'verify' }, { tls: 'off', connectTimeoutMs: 5 }]);
+  assert.equal(existsSync(f + '.bak'), false);
+});
+
+test('an unknown tls value is invalid', async (t) => {
+  const f = path.join(dir(t), 'ds.json');
+  writeFileSync(f, JSON.stringify([D('ok', { options: { tls: 'off' } }), D('bad', { options: { tls: 'on' } }), D('bad2', { options: 'x' })]));
+  assert.deepEqual((await new DataSourceStore(f).load()).map((d) => d.id), ['ok']);
+});
+
+test('validateDataSource rejects a boolean tls from a client', () => {
+  assert.equal(validateDataSource(D('a', { options: { tls: true } })), 'Invalid TLS setting.');
+  assert.equal(validateDataSource(D('a', { options: { tls: 'verify' } })), null);
 });
