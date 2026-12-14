@@ -27,8 +27,9 @@ export const PARSE_ERROR = 'Couldn’t read the changes. Reload the window and t
 const MAX_COLUMNS = 4096;
 
 /** InnoDB and NDB roll back; MyISAM, MEMORY, CSV, ARCHIVE, Aria… don't (a failed submit would half-apply). */
+const TRANSACTIONAL_ENGINE_RE = /^(innodb|ndbcluster)$/i;
 export const isTransactionalEngine = (engine: string | null): boolean =>
-  engine != null && /^(innodb|ndbcluster)$/i.test(engine);
+  engine != null && TRANSACTIONAL_ENGINE_RE.test(engine);
 
 // ---------------------------------------------------------------- parse (shape only)
 

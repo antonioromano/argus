@@ -1,0 +1,214 @@
+import { describe, it, expect } from 'vitest';
+import type { DbCell, DbCellLong, DbColumnInfo, DbResultColumn, DbTableDetail } from '@argus/shared';
+import {
+  NO_EDITS, addRow, changeTarget, deleteRows, pasteTargets, pendingCount, rememberFull, revertRows, setAddedCell, setCell, toChangeset,
+  type PendingEdits,
+} from './editModel.js';
+import { resultEditability, type Editability } from './editability.js';
+
+const col = (name: string, over: Partial<DbResultColumn> = {}): DbResultColumn => ({
+  name, type: 'VARCHAR', schema: 'app', table: 't', tableAlias: 't', orgName: name, primaryKey: false, numeric: false, ...over,
+});
+const info = (name: string, over: Partial<DbColumnInfo> = {}): DbColumnInfo => ({
+  name, type: 'varchar(255)', nullable: true, primaryKey: false, defaultValue: null, generated: false, autoIncrement: false, ...over,
+});
+const detail: DbTableDetail = {
+  columns: [info('a', { type: 'int', primaryKey: true }), info('b', { primaryKey: true }), info('name'), info('note', { type: 'text' })],
+  indexes: [], foreignKeys: [], engine: 'InnoDB',
+};
+// Result order differs from the table's: name, b, note, a.
+const columns = [col('name'), col('b'), col('note'), col('a', { numeric: true })];
+const editability = (() => {
+  const e: Editability = resultEditability(columns, detail, { readOnly: false });
+  if (!e.editable) throw new Error(e.reason);
+  return e;
+})();
+const long: DbCellLong = { kind: 'text', preview: 'abc…', bytes: 70000, truncated: true };
+const rows: DbCell[][] = [
+  ['ann', 'x', null, 1],
+  ['bob', 'y', long, 2],
+  ['cy', 'z', 'n', 3],
+];
+
+describe('setCell', () => {
+  it('editing back to the original drops the edit', () => {
+    let p = setCell(NO_EDITS, 0, 0, 'anna', 'ann');
+    expect(p.updates.get(0)?.get(0)).toBe('anna');
+    p = setCell(p, 0, 0, 'ann', 'ann');
+    expect(p.updates.size).toBe(0);
+    expect(pendingCount(p)).toBe(0);
+  });
+  it('a number equals its String(n)', () => {
+    expect(setCell(NO_EDITS, 0, 3, '42', 42)).toBe(NO_EDITS);
+    let p = setCell(NO_EDITS, 0, 3, '43', 42);
+    p = setCell(p, 0, 3, '42', 42);
+    expect(p.updates.size).toBe(0);
+  });
+  it('NULL equals only NULL', () => {
+    expect(setCell(NO_EDITS, 0, 2, null, null)).toBe(NO_EDITS);
+    let p = setCell(NO_EDITS, 0, 2, 'x', null);
+    p = setCell(p, 0, 2, null, null);
+    expect(p.updates.size).toBe(0);
+  });
+  it('empty string is not NULL', () => {
+    expect(setCell(NO_EDITS, 0, 2, '', null).updates.get(0)?.get(2)).toBe('');
+    expect(setCell(NO_EDITS, 0, 0, null, '').updates.get(0)?.get(0)).toBeNull();
+    expect(setCell(NO_EDITS, 0, 0, 'NULL', null).updates.get(0)?.get(0)).toBe('NULL');
+  });
+  it('two edits to one row stay one touched row', () => {
+    let p = setCell(NO_EDITS, 0, 0, 'anna', 'ann');
+    p = setCell(p, 0, 2, 'hi', null);
+    expect(pendingCount(p)).toBe(1);
+    expect([...p.updates.get(0)!.entries()]).toEqual([[0, 'anna'], [2, 'hi']]);
+  });
+  it('delete then edit is a no-op', () => {
+    const p = deleteRows(NO_EDITS, [1], []);
+    expect(setCell(p, 1, 0, 'bo', 'bob')).toBe(p);
+  });
+  it('a truncated cell needs its full value first', () => {
+    expect(setCell(NO_EDITS, 1, 2, 'new', long)).toBe(NO_EDITS);
+    let p = rememberFull(NO_EDITS, 1, 2, 'abcdef');
+    p = setCell(p, 1, 2, 'new', long);
+    expect(p.updates.get(1)?.get(2)).toBe('new');
+    // Equal to the remembered full value: no edit.
+    expect(setCell(p, 1, 2, 'abcdef', long).updates.size).toBe(0);
+  });
+  it('a value with a lone surrogate is refused', () => {
+    expect(setCell(NO_EDITS, 0, 0, 'a\uD800b', 'ann')).toBe(NO_EDITS);
+  });
+  it('never mutates its input', () => {
+    const p = setCell(NO_EDITS, 0, 0, 'anna', 'ann');
+    const q = setCell(p, 0, 2, 'hi', null);
+    expect(p.updates.get(0)?.size).toBe(1);
+    expect(q.updates.get(0)?.size).toBe(2);
+    expect(NO_EDITS.updates.size).toBe(0);
+  });
+});
+
+describe('added rows', () => {
+  it('addRow, setAddedCell, deleting an added row removes it', () => {
+    let p = addRow(NO_EDITS, 'n1');
+    p = addRow(p, 'n2');
+    expect(addRow(p, 'n1')).toBe(p);
+    p = setAddedCell(p, 'n1', 0, 'dee');
+    p = setAddedCell(p, 'n1', 2, null);
+    expect(setAddedCell(p, 'nope', 0, 'x')).toBe(p);
+    expect(p.added[0].values.get(2)).toBeNull();
+    expect(pendingCount(p)).toBe(2);
+    p = deleteRows(p, [], ['n1']);
+    expect(p.added.map((r) => r.id)).toEqual(['n2']);
+    expect(p.deleted.size).toBe(0);
+  });
+});
+
+describe('deleteRows / revertRows / pendingCount', () => {
+  it('delete drops the row’s edits, so a row is never both updated and deleted', () => {
+    let p = setCell(NO_EDITS, 0, 0, 'anna', 'ann');
+    p = deleteRows(p, [0, 2], []);
+    expect([...p.deleted].sort()).toEqual([0, 2]);
+    expect(p.updates.size).toBe(0);
+    expect(pendingCount(p)).toBe(2);
+  });
+  it('revertRows undoes edits, deletes and added rows', () => {
+    let p = setCell(NO_EDITS, 0, 0, 'anna', 'ann');
+    p = setCell(p, 2, 0, 'cyd', 'cy');
+    p = deleteRows(p, [1], []);
+    p = addRow(addRow(p, 'n1'), 'n2');
+    expect(pendingCount(p)).toBe(5);
+    p = revertRows(p, [0, 1], ['n2']);
+    expect([...p.updates.keys()]).toEqual([2]);
+    expect(p.deleted.size).toBe(0);
+    expect(p.added.map((r) => r.id)).toEqual(['n1']);
+    expect(pendingCount(p)).toBe(2);
+  });
+});
+
+describe('pasteTargets', () => {
+  const block = (rs: number[], cs: number[]) => ({ rows: rs, cols: cs });
+  it('a single value fills the block', () => {
+    const t = pasteTargets([['v']], block([4, 5], [1, 2]));
+    expect(t).toEqual([
+      { row: 4, col: 1, value: 'v' }, { row: 4, col: 2, value: 'v' },
+      { row: 5, col: 1, value: 'v' }, { row: 5, col: 2, value: 'v' },
+    ]);
+  });
+  it('a 2×2 matrix into a 3×3 block fills 2×2', () => {
+    const t = pasteTargets([['a', 'b'], ['c', 'd']], block([0, 1, 2], [0, 1, 2]));
+    expect(t).toEqual([
+      { row: 0, col: 0, value: 'a' }, { row: 0, col: 1, value: 'b' },
+      { row: 1, col: 0, value: 'c' }, { row: 1, col: 1, value: 'd' },
+    ]);
+  });
+  it('a matrix bigger than the block fills from the top-left over the matrix size', () => {
+    const t = pasteTargets([['a', 'b'], ['c', 'd']], block([7], [3]));
+    expect(t).toEqual([
+      { row: 7, col: 3, value: 'a' }, { row: 7, col: 4, value: 'b' },
+      { row: 8, col: 3, value: 'c' }, { row: 8, col: 4, value: 'd' },
+    ]);
+  });
+  it('ragged and empty matrices', () => {
+    expect(pasteTargets([['a', 'b'], ['c']], block([0], [0]))).toEqual([
+      { row: 0, col: 0, value: 'a' }, { row: 0, col: 1, value: 'b' }, { row: 1, col: 0, value: 'c' },
+    ]);
+    expect(pasteTargets([], block([0], [0]))).toEqual([]);
+    expect(pasteTargets([['a']], block([], []))).toEqual([]);
+  });
+});
+
+describe('toChangeset', () => {
+  it('keys for a composite PK, one UPDATE with every edited column', () => {
+    let p = setCell(NO_EDITS, 0, 0, 'anna', 'ann');
+    p = setCell(p, 0, 2, 'hi', null);
+    expect(toChangeset(p, rows, editability)).toEqual([
+      { op: 'update', key: { a: 1, b: 'x' }, set: { name: 'anna', note: 'hi' }, original: { name: 'ann', note: null } },
+    ]);
+  });
+  it('original from full for a truncated cell; never the preview', () => {
+    let p = rememberFull(NO_EDITS, 1, 2, 'abcdef');
+    p = setCell(p, 1, 2, 'new', long);
+    expect(toChangeset(p, rows, editability)).toEqual([
+      { op: 'update', key: { a: 2, b: 'y' }, set: { note: 'new' }, original: { note: 'abcdef' } },
+    ]);
+  });
+  it('an edited key column: original is the loaded key', () => {
+    const p = setCell(NO_EDITS, 2, 3, '30', 3);
+    expect(toChangeset(p, rows, editability)).toEqual([
+      { op: 'update', key: { a: 3, b: 'z' }, set: { a: '30' }, original: { a: 3 } },
+    ]);
+  });
+  it('deletes, updates in data-row order, then inserts with only the given columns', () => {
+    let p = addRow(NO_EDITS, 'n1');
+    p = setAddedCell(p, 'n1', 0, 'dee');
+    p = setAddedCell(p, 'n1', 2, null);
+    p = setCell(p, 2, 0, 'cyd', 'cy');
+    p = deleteRows(p, [0], []);
+    const changes = toChangeset(p, rows, editability);
+    expect(changes).toEqual([
+      { op: 'delete', key: { a: 1, b: 'x' } },
+      { op: 'update', key: { a: 3, b: 'z' }, set: { name: 'cyd' }, original: { name: 'cy' } },
+      { op: 'insert', values: { name: 'dee', note: null } },
+    ]);
+    expect(changeTarget(p, rows, 0)).toEqual({ kind: 'row', row: 0 });
+    expect(changeTarget(p, rows, 1)).toEqual({ kind: 'row', row: 2 });
+    expect(changeTarget(p, rows, 2)).toEqual({ kind: 'added', id: 'n1' });
+    expect(changeTarget(p, rows, 3)).toBeNull();
+  });
+  it('an added row with no values inserts defaults', () => {
+    expect(toChangeset(addRow(NO_EDITS, 'n1'), rows, editability)).toEqual([{ op: 'insert', values: {} }]);
+  });
+  it('sends only the keys the server accepts', () => {
+    const p = deleteRows(setCell(NO_EDITS, 2, 0, 'cyd', 'cy'), [0], []);
+    for (const c of toChangeset(addRow(p, 'n1'), rows, editability)) {
+      const keys = Object.keys(c).sort();
+      if (c.op === 'insert') expect(keys).toEqual(['op', 'values']);
+      if (c.op === 'delete') expect(keys).toEqual(['key', 'op']);
+      if (c.op === 'update') expect(keys).toEqual(['key', 'op', 'original', 'set']);
+    }
+  });
+  it('stays keyed by data row: the same pending edits after the view order changes', () => {
+    // The view order is the grid's business; the model never sees it.
+    const p: PendingEdits = setCell(NO_EDITS, 2, 0, 'cyd', 'cy');
+    const loadMore = [...rows, ['dan', 'w', null, 4]];
+    expect(toChangeset(p, loadMore, editability)).toEqual(toChangeset(p, rows, editability));
+  });
+});

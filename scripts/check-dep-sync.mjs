@@ -201,6 +201,10 @@ const DUPLICATED_REGEXES = [
   { name: 'COMMAND_PATTERN', shared: 'client/src/settings-backup/parseSettingsFile.ts', server: 'server/src/routes/config.ts' },
   // Databases: an export writes the same SQL as Copy (shared/test-fixtures/db-copy-export-parity.json pins the rest).
   { name: 'NUMBER_LITERAL', shared: 'client/src/app/database/copyFormats.ts', server: 'server/src/services/db/export/writers.ts' },
+  // Grid editing: the renderer shows read-only (or refuses the value) where planChangeset would refuse.
+  { name: 'BINARY_TYPE_RE', shared: 'client/src/app/database/editability.ts', server: 'server/src/services/db/cellValue.ts' },
+  { name: 'TRANSACTIONAL_ENGINE_RE', shared: 'client/src/app/database/editability.ts', server: 'server/src/services/db/changeset.ts' },
+  { name: 'LONE_SURROGATE', shared: 'client/src/app/database/editModel.ts', server: 'server/src/services/db/changeset.ts' },
 ];
 
 /** `[export ]function NAME(…) { … }` out of a TS source file, braces balanced, whitespace collapsed. */
