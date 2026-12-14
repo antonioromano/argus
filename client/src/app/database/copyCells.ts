@@ -10,7 +10,14 @@ import { selectedBlock, type GridSelection } from './gridSelection.js';
  * A value the server cut at 64 KB is fetched in full by primary key before copying (4 at a
  * time). One that can't be (no usable key in the result, a `?` in a name, ruling G4, or the
  * fetch fails) is copied as its preview, and `unfetched` counts it so the caller can say so.
+ * A copy fetches at most COPY_FETCH_MAX_CELLS values and COPY_FETCH_MAX_BYTES in all (by the
+ * sizes the server reported); the cut values past either cap are copied as previews and
+ * counted the same way. An abort (a newer copy, the tab closed) stops the fetches and rejects.
  */
+
+/** Caps on fetching full values for one copy. */
+export const COPY_FETCH_MAX_CELLS = 50;
+export const COPY_FETCH_MAX_BYTES = 16 * 1024 * 1024;
 
 export interface CopyCellsInput {
   dataSourceId: string;
@@ -26,7 +33,7 @@ export interface CopyCellsInput {
   primaryKey?: readonly string[];
 }
 
-type FetchCell = (dataSourceId: string, req: DbCellRequest) => Promise<DbCellValue>;
+type FetchCell = (dataSourceId: string, req: DbCellRequest, signal?: AbortSignal) => Promise<DbCellValue>;
 
 const CONCURRENCY = 4;
 
@@ -66,29 +73,41 @@ const holdsQuestionMark = (req: DbCellRequest) =>
   [req.schema, req.table, req.column, ...Object.keys(req.key)].some((n) => n.includes('?'));
 
 /** The copy text with every cut value fetched in full where it can be; `unfetched` counts the rest. */
-export async function copyCells(input: CopyCellsInput, fetchCell: FetchCell = api.fetchDbCell): Promise<{ text: string; unfetched: number }> {
+export async function copyCells(
+  input: CopyCellsInput,
+  fetchCell: FetchCell = api.fetchDbCell,
+  signal?: AbortSignal,
+): Promise<{ text: string; unfetched: number }> {
   const cols = colsOf(input);
   const values = input.rows.map((r) => cols.map((c) => asCopyValue(r[c] ?? null)));
   const jobs: { r: number; i: number; req: DbCellRequest | null }[] = [];
+  let cells = 0;
+  let bytes = 0;
   input.rows.forEach((row, r) => cols.forEach((c, i) => {
-    if (!isCut(row[c] ?? null)) return;
-    const req = fullValueRequest(input.columns, row, c);
-    jobs.push({ r, i, req: req && !holdsQuestionMark(req) ? req : null });
+    const cell = row[c] ?? null;
+    if (!isCut(cell)) return;
+    let req = fullValueRequest(input.columns, row, c);
+    if (req && holdsQuestionMark(req)) req = null;
+    // Past a cap the value stays a preview (null request); a smaller later one may still fit.
+    if (req && (cells >= COPY_FETCH_MAX_CELLS || bytes + cell.bytes > COPY_FETCH_MAX_BYTES)) req = null;
+    if (req) { cells++; bytes += cell.bytes; }
+    jobs.push({ r, i, req });
   }));
 
   let unfetched = 0;
   let next = 0;
   const worker = async () => {
-    while (next < jobs.length) {
+    while (next < jobs.length && !signal?.aborted) {
       const job = jobs[next++]!;
       if (!job.req) { unfetched++; continue; }
       try {
-        values[job.r]![job.i] = fetched(await fetchCell(input.dataSourceId, job.req));
+        values[job.r]![job.i] = fetched(await fetchCell(input.dataSourceId, job.req, signal));
       } catch {
         unfetched++;
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
+  if (signal?.aborted) throw new DOMException('The copy was replaced or its tab closed.', 'AbortError');
   return { text: format(input, cols, values), unfetched };
 }

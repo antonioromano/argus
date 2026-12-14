@@ -425,6 +425,60 @@ describe('ResultsPanel copy', () => {
     expect(menuItems().find((b) => b.textContent === 'SQL INSERT')!.disabled).toBe(true);
   });
 
+  it('copy keeps its records after Load more under a sort', () => {
+    const columns = [id, name]; // the run store keeps one columns array across chunks
+    const store = fakeStore(run([result(0, { columns, rows: [[3, 'c'], [1, 'a']], hasMore: true })]));
+    render(store);
+    act(() => heads()[0]!.click()); // ascending: view 0 = id 1 'a', view 1 = id 3 'c'
+    press(container.querySelectorAll('.argus-db-grid-row[data-view="1"] [role="gridcell"]')[1]!); // 'c'
+    expect(copy().text).toBe('name\nc');
+    // Load more brings id 2: under the sort, view 1 is now 'b', not the selected record.
+    act(() => store.set(run([result(0, { columns, rows: [[3, 'c'], [1, 'a'], [2, 'b']] })])));
+    expect(copy().text).toBe('name\nc');
+  });
+
+  it('a newer copy drops the older one’s clipboard write and aborts its fetches', async () => {
+    const long: DbCell = { kind: 'text', preview: 'cut', bytes: 70000, truncated: true };
+    const pending: { req: { key: Record<string, unknown> }; signal?: AbortSignal; resolve(v: unknown): void }[] = [];
+    mocks.fetchCell.mockImplementation((_ds: string, req: { key: Record<string, unknown> }, signal?: AbortSignal) =>
+      new Promise((resolve) => { pending.push({ req, signal, resolve }); }));
+    render(fakeStore(run([result(0, { columns: [id, colDef('doc', { type: 'TEXT' })], rows: [[1, long], [2, long]] })])));
+    const cells = () => container.querySelectorAll('[role="gridcell"]');
+    press(cells()[1]!);
+    copy(); // first copy: row 1, waiting on its fetch
+    press(cells()[3]!);
+    copy(); // second copy: row 2
+    expect(pending).toHaveLength(2);
+    expect(pending[0]!.signal?.aborted).toBe(true);
+    await act(async () => { pending[1]!.resolve({ kind: 'text', value: 'second', bytes: 6 }); });
+    await act(async () => { pending[0]!.resolve({ kind: 'text', value: 'first', bytes: 5 }); });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith('doc\nsecond');
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('closing the tab aborts a copy waiting on full values', async () => {
+    const long: DbCell = { kind: 'text', preview: 'cut', bytes: 70000, truncated: true };
+    let signal: AbortSignal | undefined;
+    mocks.fetchCell.mockImplementation((_ds: string, _req: unknown, s?: AbortSignal) => { signal = s; return new Promise(() => {}); });
+    render(fakeStore(run([result(0, { columns: [id, colDef('doc', { type: 'TEXT' })], rows: [[1, long]] })])));
+    press(container.querySelectorAll('[role="gridcell"]')[1]!);
+    copy();
+    expect(signal?.aborted).toBe(false);
+    act(() => root.render(<div />));
+    expect(signal?.aborted).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it('SQL UPDATE whose names SQL can’t hold is off in the menu, with why', () => {
+    const tree = fakeTree({ [tableKey('s', 't')]: detail('id') });
+    const longName = 'x'.repeat(70);
+    render(fakeStore(run([result(0, { columns: [id, colDef(longName)], rows: [[1, 'v']] })])), true, tree);
+    openCopyMenu();
+    expect(updateItem().disabled).toBe(true);
+    expect(tooltipOf(updateItem())).toBe('A column name is empty or longer than 64 characters');
+  });
+
   it('header context menu copies the column names', async () => {
     render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])));
     act(() => { heads()[1]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });

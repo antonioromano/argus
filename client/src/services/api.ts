@@ -1185,11 +1185,12 @@ export const api = {
   },
 
   /** The full value of one cell, by its table's primary key (names in the body). */
-  fetchDbCell: async (id: string, req: DbCellRequest): Promise<DbCellValue> => {
+  fetchDbCell: async (id: string, req: DbCellRequest, signal?: AbortSignal): Promise<DbCellValue> => {
     const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/cell`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
+      signal,
     });
     return (await requireOk(res)).json();
   },

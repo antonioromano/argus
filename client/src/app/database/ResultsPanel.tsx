@@ -238,7 +238,16 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
   const updatePlan = useCallback((cols: readonly number[]): UpdatePlan & { primaryKey?: string[] } => {
     const pk = primaryKeyOf(treeState, r.columns[cols[0] ?? -1]);
     const plan = canCopyAsUpdate(r.columns, cols, pk.key);
-    if (plan.ok) return { ...plan, primaryKey: pk.key! };
+    if (plan.ok) {
+      // One dummy row through the formatter: a name quoteIdent refuses disables the item.
+      const columns = plan.cols.map((c) => r.columns[c]!);
+      try {
+        formatCopy('sql-update', { columns, rows: [columns.map(() => null)], headers: false, primaryKey: pk.key! });
+      } catch {
+        return { ok: false, reason: INSERT_TIP };
+      }
+      return { ...plan, primaryKey: pk.key! };
+    }
     return pk.key === null && plan.reason === PRIMARY_KEY_NOT_LOADED ? { ok: false, reason: pk.why } : plan;
   }, [treeState, r.columns]);
 
@@ -256,15 +265,29 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
   const updateTip = update.ok ? undefined : update.reason;
   const canInsert = insertNamesOk(targetCols);
 
-  const finishLater = useCallback(async (input: CopyCellsInput) => {
+  // Each copy gets a number; starting one aborts the fetches of the one before, and a copy
+  // that is no longer the latest writes nothing. Unmounting (the tab closed) aborts too.
+  const lastCopy = useRef<{ seq: number; ctrl: AbortController | null }>({ seq: 0, ctrl: null });
+  const beginCopy = useCallback(() => {
+    lastCopy.current.ctrl?.abort();
+    lastCopy.current = { seq: lastCopy.current.seq + 1, ctrl: null };
+    return lastCopy.current.seq;
+  }, []);
+  useEffect(() => () => { lastCopy.current.ctrl?.abort(); lastCopy.current.seq++; }, []);
+
+  const finishLater = useCallback(async (input: CopyCellsInput, seq: number) => {
+    const ctrl = new AbortController();
+    lastCopy.current.ctrl = ctrl;
+    const current = () => lastCopy.current.seq === seq && !ctrl.signal.aborted;
     setCopying((n) => n + 1);
     try {
-      const { text, unfetched } = await copyCells(input);
+      const { text, unfetched } = await copyCells(input, undefined, ctrl.signal);
+      if (!current()) return;
       if (unfetched > 0 && isSql(input.format)) { pushToast(SQL_CUT_TOAST, 'warn'); return; }
       await writeClipboard(text, 'Couldn’t copy');
       if (unfetched > 0) pushToast(CUT_TOAST, 'warn');
     } catch (err) {
-      toastError(err, `Couldn’t copy as ${FORMAT_LABEL[input.format]}`);
+      if (current()) toastError(err, `Couldn’t copy as ${FORMAT_LABEL[input.format]}`);
     } finally {
       setCopying((n) => n - 1);
     }
@@ -272,6 +295,7 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
 
   /** The copy text now, or null when it is written later (a value is fetched) or refused. */
   const copy = useCallback((sel: GridSelection): string | null => {
+    const seq = beginCopy();
     const { rows, cols } = selectedData(sel, order, r.rows.length, r.columns.length);
     if (rows.length === 0 || cols.length === 0) return null;
     let copyCols: readonly number[] = cols;
@@ -290,13 +314,14 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
       toastError(err, `Couldn’t copy as ${FORMAT_LABEL[format]}`);
       return null;
     }
-    if (now === null) void finishLater(input);
+    if (now === null) void finishLater(input, seq);
     return now;
-  }, [order, r.rows, r.columns, format, headers, dataSourceId, finishLater, updatePlan]);
+  }, [order, r.rows, r.columns, format, headers, dataSourceId, finishLater, updatePlan, beginCopy]);
 
   const copyNames = useCallback((cols: number[]) => {
+    beginCopy();
     void writeClipboard(columnNames(cols.map((c) => r.columns[c]!)), 'Couldn’t copy');
-  }, [r.columns]);
+  }, [r.columns, beginCopy]);
 
   const commands = useMemo<Command[]>(() => [
     {

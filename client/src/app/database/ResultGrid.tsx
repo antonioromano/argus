@@ -200,10 +200,17 @@ export function ResultGrid({
   const reported = useRef<readonly number[] | null>(null);
   const onSortChangeRef = useRef(onSortChange);
   useEffect(() => { onSortChangeRef.current = onSortChange; });
+  // A new order under the same sort (Load more while sorted) moves records between view rows:
+  // the selection, kept in view rows, would then cover other records, so it is dropped. The
+  // active cell stays on its record, so a copy then takes that record.
+  const clearSelection = useRef(() => {});
+  useEffect(() => { clearSelection.current = () => { if (selection) onSelectionChange(null); }; });
   useEffect(() => {
     if (reported.current === order) return;
+    const before = reported.current;
     reported.current = order;
     onSortChangeRef.current?.(order);
+    if (before && order) clearSelection.current();
   }, [order]);
 
   const widths = useMemo(() => columnWidths(columns, rows), [columns, rows]);

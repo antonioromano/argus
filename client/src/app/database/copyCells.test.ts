@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { DbCell, DbCellLong, DbCellRequest, DbCellValue, DbResultColumn } from '@argus/shared';
-import { copyCells, copyTextNow, selectedData } from './copyCells.js';
+import { COPY_FETCH_MAX_BYTES, COPY_FETCH_MAX_CELLS, copyCells, copyTextNow, selectedData } from './copyCells.js';
 
 vi.mock('../../services/api.js', () => ({ api: { fetchDbCell: vi.fn() } }));
 
@@ -45,7 +45,7 @@ describe('copyCells', () => {
     const out = await copyCells({ dataSourceId: 'ds1', columns: [id, body], rows, format: 'tsv', headers: false }, fetchCell);
     expect(out).toEqual({ text: '1\tfull 1\n2\tshort\n3\tfull 3', unfetched: 0 });
     expect(fetchCell).toHaveBeenCalledTimes(2);
-    expect(fetchCell).toHaveBeenCalledWith('ds1', { schema: 's', table: 't', column: 'body', key: { id: '1' } });
+    expect(fetchCell).toHaveBeenCalledWith('ds1', { schema: 's', table: 't', column: 'body', key: { id: '1' } }, undefined);
   });
 
   it('a fetched binary value becomes hex', async () => {
@@ -117,5 +117,47 @@ describe('selectedData', () => {
 
   it('maps view rows back through a local sort', () => {
     expect(selectedData({ kind: 'rows', from: 0, to: 1 }, [2, 0, 1], 3, 1).rows).toEqual([2, 0]);
+  });
+});
+
+describe('copyCells caps and abort', () => {
+  const ok = async (): Promise<DbCellValue> => ({ kind: 'text', value: 'full', bytes: 4 });
+
+  it('fetches at most 50 cut cells per copy: the 51st is copied as its preview', async () => {
+    expect(COPY_FETCH_MAX_CELLS).toBe(50);
+    const fetchCell = vi.fn(ok);
+    const rows: DbCell[][] = Array.from({ length: 51 }, (_, i) => [String(i), long(`cut ${i}`, { bytes: 100 })]);
+    const out = await copyCells({ dataSourceId: 'd', columns: [id, body], rows, format: 'tsv', headers: false }, fetchCell);
+    expect(fetchCell).toHaveBeenCalledTimes(50);
+    expect(out.unfetched).toBe(1);
+    expect(out.text.split('\n')[50]).toBe('50\tcut 50');
+  });
+
+  it('fetches at most 16 MiB of full values per copy', async () => {
+    expect(COPY_FETCH_MAX_BYTES).toBe(16 * 1024 * 1024);
+    const fetchCell = vi.fn<(ds: string, req: DbCellRequest) => Promise<DbCellValue>>(ok);
+    const six = 6 * 1024 * 1024;
+    const rows: DbCell[][] = [['1', long('a', { bytes: six })], ['2', long('b', { bytes: six })], ['3', long('c', { bytes: six })], ['4', long('d', { bytes: 100 })]];
+    const out = await copyCells({ dataSourceId: 'd', columns: [id, body], rows, format: 'tsv', headers: false }, fetchCell);
+    // 6 + 6 fit; the third 6 MiB would pass 16 MiB; the small fourth still fits.
+    expect(fetchCell.mock.calls.map(([, req]) => req.key.id)).toEqual(['1', '2', '4']);
+    expect(out.unfetched).toBe(1);
+  });
+
+  it('an abort stops the fetches in flight and rejects', async () => {
+    const ctrl = new AbortController();
+    const signals: (AbortSignal | undefined)[] = [];
+    const fetchCell = vi.fn((_ds: string, _req: DbCellRequest, signal?: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<DbCellValue>((_res, rej) => signal?.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError'))));
+    });
+    const rows: DbCell[][] = Array.from({ length: 6 }, (_, i) => [String(i), long('cut')]);
+    const p = copyCells({ dataSourceId: 'd', columns: [id, body], rows, format: 'tsv', headers: false }, fetchCell, ctrl.signal);
+    await Promise.resolve();
+    expect(fetchCell).toHaveBeenCalledTimes(4);
+    ctrl.abort();
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchCell).toHaveBeenCalledTimes(4); // nothing new starts after the abort
+    expect(signals.every((s) => s === ctrl.signal)).toBe(true);
   });
 });
