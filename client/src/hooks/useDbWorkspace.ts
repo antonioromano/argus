@@ -25,6 +25,8 @@ const fetchWorkspace = () => api.getDbWorkspace();
 export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEvents, ClientToServerEvents>): {
   tabs: DbTab[];
   connections: DbConnectionState[];
+  /** Console tab id → id of the window that owns it. */
+  owners: Record<string, string>;
   loading: boolean;
   error: unknown;
   reload(): Promise<void>;
@@ -66,5 +68,5 @@ export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEv
     update((w) => ({ ...w, connections: w.connections.filter((c) => c.dataSourceId !== id) }));
   }, [update]);
 
-  return { tabs: data.tabs, connections: data.connections, loading, error, reload, openTab, closeTab, connect, disconnect };
+  return { tabs: data.tabs, connections: data.connections, owners: data.owners ?? EMPTY.owners, loading, error, reload, openTab, closeTab, connect, disconnect };
 }

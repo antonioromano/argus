@@ -1,13 +1,16 @@
 import { useEffect, useRef } from 'react';
-import { Plug, SquareTerminal, Table2, Unplug } from 'lucide-react';
+import { Plug, Unplug } from 'lucide-react';
 import type { DataSourceView, DbConnectionState, DbTab } from '@argus/shared';
 import { EmptyState, ErrorState, InlineErrorState, LoadingState } from '../../components/primitives/States.js';
 import { Button } from '../../components/primitives/Button.js';
 import { Row, Stack, Text } from '../../components/primitives/Layout.js';
 import { useOverlaySuppression } from '../../hooks/useOverlaySuppression.js';
+import { ConsoleTab } from './ConsoleTab.js';
 import { DbTabStrip } from './DbTabStrip.js';
 import { SchemaTree } from './SchemaTree.js';
+import { TableTab } from './TableTab.js';
 import { effectiveTls } from './dataSourceForm.js';
+import type { RunStore } from './runStore.js';
 import type { SchemaTreeStore } from './schemaTreeStore.js';
 
 interface DatabaseSurfaceProps {
@@ -22,6 +25,12 @@ interface DatabaseSurfaceProps {
   connection?: DbConnectionState;
   /** The active data source's schema tree. */
   treeStore: SchemaTreeStore;
+  /** The active tab's results (the window's DbRunRegistry keeps them across tab switches). */
+  store: RunStore;
+  /** The window that owns the active console (workspace `owners`), if any. */
+  owner: string | undefined;
+  /** This window's id. */
+  windowId: string;
   onSelectTab: (tab: DbTab) => void;
   onCloseTab: (tab: DbTab) => void;
   onOpenTable: (schema: string, table: string) => void;
@@ -42,9 +51,13 @@ export type TreeMode =
  * surface. The tab strip on top, a breadcrumb for the active tab (tinted red
  * with PROD for a prod source), the schema tree beside the tab body, and a
  * status row. Native terminal overlays are hidden while it is mounted.
+ *
+ * The tab body is keyed by the tab: switching tabs remounts only the body, and the results stay
+ * in the run store. It is mounted only while this surface shows the tab, so the console's
+ * visibility (its ownership claim, F14) is its mount.
  */
 export function DatabaseSurface({
-  tabs, dataSources, activeTab, dataSource, connection, treeStore,
+  tabs, dataSources, activeTab, dataSource, connection, treeStore, store, owner, windowId,
   onSelectTab, onCloseTab, onOpenTable, onNewConsole, tree = { state: 'live' },
 }: DatabaseSurfaceProps) {
   useOverlaySuppression('all');
@@ -108,9 +121,9 @@ export function DatabaseSurface({
         </aside>
         <div className="argus-db-tab-body" role="tabpanel" aria-label={activeTab.title}>
           {isTable ? (
-            <EmptyState icon={Table2} title="Table data isn’t here yet" hint="Rows and editing arrive in a later Databases beta update." />
+            <TableTab key={activeTab.id} tab={activeTab} dataSource={dataSource} store={store} paused={tree.state === 'idle'} />
           ) : (
-            <EmptyState icon={SquareTerminal} title="Consoles aren’t here yet" hint="Running SQL arrives in a later Databases beta update." />
+            <ConsoleTab key={activeTab.id} tab={activeTab} dataSource={dataSource} owner={owner} store={store} windowId={windowId} />
           )}
         </div>
       </div>

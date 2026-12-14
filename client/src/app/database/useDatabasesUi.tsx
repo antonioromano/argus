@@ -13,11 +13,13 @@ import { AlertSheet } from '../../components/primitives/AlertSheet.js';
 import { pushToast } from '../../components/primitives/Toast.js';
 import { toastError } from '../../errors/toastError.js';
 import { api } from '../../services/api.js';
+import { myWindowId } from '../../utils/windowId.js';
 import { SurfaceSwitch } from '../ui/SurfaceSwitch.js';
 import { DatabasesSection } from './DatabasesSection.js';
 import { DataSourceSheet } from './DataSourceSheet.js';
 import { DataSourcePicker, DbTabPicker } from './DataSourcePicker.js';
 import { DatabaseSurface, DatabaseSurfaceError, DatabaseSurfaceLoading } from './DatabaseSurface.js';
+import { DbRunRegistry } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
 import { useDbSurface } from './useDbSurface.js';
 
@@ -68,16 +70,23 @@ const treeStoreFor = (id: string) => new SchemaTreeStore({
  * Each data source gets one SchemaTreeStore, dropped when the source is
  * deleted, edited or disconnected. The store cannot abort its loads, so a
  * response still in flight lands in the dropped store and is never seen.
+ *
+ * Runs: one DbRunRegistry per window while the beta is on (the `db:result` listener and a
+ * RunStore per tab, kept across tab switches). A tab's store is dropped when the tab closes,
+ * here or in another window, when its data source is deleted or disconnected; the registry is
+ * disposed when the beta goes off, on unmount and when the page goes away. A dropped store
+ * cancels its run and ignores every late event.
  */
 export function useDatabasesUi(
   enabled: boolean,
   socket: Socket<ServerToClientEvents, ClientToServerEvents>,
-  options: { shortcut?: string } = {},
+  options: { shortcut?: string; windowId?: string } = {},
 ): DatabasesUi {
+  const windowId = options.windowId ?? myWindowId;
   const db = useDataSources(enabled, socket);
   const { dataSources, create, update, remove } = db;
   const ws = useDbWorkspace(enabled, socket);
-  const { tabs: wsTabs, connections, openTab, closeTab, connect, disconnect } = ws;
+  const { tabs: wsTabs, connections, owners, openTab, closeTab, connect, disconnect } = ws;
   // Tabs whose data source is gone are dropped here, not when the workspace
   // reloads: a delete (here or in another window) updates the source list
   // first, and useDbSurface must move to a neighbour before `orphaned` sends
@@ -183,6 +192,40 @@ export function useDatabasesUi(
     });
   }, [connected, connecting, connectErrors]);
 
+  // ---- run stores, one registry per window while enabled ----
+  const [registry, setRegistry] = useState<DbRunRegistry | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const r = new DbRunRegistry(socket, windowId);
+    setRegistry(r);
+    // Closing the window cancels what its tabs are running.
+    const onPageHide = () => r.dispose();
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      r.dispose();
+      setRegistry((cur) => (cur === r ? null : cur));
+    };
+  }, [enabled, socket, windowId]);
+  const registryRef = useRef(registry);
+  useEffect(() => { registryRef.current = registry; });
+  const tabsRef = useRef(tabs);
+  useEffect(() => { tabsRef.current = tabs; });
+  const dropRuns = useCallback((tabIds: readonly string[]) => {
+    const r = registryRef.current;
+    if (r) for (const id of tabIds) r.drop(id);
+  }, []);
+  const dropSourceRuns = useCallback((dataSourceId: string) => {
+    dropRuns(tabsRef.current.filter((t) => t.dataSourceId === dataSourceId).map((t) => t.id));
+  }, [dropRuns]);
+  // A tab that left the list (closed in another window, its source deleted) drops its runs.
+  const listedTabs = useRef<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const now = new Set(tabs.map((t) => t.id));
+    dropRuns([...listedTabs.current].filter((id) => !now.has(id)));
+    listedTabs.current = now;
+  }, [tabs, dropRuns]);
+
   // ---- actions ----
   const connectSource = useCallback(async (id: string): Promise<boolean> => {
     setConnectErrors((p) => without(p, id));
@@ -230,8 +273,13 @@ export function useDatabasesUi(
 
   const closeDbTab = useCallback(async (tab: DbTab) => {
     // Moving off a closed active tab is useDbSurface's job (nextActiveTab).
-    try { await closeTab(tab.id); } catch (err) { toastError(err, 'Couldn’t close the tab'); }
-  }, [closeTab]);
+    try {
+      await closeTab(tab.id);
+      dropRuns([tab.id]);
+    } catch (err) {
+      toastError(err, 'Couldn’t close the tab');
+    }
+  }, [closeTab, dropRuns]);
 
   const disconnectSource = useCallback(async (ds: DataSourceView) => {
     try {
@@ -239,10 +287,12 @@ export function useDatabasesUi(
       setExpanded((p) => withSet(p, ds.id, false));
       setIdle((p) => withSet(p, ds.id, true));
       dropStore(ds.id);
+      // The server closed the sessions: their results can't load more.
+      dropSourceRuns(ds.id);
     } catch (err) {
       toastError(err, 'Couldn’t disconnect');
     }
-  }, [disconnect, dropStore]);
+  }, [disconnect, dropStore, dropSourceRuns]);
 
   const updateSource = useCallback(async (id: string, input: DataSourceInput) => {
     const ds = await update(id, input);
@@ -316,6 +366,7 @@ export function useDatabasesUi(
     try {
       await remove(id);
       dropStore(id);
+      dropSourceRuns(id);
       setExpanded((p) => withSet(p, id, false));
       setConnectErrors((p) => without(p, id));
       setIdle((p) => withSet(p, id, false));
@@ -363,7 +414,7 @@ export function useDatabasesUi(
   );
 
   let databaseView: ReactNode = null;
-  if (activeTab && activeDs) {
+  if (activeTab && activeDs && registry) {
     const dsId = activeDs.id;
     databaseView = (
       <DatabaseSurface
@@ -373,6 +424,9 @@ export function useDatabasesUi(
         dataSource={activeDs}
         connection={connections.find((c) => c.dataSourceId === activeDs.id)}
         treeStore={storeOf(activeDs.id)}
+        store={registry.storeFor(activeTab.id)}
+        owner={owners[activeTab.id]}
+        windowId={windowId}
         onSelectTab={(t) => showDatabase(t.id)}
         onCloseTab={(t) => { void closeDbTab(t); }}
         onOpenTable={(schema, table) => { void openAndShow({ dataSourceId: activeDs.id, kind: 'table', schema, table }); }}
@@ -385,8 +439,9 @@ export function useDatabasesUi(
         } : undefined}
       />
     );
-  } else if (onDatabase && listsLoading) {
-    // The window restored the Database surface before its tabs or data sources loaded.
+  } else if (onDatabase && (listsLoading || (activeTab && activeDs))) {
+    // The window restored the Database surface before its tabs or data sources loaded
+    // (or, for one render, before its run registry exists).
     databaseView = <DatabaseSurfaceLoading />;
   } else if (onDatabase && listsError !== null && listsError !== undefined) {
     databaseView = (

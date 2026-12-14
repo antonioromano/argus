@@ -69,6 +69,14 @@ describe('useDbWorkspace', () => {
     expect(cur().loading).toBe(false);
   });
 
+  it('exposes the console owners, empty while disabled', async () => {
+    await mount(false);
+    expect(cur().owners).toEqual({});
+    mocks.workspace.mockResolvedValue({ ...ws([tab('t1')]), owners: { t1: 'w2' } });
+    await mount(true);
+    expect(cur().owners).toEqual({ t1: 'w2' });
+  });
+
   it('a failed load exposes the raw error', async () => {
     const boom = new Error('nope');
     mocks.workspace.mockRejectedValue(boom);

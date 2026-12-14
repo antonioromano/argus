@@ -3,7 +3,19 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DataSourceView, DbConnectionState, DbTab } from '@argus/shared';
 import { DatabaseSurface } from './DatabaseSurface.js';
+import { RunStore } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
+
+vi.mock('./ConsoleTab.js', () => ({
+  ConsoleTab: (p: { tab: { id: string }; owner?: string; windowId: string }) => (
+    <div data-testid="console-tab" data-tab={p.tab.id} data-owner={p.owner} data-window={p.windowId} />
+  ),
+}));
+vi.mock('./TableTab.js', () => ({
+  TableTab: (p: { tab: { id: string }; paused?: boolean }) => (
+    <div data-testid="table-tab" data-tab={p.tab.id} data-paused={p.paused ? 'true' : undefined} />
+  ),
+}));
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -15,6 +27,7 @@ const tab = (id: string, over: Partial<DbTab> = {}): DbTab => ({
   id, dataSourceId: 'local', kind: 'console', title: id, createdAt: 1, ...over,
 });
 
+const runStore = () => new RunStore({ connected: true, emit: vi.fn(), on: vi.fn(), off: vi.fn() } as never, 't', 'w1');
 const store = () => new SchemaTreeStore({
   schemas: vi.fn(async () => ({ items: [], offset: 0, hasMore: false })),
   objects: vi.fn(async () => ({ items: [], offset: 0, hasMore: false })),
@@ -48,6 +61,9 @@ async function render(activeId: string, connection?: DbConnectionState) {
         dataSource={sources.find((s) => s.id === active.dataSourceId)!}
         connection={connection}
         treeStore={store()}
+        store={runStore()}
+        owner="w2"
+        windowId="w1"
         {...h}
       />,
     );
@@ -87,18 +103,24 @@ describe('DatabaseSurface', () => {
     expect(h.onSelectTab).not.toHaveBeenCalled();
   });
 
-  it('a console tab shows the console placeholder and its breadcrumb', async () => {
+  it('a console tab shows the console, with its owner and this window', async () => {
     await render('Console 1');
-    expect(container.textContent).toContain('Consoles aren’t here yet');
-    expect(container.textContent).toContain('Running SQL arrives in a later Databases beta update.');
+    const el = container.querySelector('[data-testid="console-tab"]')!;
+    expect(el.getAttribute('data-tab')).toBe('Console 1');
+    expect(el.getAttribute('data-owner')).toBe('w2');
+    expect(el.getAttribute('data-window')).toBe('w1');
+    expect(container.querySelector('[data-testid="table-tab"]')).toBeNull();
+    expect(container.textContent).not.toContain('Consoles aren’t here yet');
     expect(container.querySelector('[data-testid="db-breadcrumb"]')!.textContent).toContain('local › Console 1');
     expect(container.querySelector('[data-testid="db-breadcrumb"]')!.hasAttribute('data-prod')).toBe(false);
   });
 
-  it('a table tab shows the table placeholder', async () => {
+  it('a table tab shows the table tab', async () => {
     await render('users');
-    expect(container.textContent).toContain('Table data isn’t here yet');
-    expect(container.textContent).toContain('Rows and editing arrive in a later Databases beta update.');
+    expect(container.querySelector('[data-testid="table-tab"]')!.getAttribute('data-tab')).toBe('users');
+    expect(container.querySelector('[data-testid="table-tab"]')!.hasAttribute('data-paused')).toBe(false);
+    expect(container.querySelector('[data-testid="console-tab"]')).toBeNull();
+    expect(container.textContent).not.toContain('Table data isn’t here yet');
   });
 
   it('the breadcrumb skips empty segments', async () => {
@@ -146,6 +168,7 @@ describe('DatabaseSurface', () => {
       root.render(
         <DatabaseSurface
           tabs={tabs} dataSources={sources} activeTab={active} dataSource={sources[0]} treeStore={store()}
+          store={runStore()} owner={undefined} windowId="w1"
           tree={{ state: 'idle', onConnect }}
           onSelectTab={vi.fn()} onCloseTab={vi.fn()} onOpenTable={vi.fn()} onNewConsole={vi.fn()}
         />,
@@ -153,6 +176,8 @@ describe('DatabaseSurface', () => {
     });
     expect(container.querySelector('[aria-label="local schemas"]')).toBeNull();
     expect(container.textContent).toContain('Disconnected');
+    // The table tab of a disconnected source doesn't run its query behind the user's back.
+    expect(container.querySelector('[data-testid="table-tab"]')!.getAttribute('data-paused')).toBe('true');
     act(() => ([...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Connect') as HTMLButtonElement).click());
     expect(onConnect).toHaveBeenCalled();
   });
