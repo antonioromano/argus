@@ -16,7 +16,7 @@ import { CellViewer } from './CellViewer.js';
 import { ExportSheet } from './ExportSheet.js';
 import { ResultGrid } from './ResultGrid.js';
 import { copyCells, copyTextNow, selectedData, type CopyCellsInput } from './copyCells.js';
-import { canCopyAsUpdate, columnNames, formatCopy, PRIMARY_KEY_NOT_LOADED, type CopyFormat, type UpdatePlan } from './copyFormats.js';
+import { canCopyAsUpdate, columnNames, formatCopy, notCopiedAsUpdate, PRIMARY_KEY_NOT_LOADED, type CopyFormat, type UpdatePlan } from './copyFormats.js';
 import { fullValueRequest } from './fullValue.js';
 import type { GridSelection } from './gridSelection.js';
 import type { RunStore, StatementResult } from './runStore.js';
@@ -202,7 +202,7 @@ const isSql = (f: CopyFormat) => f === 'sql-insert' || f === 'sql-update';
 
 const CUT_TOAST = 'Some values were copied cut at 64 KB: they can’t be looked up without a primary key.';
 const SQL_CUT_TOAST = 'Not copied: some values are cut at 64 KB and can’t be looked up, so the SQL would be wrong. Copy as TSV or JSON instead.';
-const INSERT_TIP = 'A column name is empty or longer than 64 characters';
+const INSERT_TIP = 'A column, table or schema name is empty or longer than 64 characters';
 
 const NO_COMMANDS: readonly Command[] = [];
 
@@ -364,7 +364,7 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
     let primaryKey: string[] | undefined;
     if (format === 'sql-update') {
       const plan = updatePlan(cols);
-      if (!plan.ok) { pushToast(`Not copied as SQL UPDATE: ${plan.reason}.`, 'warn'); return null; }
+      if (!plan.ok) { pushToast(`${notCopiedAsUpdate(plan.reason)}.`, 'warn'); return null; }
       copyCols = plan.cols;
       primaryKey = plan.primaryKey;
     }

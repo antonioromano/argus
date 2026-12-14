@@ -375,7 +375,7 @@ describe('ResultsPanel copy', () => {
     press(gutters()[0]!);
     const { text } = copy();
     expect(text).toBeUndefined();
-    expect(mocks.pushToast).toHaveBeenCalledWith(expect.stringContaining('`b`'), 'warn');
+    expect(mocks.pushToast).toHaveBeenCalledWith('Not copied as SQL UPDATE: the primary key column `b` isn’t in the result.', 'warn');
     openCopyMenu();
     expect(updateItem().disabled).toBe(true);
     expect(tooltipOf(updateItem())).toContain('The primary key column `b` isn’t in the result');
@@ -530,7 +530,7 @@ describe('ResultsPanel copy', () => {
     render(fakeStore(run([result(0, { columns: [id, colDef(longName)], rows: [[1, 'v']] })])), true, tree);
     openCopyMenu();
     expect(updateItem().disabled).toBe(true);
-    expect(tooltipOf(updateItem())).toBe('A column name is empty or longer than 64 characters');
+    expect(tooltipOf(updateItem())).toBe('A column, table or schema name is empty or longer than 64 characters');
   });
 
   it('header context menu copies the column names', async () => {

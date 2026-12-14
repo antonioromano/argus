@@ -127,7 +127,8 @@ describe('sql formats quote identifiers and values', () => {
 
   it('UPDATE throws instead of writing a WHERE that misses part of the key', () => {
     const c = [col('a', { primaryKey: true, numeric: true }), col('v')];
-    expect(() => formatCopy('sql-update', { ...input(c, [[1, 'x']]), primaryKey: ['a', 'b'] })).toThrow(/`b`/);
+    expect(() => formatCopy('sql-update', { ...input(c, [[1, 'x']]), primaryKey: ['a', 'b'] }))
+      .toThrow('Not copied as SQL UPDATE: the primary key column `b` isn’t in the result');
     expect(() => formatCopy('sql-update', input(c, [[1, 'x']]))).toThrow();
   });
 
