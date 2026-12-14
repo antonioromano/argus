@@ -130,6 +130,25 @@ describe('resultEditability: editable results', () => {
     const e = editable(resultEditability([col('id'), col('gone')], users, rw));
     expect(e.cellEditable).toEqual([true, false]);
   });
+  it('a detail for another table is not this table’s', () => {
+    const cs = [col('id'), col('name')];
+    expect(reason(resultEditability(cs, users, rw, { schema: 'app', table: 'posts' }))).toBe('Read-only: the table can’t be found.');
+    expect(reason(resultEditability(cs, users, rw, { schema: 'other', table: 'users' }))).toBe('Read-only: the table can’t be found.');
+    expect(resultEditability(cs, users, rw, { schema: 'app', table: 'users' }).editable).toBe(true);
+  });
+  it('each read-only cell carries its reason', () => {
+    const t = table([info('id', { type: 'int', primaryKey: true }), info('full', { generated: true }), info('avatar', { type: 'blob' }), info('name')]);
+    const e = editable(resultEditability([col('id'), col('full'), col('avatar'), col('name'), col('name'), expr('u'), col('gone')], t, rw));
+    expect(e.cellReason).toEqual([
+      null,
+      'full is a generated column, so it can’t be edited.',
+      'avatar holds binary data, which can’t be edited here.',
+      'name is in the result twice, so it can’t be edited.',
+      'name is in the result twice, so it can’t be edited.',
+      'u isn’t a column of the table, so it can’t be edited.',
+      'gone isn’t a column of the table, so it can’t be edited.',
+    ]);
+  });
   it('engines: InnoDB and ndbcluster in any case', () => {
     for (const engine of ['InnoDB', 'innodb', 'NDBCLUSTER']) expect(resultEditability([col('id')], table(users.columns, engine), rw).editable).toBe(true);
   });

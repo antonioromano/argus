@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import type { DbCell, DbCellLong, DbColumnInfo, DbResultColumn, DbTableDetail } from '@argus/shared';
 import {
-  NO_EDITS, addRow, changeTarget, deleteRows, pasteTargets, pendingCount, rememberFull, revertRows, setAddedCell, setCell, toChangeset,
-  type PendingEdits,
+  NO_EDITS, addRow, changeTarget, changesetConflict, deleteRows, editRefusal, pasteTargets, pendingCount, rememberFull, revertRows, setAddedCell,
+  setCell, toChangeset, DuplicateRowError, type PendingEdits,
 } from './editModel.js';
 import { resultEditability, type Editability } from './editability.js';
 
@@ -160,20 +160,20 @@ describe('toChangeset', () => {
     let p = setCell(NO_EDITS, 0, 0, 'anna', 'ann');
     p = setCell(p, 0, 2, 'hi', null);
     expect(toChangeset(p, rows, editability)).toEqual([
-      { op: 'update', key: { a: 1, b: 'x' }, set: { name: 'anna', note: 'hi' }, original: { name: 'ann', note: null } },
+      { op: 'update', key: { a: '1', b: 'x' }, set: { name: 'anna', note: 'hi' }, original: { name: 'ann', note: null } },
     ]);
   });
   it('original from full for a truncated cell; never the preview', () => {
     let p = rememberFull(NO_EDITS, 1, 2, 'abcdef');
     p = setCell(p, 1, 2, 'new', long);
     expect(toChangeset(p, rows, editability)).toEqual([
-      { op: 'update', key: { a: 2, b: 'y' }, set: { note: 'new' }, original: { note: 'abcdef' } },
+      { op: 'update', key: { a: '2', b: 'y' }, set: { note: 'new' }, original: { note: 'abcdef' } },
     ]);
   });
   it('an edited key column: original is the loaded key', () => {
     const p = setCell(NO_EDITS, 2, 3, '30', 3);
     expect(toChangeset(p, rows, editability)).toEqual([
-      { op: 'update', key: { a: 3, b: 'z' }, set: { a: '30' }, original: { a: 3 } },
+      { op: 'update', key: { a: '3', b: 'z' }, set: { a: '30' }, original: { a: '3' } },
     ]);
   });
   it('deletes, updates in data-row order, then inserts with only the given columns', () => {
@@ -184,8 +184,8 @@ describe('toChangeset', () => {
     p = deleteRows(p, [0], []);
     const changes = toChangeset(p, rows, editability);
     expect(changes).toEqual([
-      { op: 'delete', key: { a: 1, b: 'x' } },
-      { op: 'update', key: { a: 3, b: 'z' }, set: { name: 'cyd' }, original: { name: 'cy' } },
+      { op: 'delete', key: { a: '1', b: 'x' } },
+      { op: 'update', key: { a: '3', b: 'z' }, set: { name: 'cyd' }, original: { name: 'cy' } },
       { op: 'insert', values: { name: 'dee', note: null } },
     ]);
     expect(changeTarget(p, rows, 0)).toEqual({ kind: 'row', row: 0 });
@@ -210,5 +210,63 @@ describe('toChangeset', () => {
     const p: PendingEdits = setCell(NO_EDITS, 2, 0, 'cyd', 'cy');
     const loadMore = [...rows, ['dan', 'w', null, 4]];
     expect(toChangeset(p, loadMore, editability)).toEqual(toChangeset(p, rows, editability));
+  });
+});
+
+describe('review fixes', () => {
+  it('keys and originals go out as text, so a number past 2^53 is never sent as a number', () => {
+    const d: DbTableDetail = { columns: [info('id', { type: 'double', primaryKey: true }), info('x', { type: 'double' }), info('name')], indexes: [], foreignKeys: [], engine: 'InnoDB' };
+    const cs = [col('id', { numeric: true }), col('x', { numeric: true }), col('name')];
+    const e = resultEditability(cs, d, { readOnly: false });
+    if (!e.editable) throw new Error(e.reason);
+    const data: DbCell[][] = [[1e20, 1e20, 'a']];
+    let p = setCell(NO_EDITS, 0, 1, '5', 1e20);
+    p = setCell(p, 0, 2, 'b', 'a');
+    expect(toChangeset(p, data, e)).toEqual([
+      { op: 'update', key: { id: '100000000000000000000' }, set: { x: '5', name: 'b' }, original: { x: '100000000000000000000', name: 'a' } },
+    ]);
+    // NULL stays NULL.
+    expect(toChangeset(setCell(NO_EDITS, 0, 2, 'v', null), [[1, null, null]], e)[0]).toMatchObject({ original: { name: null } });
+  });
+
+  it('two loaded rows with one key (7 and "7") are a conflict, named by data row', () => {
+    const data: DbCell[][] = [['ann', 'x', null, 7], ['bob', 'x', null, '7'], ['cy', 'z', null, 3]];
+    let p = setCell(NO_EDITS, 0, 0, 'anna', 'ann');
+    expect(changesetConflict(p, data, editability)).toBeNull();
+    p = deleteRows(p, [1], []);
+    expect(changesetConflict(p, data, editability)).toEqual({ row: 1, other: 0 });
+    expect(() => toChangeset(p, data, editability)).toThrow(DuplicateRowError);
+    try { toChangeset(p, data, editability); } catch (err) { expect((err as DuplicateRowError).conflict).toEqual({ row: 1, other: 0 }); }
+    // ('1','2,x') and ('12','x') don't collide.
+    const tricky: DbCell[][] = [['a', '2,x', null, 1], ['b', 'x', null, 12]];
+    expect(changesetConflict(deleteRows(NO_EDITS, [0, 1], []), tricky, editability)).toBeNull();
+  });
+
+  it('setAddedCell refuses a column that can’t be edited', () => {
+    const d: DbTableDetail = { columns: [info('id', { type: 'int', primaryKey: true }), info('full', { generated: true })], indexes: [], foreignKeys: [], engine: 'InnoDB' };
+    const e = resultEditability([col('id'), col('full')], d, { readOnly: false });
+    if (!e.editable) throw new Error(e.reason);
+    const p = addRow(NO_EDITS, 'n1');
+    expect(setAddedCell(p, 'n1', 1, 'x', e)).toBe(p);
+    expect(setAddedCell(p, 'n1', 0, '9', e).added[0].values.get(0)).toBe('9');
+  });
+
+  it('editRefusal says why setCell / setAddedCell would refuse', () => {
+    expect(editRefusal(NO_EDITS, 0, 0, 'anna', 'ann', editability)).toBeNull();
+    expect(editRefusal(deleteRows(NO_EDITS, [0], []), 0, 0, 'x', 'ann', editability)).toBe('This row will be deleted when you submit. Revert it to edit it.');
+    expect(editRefusal(NO_EDITS, 0, 0, 'a\uD800', 'ann', editability)).toBe('This value holds a broken character, so it can’t be saved. Retype or paste it again.');
+    expect(editRefusal(NO_EDITS, 1, 2, 'x', long, editability)).toBe('This value isn’t loaded in full yet. Load it, then edit it.');
+    expect(editRefusal(rememberFull(NO_EDITS, 1, 2, 'abc'), 1, 2, 'x', long, editability)).toBeNull();
+    const bin: DbCellLong = { kind: 'binary', preview: '0x00', bytes: 1, truncated: false };
+    expect(editRefusal(NO_EDITS, 0, 0, 'x', bin, editability)).toBe('Binary values can’t be edited here.');
+    expect(editRefusal(NO_EDITS, 0, 0, 'x', 'ann', { editable: false, reason: 'Read-only: the table has no primary key.' })).toBe('Read-only: the table has no primary key.');
+    // Added rows: row null.
+    expect(editRefusal(NO_EDITS, null, 0, 'x', null, editability)).toBeNull();
+    const d: DbTableDetail = { columns: [info('id', { type: 'int', primaryKey: true }), info('full', { generated: true }), info('name')], indexes: [], foreignKeys: [], engine: 'InnoDB' };
+    const cs = [col('id'), col('full'), col('name'), col('name'), col('u', { schema: '', table: '', tableAlias: '', orgName: '' })];
+    const e = resultEditability(cs, d, { readOnly: false });
+    expect(editRefusal(NO_EDITS, null, 1, 'x', null, e)).toBe('full is a generated column, so it can’t be edited.');
+    expect(editRefusal(NO_EDITS, 0, 2, 'x', 'a', e)).toBe('name is in the result twice, so it can’t be edited.');
+    expect(editRefusal(NO_EDITS, 0, 4, 'x', 'a', e)).toBe('u isn’t a column of the table, so it can’t be edited.');
   });
 });

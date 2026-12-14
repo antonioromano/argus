@@ -27,6 +27,8 @@ export type Editability =
     target: (string | null)[];
     /** The table as describeTable returned it (types, generated, auto-increment). */
     detail: DbTableDetail;
+    /** Per result column: why the cell can't be edited (a sentence for the user), null when it can. */
+    cellReason?: (string | null)[];
   }
   | { editable: false; reason: string };
 
@@ -53,11 +55,16 @@ const readOnly = (reason: string): Editability => ({ editable: false, reason: `R
  * orgName under the source alias (as fullValue.ts and canCopyAsUpdate match), so every change
  * names exactly one row.
  */
-export function resultEditability(columns: DbResultColumn[], detail: DbTableDetail | null, ds: Pick<DataSourceView, 'readOnly'>): Editability {
+export function resultEditability(
+  columns: DbResultColumn[], detail: DbTableDetail | null, ds: Pick<DataSourceView, 'readOnly'>,
+  /** The table `detail` describes; given, a detail of any other table counts as missing. */
+  describes?: { schema: string; table: string },
+): Editability {
   if (ds.readOnly) return readOnly('this data source is read-only.');
   const src = sourceTable(columns);
   if (!src) return readOnly('this result doesn’t come from a single table.');
-  if (!detail) return readOnly('the table can’t be found.');
+  const otherTable = describes !== undefined && (describes.schema !== src.schema || describes.table !== src.table);
+  if (!detail || otherTable) return readOnly('the table can’t be found.');
   const pk = detail.columns.filter((c) => c.primaryKey);
   if (pk.length === 0) return readOnly('the table has no primary key.');
   if (pk.some((c) => isBinaryType(c.type))) return readOnly('the table’s primary key is binary.');
@@ -74,14 +81,18 @@ export function resultEditability(columns: DbResultColumn[], detail: DbTableDeta
   const keyCols = pk.map((p) => at(p.name)[0]!);
 
   const byName = new Map(detail.columns.map((c) => [c.name, c]));
-  const target = columns.map((c) => {
+  const cellReason = columns.map((c): string | null => {
     const info = fromTable(c) && c.orgName ? byName.get(c.orgName) : undefined;
-    if (!info || info.generated || isBinaryType(info.type)) return null;
+    if (!info) return `${c.name} isn’t a column of the table, so it can’t be edited.`;
+    if (info.generated) return `${c.name} is a generated column, so it can’t be edited.`;
+    if (isBinaryType(info.type)) return `${c.name} holds binary data, which can’t be edited here.`;
     // Shown twice: an edit to one copy would contradict the other.
-    return at(c.orgName).length === 1 ? c.orgName : null;
+    if (at(c.orgName).length > 1) return `${c.name} is in the result twice, so it can’t be edited.`;
+    return null;
   });
+  const target = columns.map((c, i) => (cellReason[i] === null ? c.orgName : null));
   return {
     editable: true, schema: src.schema, table: src.table, keyCols,
-    cellEditable: target.map((t) => t !== null), target, detail,
+    cellEditable: target.map((t) => t !== null), target, detail, cellReason,
   };
 }

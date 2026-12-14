@@ -42,12 +42,37 @@ const sameValue = (value: DbEditValue, loaded: DbKeyValue): boolean =>
   value === null || loaded === null ? value === loaded : value === String(loaded);
 
 /**
+ * A key or original as it goes out: text or NULL, as the server binds it. A JS number past 2^53
+ * (a DOUBLE holding 1e20) would be refused by the server's parser; its text is accepted.
+ */
+const asText = (v: DbKeyValue): string | null => (v === null ? null : String(v));
+
+type EditableResult = Extract<Editability, { editable: true }>;
+
+/**
+ * Why setCell (`row` = data row index) or setAddedCell (`row` = null; `loaded` ignored) would
+ * refuse this edit, as a sentence for the user; null when it wouldn't. `e` adds the result's and
+ * the column's own read-only reasons.
+ */
+export function editRefusal(p: PendingEdits, row: number | null, col: number, value: DbEditValue, loaded: DbCell, e?: Editability): string | null {
+  if (e && !e.editable) return e.reason;
+  if (e && !e.cellEditable[col]) return e.cellReason?.[col] ?? 'This column can’t be edited.';
+  if (row !== null && p.deleted.has(row)) return 'This row will be deleted when you submit. Revert it to edit it.';
+  if (!sendable(value)) return 'This value holds a broken character, so it can’t be saved. Retype or paste it again.';
+  if (row !== null && loaded !== null && typeof loaded === 'object') {
+    if (loaded.kind === 'binary') return 'Binary values can’t be edited here.';
+    if (!p.full.has(cellKey(row, col))) return 'This value isn’t loaded in full yet. Load it, then edit it.';
+  }
+  return null;
+}
+
+/**
  * Edit one loaded cell. Refused (returns `p`): a deleted row, a value the server would refuse,
  * a truncated cell whose full value isn't remembered (rememberFull first), a binary cell.
  * A value equal to the loaded one drops the edit.
  */
-export function setCell(p: PendingEdits, row: number, col: number, value: DbEditValue, loaded: DbCell): PendingEdits {
-  if (p.deleted.has(row) || !sendable(value)) return p;
+export function setCell(p: PendingEdits, row: number, col: number, value: DbEditValue, loaded: DbCell, e?: EditableResult): PendingEdits {
+  if (p.deleted.has(row) || !sendable(value) || (e && !e.cellEditable[col])) return p;
   const original = loadedValue(p, row, col, loaded);
   if (original === undefined) return p;
   const current = p.updates.get(row);
@@ -65,10 +90,13 @@ export function setCell(p: PendingEdits, row: number, col: number, value: DbEdit
   return { ...p, updates };
 }
 
-/** Set one cell of an added row; unknown id or a value the server would refuse → `p`. */
-export function setAddedCell(p: PendingEdits, id: string, col: number, value: DbEditValue): PendingEdits {
+/**
+ * Set one cell of an added row; unknown id, a value the server would refuse, or (given `e`) a
+ * column that can't be edited (generated, binary, computed) → `p`.
+ */
+export function setAddedCell(p: PendingEdits, id: string, col: number, value: DbEditValue, e?: EditableResult): PendingEdits {
   const at = p.added.findIndex((r) => r.id === id);
-  if (at < 0 || !sendable(value)) return p;
+  if (at < 0 || !sendable(value) || (e && !e.cellEditable[col])) return p;
   const values = new Map(p.added[at]!.values);
   values.set(col, value);
   const added = p.added.slice();
@@ -155,12 +183,15 @@ function targets(p: PendingEdits): Target[] {
 
 /**
  * The request's `changes`: one per touched row (all of a row's edits in one UPDATE). Keys are
- * the loaded key values (numbers kept as numbers; the server binds them as text). `original`
+ * the loaded key values as text (the server binds them as text; see asText). `original`
  * is each edited column's loaded value, the remembered full value for a truncated cell; a
  * truncated cell without one throws (setCell never lets that state exist), as does a key that
- * isn't a plain value. Added rows send only the columns given a value.
+ * isn't a plain value. Two touched loaded rows with one key throw DuplicateRowError (check
+ * changesetConflict first to show it). Added rows send only the columns given a value.
  */
 export function toChangeset(p: PendingEdits, rows: DbCell[][], e: Extract<Editability, { editable: true }>): DbRowChange[] {
+  const conflict = changesetConflict(p, rows, e);
+  if (conflict) throw new DuplicateRowError(conflict);
   // keyCols is in PK order, like the table's own key columns.
   const pk = e.detail.columns.filter((c) => c.primaryKey).map((c) => c.name);
   const name = (col: number): string => {
@@ -175,7 +206,7 @@ export function toChangeset(p: PendingEdits, rows: DbCell[][], e: Extract<Editab
     e.keyCols.forEach((col, k) => {
       const v = loaded[col] ?? null;
       if (v !== null && typeof v === 'object') throw new Error('A key value isn’t a plain value.');
-      key[pk[k]!] = v;
+      key[pk[k]!] = asText(v);
     });
     return key;
   };
@@ -193,10 +224,44 @@ export function toChangeset(p: PendingEdits, rows: DbCell[][], e: Extract<Editab
       const was = loadedValue(p, t.row, col, rows[t.row]![col] ?? null);
       if (was === undefined) throw new Error('A truncated value was edited without its full value.');
       set[name(col)] = v;
-      original[name(col)] = was;
+      original[name(col)] = asText(was);
     }
     return { op: 'update', key, set, original };
   });
+}
+
+/** Two touched loaded rows (data row indexes) that share one primary key: `row` comes later in the changes. */
+export interface RowConflict { row: number; other: number }
+
+export class DuplicateRowError extends Error {
+  readonly conflict: RowConflict;
+  constructor(conflict: RowConflict) {
+    super(`Rows ${conflict.other + 1} and ${conflict.row + 1} have the same primary key, so they can’t both be changed.`);
+    this.name = 'DuplicateRowError';
+    this.conflict = conflict;
+  }
+}
+
+/**
+ * The first pair of touched loaded rows naming one row of the table (rows can shift between
+ * Load more pages, so one row can be loaded twice). The server refuses such a submit ("A row
+ * appears in more than one change."); keys compare as text, 7 and '7' alike, as it does.
+ */
+export function changesetConflict(p: PendingEdits, rows: DbCell[][], e: Extract<Editability, { editable: true }>): RowConflict | null {
+  const seen = new Map<string, number>();
+  for (const t of targets(p)) {
+    if (t.kind !== 'row') continue;
+    const loaded = rows[t.row];
+    if (!loaded) continue;
+    const id = JSON.stringify(e.keyCols.map((col) => {
+      const v = loaded[col] ?? null;
+      return v !== null && typeof v === 'object' ? v.preview : asText(v);
+    }));
+    const other = seen.get(id);
+    if (other !== undefined) return { row: t.row, other };
+    seen.set(id, t.row);
+  }
+  return null;
 }
 
 /** For the failure banner: the view label of `changes[i]` built by toChangeset ("Row 12" / "New row 2"). */
