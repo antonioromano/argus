@@ -3684,6 +3684,18 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-port { width: 96px; flex-shrink: 0; }
 .argus-db-link { font-size: var(--t-caption); }
 .argus-db-test { padding-top: var(--s-2); border-top: 1px solid var(--line-1); }
+/* Schema tree: each level indents by one step; leaves (columns, indexes) are
+   not interactive, so they get no hover. System schemas are muted. */
+.argus-db-tree { display: flex; flex-direction: column; min-height: 0; }
+.argus-db-tree-group { display: flex; flex-direction: column; padding-left: var(--s-3); }
+.argus-db-tree-group .argus-inline-surface-error { padding: var(--s-1) var(--s-2); }
+.argus-db-tree-row[data-system] { color: var(--fg-3); }
+.argus-db-tree-row[aria-selected="true"] { background: var(--bg-3); color: var(--fg-0); }
+.argus-db-chevron[data-hidden] { visibility: hidden; }
+.argus-db-leaf { cursor: default; color: var(--fg-2); }
+.argus-db-leaf:hover { background: transparent; color: var(--fg-2); }
+.argus-db-leaf-icon { display: inline-flex; flex-shrink: 0; width: var(--icon-sm); color: var(--warn); }
+.argus-db-more { color: var(--fg-3); }
 /* Error state inside a settings pane or inspector section: left-aligned, not centred in the pane. */
 .argus-inline-surface-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); padding: var(--s-2) 0; }
 .argus-inline-surface-error .argus-error-actions { justify-content: flex-start; }
