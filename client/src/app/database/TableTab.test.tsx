@@ -99,6 +99,30 @@ describe('TableTab', () => {
     expect(runCalls()).toHaveLength(2);
   });
 
+  it('a refused Refresh while rows are on screen is toasted and keeps the rows', async () => {
+    render();
+    ack({ ok: true });
+    stream();
+    socket.connected = false; // the store refuses before sending
+    await act(async () => { button('Refresh')!.click(); await Promise.resolve(); });
+    expect(runCalls()).toHaveLength(1);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError.mock.calls[0][1]).toBe('Couldn’t load the rows');
+    expect(container.querySelector('[data-testid="db-results"]')).not.toBeNull();
+    expect(container.textContent).toContain('more available');
+    expect(container.textContent).not.toContain('Retry');
+  });
+
+  it('Refresh while Disconnected runs: an explicit reload may reconnect', () => {
+    render(true);
+    expect(runCalls()).toHaveLength(0);
+    const refresh = button('Refresh')!;
+    expect(refresh.disabled).toBe(false);
+    act(() => refresh.click());
+    expect(runCalls()).toHaveLength(1);
+    expect(container.textContent).toContain('Running');
+  });
+
   it('while its data source shows Disconnected it does not run, and runs once reconnected', () => {
     render(true);
     expect(runCalls()).toHaveLength(0);
