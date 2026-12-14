@@ -1,0 +1,222 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyStatement, quoteIdent } from './classify.js';
+
+type Case = [sql: string, expected: 'read' | 'write'];
+
+function check(cases: Case[]): void {
+  for (const [sql, expected] of cases) {
+    assert.equal(classifyStatement(sql), expected, `${JSON.stringify(sql)} should be ${expected}`);
+  }
+}
+
+test('reads from the brief', () => {
+  check([
+    ['SELECT 1', 'read'],
+    ['  /* c */ select * from t', 'read'],
+    ['(SELECT 1) UNION (SELECT 2)', 'read'],
+    ['-- x\nSHOW TABLES', 'read'],
+    ['# x\nDESC t', 'read'],
+    ['EXPLAIN SELECT 1', 'read'],
+    ['EXPLAIN ANALYZE SELECT 1', 'read'],
+    ['TABLE t', 'read'],
+    ['VALUES ROW(1)', 'read'],
+    ['WITH c AS (SELECT 1) SELECT * FROM c', 'read'],
+    ['USE db', 'read'],
+    ["SELECT 'INTO' FROM t", 'read'],
+    ['SELECT `into` FROM t', 'read'],
+  ]);
+});
+
+test('writes from the brief', () => {
+  check([
+    ['INSERT INTO t VALUES (1)', 'write'],
+    ['update t set a=1', 'write'],
+    ['DELETE FROM t', 'write'],
+    ['REPLACE INTO t VALUES (1)', 'write'],
+    ['CREATE TABLE t (a INT)', 'write'],
+    ['DROP TABLE t', 'write'],
+    ['TRUNCATE t', 'write'],
+    ['ALTER TABLE t ADD c INT', 'write'],
+    ['SET SESSION TRANSACTION READ WRITE', 'write'],
+    ['SET @a = 1', 'write'],
+    ['CALL p()', 'write'],
+    ['DO SLEEP(1)', 'write'],
+    ["GRANT SELECT ON *.* TO 'u'@'%'", 'write'],
+    ['LOCK TABLES t WRITE', 'write'],
+    ['SELECT * FROM t FOR UPDATE', 'write'],
+    ['SELECT 1 INTO @v', 'write'],
+    ["SELECT * FROM t INTO OUTFILE '/tmp/x'", 'write'],
+    ['SELECT * FROM t LOCK IN SHARE MODE', 'write'],
+    ['WITH c AS (SELECT 1) DELETE FROM t', 'write'],
+    ['EXPLAIN ANALYZE DELETE t FROM t JOIN u', 'write'],
+    ['/*!50000 DROP TABLE t */', 'write'],
+    ['', 'write'],
+    ['   \n\t ', 'write'],
+    ['/* only a comment */', 'write'],
+    ['--x\nSELECT 1', 'write'],
+  ]);
+});
+
+test('F5a: INTO and locking clauses at any depth and in every read kind', () => {
+  check([
+    ["(SELECT * FROM t INTO OUTFILE '/x')", 'write'],
+    ["((SELECT * FROM t INTO DUMPFILE '/x'))", 'write'],
+    ['SELECT * FROM (SELECT * FROM t FOR UPDATE) s', 'write'],
+    ['SELECT * FROM t WHERE a IN (SELECT a FROM u FOR SHARE)', 'write'],
+    ['SELECT * FROM t WHERE a IN (SELECT a FROM u LOCK IN SHARE MODE)', 'write'],
+    ['WITH c AS (SELECT 1) SELECT * FROM c FOR UPDATE', 'write'],
+    ['WITH c AS (SELECT * FROM t FOR SHARE) SELECT * FROM c', 'write'],
+    ['WITH c AS (SELECT 1) SELECT * FROM c INTO @v', 'write'],
+    ['TABLE t INTO @v', 'write'],
+    ["TABLE t INTO OUTFILE '/x'", 'write'],
+    ['VALUES ROW(1) INTO @v', 'write'],
+    ['(SELECT 1) UNION (SELECT 2 FOR UPDATE)', 'write'],
+    ['SELECT * FROM t FOR SHARE NOWAIT', 'write'],
+    ['SELECT * FROM t FOR UPDATE SKIP LOCKED', 'write'],
+    ['WITH c AS (SELECT 1) UPDATE t SET a = 1', 'write'],
+    ['WITH c AS (SELECT 1) INSERT t VALUES (1)', 'write'],
+    ['WITH RECURSIVE c AS (SELECT 1) REPLACE t VALUES (1)', 'write'],
+    ['SELECT @a := 1', 'write'],
+  ]);
+});
+
+test('F5a: string functions named like writes stay reads', () => {
+  check([
+    ["SELECT REPLACE(a, 'x', 'y') FROM t", 'read'],
+    ["SELECT INSERT('abc', 1, 1, 'z')", 'read'],
+    ['SELECT a FROM t WHERE b >= 1 AND c <> 2', 'read'],
+    ["SELECT CAST(a AS CHAR CHARACTER SET utf8mb4) FROM t", 'read'],
+  ]);
+});
+
+test('F5b: DESC / DESCRIBE / EXPLAIN ANALYZE of a write is a write', () => {
+  check([
+    ['DESC ANALYZE DELETE FROM t', 'write'],
+    ['DESCRIBE ANALYZE UPDATE t SET a = 1', 'write'],
+    ['describe analyze insert into t values (1)', 'write'],
+    ['EXPLAIN ANALYZE FORMAT=TREE DELETE FROM t', 'write'],
+    ['EXPLAIN ANALYZE SELECT * FROM t FOR UPDATE', 'write'],
+    ['EXPLAIN ANALYZE CALL p()', 'write'],
+    ['EXPLAIN ANALYZE', 'write'],
+    ['DESC ANALYZE SELECT 1', 'read'],
+    ['EXPLAIN ANALYZE FORMAT=TREE SELECT 1', 'read'],
+    ['DESCRIBE t', 'read'],
+    ['DESCRIBE SELECT 1', 'read'],
+    ['EXPLAIN DELETE FROM t', 'read'],
+    ['EXPLAIN UPDATE t SET a = 1', 'read'],
+    ['EXPLAIN FORMAT=JSON INTO @v SELECT 1', 'write'],
+  ]);
+});
+
+test('F5c: a write under either escape mode is a write', () => {
+  check([
+    // NO_BACKSLASH_ESCAPES: 'a\' is a whole string, then INTO OUTFILE runs and -- hides the tail.
+    ["SELECT 'a\\' INTO OUTFILE '/tmp/x' -- '", 'write'],
+    // Backslash escapes on: the first string runs to the third quote; INTO OUTFILE is real code.
+    ["SELECT 'a\\\\' INTO OUTFILE '/tmp/x' -- '", 'write'],
+    ['SELECT "a\\" INTO OUTFILE \'/tmp/x\' -- "', 'write'],
+    ["SELECT 'it''s' FROM t", 'read'],
+    ["SELECT 'it\\'s' FROM t", 'read'],
+    ["SELECT 'C:\\\\' FROM t", 'read'],
+    ['SELECT "say \\"hi\\"" FROM t', 'read'],
+    ["SELECT 'unterminated", 'write'],
+    ['SELECT `unterminated', 'write'],
+  ]);
+});
+
+test('F5d: -- is a comment only before an ASCII space, tab or newline', () => {
+  check([
+    ['-- x\nSELECT 1', 'read'],
+    ['--\tx\nSELECT 1', 'read'],
+    ['--\nSELECT 1', 'read'],
+    ['SELECT 1 --', 'read'],
+    ['SELECT 1 -- INTO @v', 'read'],
+    ['SELECT 1 --\u00a0INTO @v', 'write'],
+    ["SELECT * FROM t --\u3000INTO OUTFILE '/x'", 'write'],
+    ['SELECT 1 --\u2003 FOR UPDATE', 'write'],
+    ['SELECT 1 --INTO @v', 'write'],
+    ['SELECT 1 # INTO @v\n', 'read'],
+    ['SELECT 1 # x\n INTO @v', 'write'],
+    ['SELECT 1 -- x\r INTO @v', 'read'],
+    ['SELECT 1 -- x\n INTO @v', 'write'],
+  ]);
+});
+
+test('executable comments are code; plain comments are not', () => {
+  check([
+    ['/*!50000 DELETE */ FROM t', 'write'],
+    ['SELECT 1 /*!50000 INTO @v */', 'write'],
+    ['SELECT * FROM t /*!FOR UPDATE*/', 'write'],
+    ['SELECT * FROM t /*!80000 FOR UPDATE */', 'write'],
+    ['SELECT * FROM t /*M!100000 FOR UPDATE */', 'write'],
+    ['/*!40101 SELECT 1 */', 'read'],
+    ["/*!50000 SELECT '*/' INTO @v */", 'write'],
+    ['SELECT 1 /* INTO @v */', 'read'],
+    ['/* DELETE FROM t */ SELECT 1', 'read'],
+    ['SELECT 1 /* unterminated INTO', 'read'],
+    ['/*!50000 SELECT 1 /* nested */ */', 'write'],
+  ]);
+});
+
+test('keywords inside strings and quoted identifiers do not count', () => {
+  check([
+    ["SELECT 'DELETE' FROM t", 'read'],
+    ["SELECT 'x; DROP TABLE t' FROM t", 'read'],
+    ['SELECT "FOR UPDATE" FROM t', 'read'],
+    ['SELECT `delete`, `update`, `lock` FROM `insert`', 'read'],
+    ['SELECT `a``into` FROM t', 'read'],
+    ['SELECT `x` INTO @v', 'write'],
+    ['SELECT `a``` INTO @v', 'write'],
+    ['`delete` FROM t', 'write'],
+  ]);
+});
+
+test('mixed case and odd spacing', () => {
+  check([
+    ['SeLeCt * FrOm t', 'read'],
+    ['sElEcT 1 InTo @v', 'write'],
+    ['select * from t for\n\tupdate', 'write'],
+    ['WiTh c As (SeLeCt 1) DeLeTe FrOm t', 'write'],
+    ['sHoW tAbLeS', 'read'],
+    ['Explain Analyze Delete From t', 'write'],
+    ['SELECT 1INTO @v', 'write'],
+    ['SELECT 1.5INTO @v', 'write'],
+  ]);
+});
+
+test('more than one statement: any write makes it a write', () => {
+  check([
+    ['SELECT 1;', 'read'],
+    ['SELECT 1; SELECT 2', 'read'],
+    ['SELECT 1; DELETE FROM t', 'write'],
+    ["SELECT ';' ; DROP TABLE t", 'write'],
+    ['USE db; DELETE FROM t', 'write'],
+  ]);
+});
+
+test('unknown or non-word leading tokens are writes', () => {
+  check([
+    ['FOO BAR', 'write'],
+    ['BEGIN', 'write'],
+    ['START TRANSACTION', 'write'],
+    ['HANDLER t READ FIRST', 'write'],
+    ['@a', 'write'],
+    ['SELECT 1\u0000; DROP TABLE t', 'write'],
+    ['(DELETE FROM t)', 'write'],
+  ]);
+});
+
+test('quoteIdent doubles backticks', () => {
+  assert.equal(quoteIdent('we`ird'), '`we``ird`');
+  assert.equal(quoteIdent('a b'), '`a b`');
+  assert.equal(quoteIdent('``'), '``````');
+  assert.equal(quoteIdent('x'.repeat(64)), '`' + 'x'.repeat(64) + '`');
+  assert.equal(quoteIdent('é'.repeat(64)), '`' + 'é'.repeat(64) + '`');
+});
+
+test('quoteIdent rejects empty and over-64-character names', () => {
+  assert.throws(() => quoteIdent(''));
+  assert.throws(() => quoteIdent('x'.repeat(65)));
+  assert.throws(() => quoteIdent('😀'.repeat(65)));
+});
