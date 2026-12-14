@@ -1,0 +1,142 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { DbPool } from './drivers/types.js';
+import { METADATA_TIMEOUT_MS } from './drivers/mysql.js';
+import { METADATA_PAGE, SYSTEM_SCHEMAS, listSchemas, listObjects, describeTable } from './introspect.js';
+
+interface Call { sql: string; params: unknown[]; timeoutMs: number }
+function fakePool(respond: (sql: string) => unknown[]): { pool: DbPool; calls: Call[] } {
+  const calls: Call[] = [];
+  const pool = {
+    async query(sql: string, params: unknown[], timeoutMs: number) {
+      calls.push({ sql, params, timeoutMs });
+      return respond(sql);
+    },
+    serverVersion: () => '8.0.0',
+    async close() {},
+  } as unknown as DbPool;
+  return { pool, calls };
+}
+const n = (count: number, mk: (i: number) => unknown) => Array.from({ length: count }, (_, i) => mk(i));
+
+test('constants', () => {
+  assert.equal(METADATA_PAGE, 500);
+  assert.deepEqual([...SYSTEM_SCHEMAS], ['information_schema', 'mysql', 'performance_schema', 'sys']);
+});
+
+test('listSchemas: 501 rows -> 500 items and hasMore; offset echoed', async () => {
+  const { pool, calls } = fakePool(() => n(501, i => ({ name: `s${i}`, isSystem: 0 })));
+  const page = await listSchemas(pool, 1000);
+  assert.equal(page.items.length, 500);
+  assert.equal(page.hasMore, true);
+  assert.equal(page.offset, 1000);
+  assert.match(calls[0].sql, /LIMIT 501 OFFSET \?/);
+  assert.equal(calls[0].params.at(-1), 1000);
+});
+
+test('listSchemas: 500 rows -> hasMore false', async () => {
+  const { pool } = fakePool(() => n(500, i => ({ name: `s${i}`, isSystem: 0 })));
+  const page = await listSchemas(pool, 0);
+  assert.equal(page.items.length, 500);
+  assert.equal(page.hasMore, false);
+});
+
+test('listSchemas: system flag mapped; user schemas ordered before system ones; ordered by name', async () => {
+  const { pool, calls } = fakePool(() => [{ name: 'app', isSystem: 0 }, { name: 'mysql', isSystem: 1 }, { name: 'x', isSystem: '1' }]);
+  const page = await listSchemas(pool, 0);
+  assert.deepEqual(page.items, [
+    { name: 'app', system: false }, { name: 'mysql', system: true }, { name: 'x', system: true },
+  ]);
+  assert.match(calls[0].sql, /ORDER BY\s+SCHEMA_NAME IN \([^)]*\),\s*SCHEMA_NAME/);
+  assert.deepEqual(calls[0].params.slice(0, SYSTEM_SCHEMAS.length * 2), [...SYSTEM_SCHEMAS, ...SYSTEM_SCHEMAS]);
+  assert.equal(calls[0].timeoutMs, METADATA_TIMEOUT_MS);
+});
+
+test('listObjects: 501 rows -> 500 items and hasMore; 500 -> false; offset echoed', async () => {
+  const a = fakePool(() => n(501, i => ({ name: `t${i}` })));
+  const p1 = await listObjects(a.pool, 's', 'table', 500);
+  assert.equal(p1.items.length, 500);
+  assert.equal(p1.hasMore, true);
+  assert.equal(p1.offset, 500);
+  assert.deepEqual(p1.items[0], { name: 't0', kind: 'table' });
+  const b = fakePool(() => n(500, i => ({ name: `t${i}` })));
+  assert.equal((await listObjects(b.pool, 's', 'view', 0)).hasMore, false);
+});
+
+test('listObjects: identifiers are parameters, never SQL, never LIKE', async () => {
+  const weird = "we`ird 'name%_ü";
+  const { pool, calls } = fakePool(() => []);
+  await listObjects(pool, weird, 'table', 0);
+  assert.ok(calls[0].params.includes(weird));
+  assert.ok(!calls[0].sql.includes(weird));
+  assert.ok(!/LIKE/i.test(calls[0].sql));
+  assert.match(calls[0].sql, /LIMIT 501 OFFSET \?/);
+  assert.equal(calls[0].timeoutMs, METADATA_TIMEOUT_MS);
+});
+
+test('listObjects: stable paging needs ORDER BY TABLE_NAME', async () => {
+  const { pool, calls } = fakePool(() => []);
+  await listObjects(pool, 's', 'table', 0);
+  assert.match(calls[0].sql, /ORDER BY TABLE_NAME/);
+});
+
+test('listObjects: kind filters TABLE_TYPE', async () => {
+  const t = fakePool(() => []);
+  await listObjects(t.pool, 's', 'table', 0);
+  assert.match(t.calls[0].sql, /TABLE_TYPE = 'BASE TABLE'/);
+  const v = fakePool(() => []);
+  await listObjects(v.pool, 's', 'view', 0);
+  assert.match(v.calls[0].sql, /TABLE_TYPE = 'VIEW'/);
+});
+
+function describeResponder(over: { columns?: unknown[] } = {}) {
+  return (sql: string): unknown[] => {
+    if (sql.includes('information_schema.COLUMNS')) return over.columns ?? [
+      { name: 'id', type: 'int(11)', nullable: 'NO', columnKey: 'PRI', defaultValue: null },
+      { name: 'email', type: 'varchar(255)', nullable: 'YES', columnKey: 'UNI', defaultValue: 'x' },
+    ];
+    if (sql.includes('information_schema.STATISTICS')) return [
+      { name: 'PRIMARY', nonUnique: 0, column: 'id', seq: 1 },
+      { name: 'ab', nonUnique: 1, column: 'a', seq: 1 },
+      { name: 'ab', nonUnique: 1, column: 'b', seq: 2 },
+    ];
+    if (sql.includes('information_schema.KEY_COLUMN_USAGE')) return [
+      { name: 'fk1', column: 'org_id', refSchema: 'app', refTable: 'orgs', refColumn: 'id' },
+      { name: 'fk1', column: 'org_k', refSchema: 'app', refTable: 'orgs', refColumn: 'k' },
+    ];
+    return [];
+  };
+}
+
+test('describeTable: maps columns, indexes and foreign keys', async () => {
+  const { pool, calls } = fakePool(describeResponder());
+  const d = await describeTable(pool, 'app', 'users');
+  assert.deepEqual(d, {
+    columns: [
+      { name: 'id', type: 'int(11)', nullable: false, primaryKey: true, defaultValue: null },
+      { name: 'email', type: 'varchar(255)', nullable: true, primaryKey: false, defaultValue: 'x' },
+    ],
+    indexes: [
+      { name: 'PRIMARY', unique: true, columns: ['id'] },
+      { name: 'ab', unique: false, columns: ['a', 'b'] },
+    ],
+    foreignKeys: [{ name: 'fk1', columns: ['org_id', 'org_k'], refSchema: 'app', refTable: 'orgs', refColumns: ['id', 'k'] }],
+  });
+  const col = calls.find(c => c.sql.includes('information_schema.COLUMNS'))!;
+  assert.match(col.sql, /ORDER BY ORDINAL_POSITION/);
+  assert.match(col.sql, /COLUMN_TYPE/);
+  assert.deepEqual(col.params, ['app', 'users']);
+  const idx = calls.find(c => c.sql.includes('STATISTICS'))!;
+  assert.match(idx.sql, /ORDER BY [^;]*SEQ_IN_INDEX/);
+  const fk = calls.find(c => c.sql.includes('KEY_COLUMN_USAGE'))!;
+  assert.match(fk.sql, /REFERENCED_TABLE_NAME IS NOT NULL/);
+  for (const c of calls) {
+    assert.equal(c.timeoutMs, METADATA_TIMEOUT_MS);
+    assert.ok(!c.sql.includes('users') && !c.sql.includes("'app'"));
+  }
+});
+
+test('describeTable: no columns -> null', async () => {
+  const { pool } = fakePool(describeResponder({ columns: [] }));
+  assert.equal(await describeTable(pool, 'app', 'nope'), null);
+});
