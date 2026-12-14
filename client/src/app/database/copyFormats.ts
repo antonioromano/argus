@@ -79,6 +79,9 @@ function json(input: CopyInput): string {
 }
 
 /*
+ * The server's export writers (server/src/services/db/export/writers.ts) copy these rules so an
+ * export reads the same as Copy; shared/test-fixtures/db-copy-export-parity.json pins both.
+ *
  * SQL text assumes the server's default sql_mode (no NO_BACKSLASH_ESCAPES): a backslash is
  * written doubled. `'` is written doubled too, which closes no string in either mode, so the
  * quoting stays injection-safe under NO_BACKSLASH_ESCAPES; only backslashes would read doubled.

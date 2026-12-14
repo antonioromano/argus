@@ -147,6 +147,8 @@ function regexLiteral(file, name) {
 const DUPLICATED_REGEXES = [
   { name: 'FLAG_PATTERN', shared: 'client/src/settings-backup/parseSettingsFile.ts', server: 'server/src/routes/config.ts' },
   { name: 'COMMAND_PATTERN', shared: 'client/src/settings-backup/parseSettingsFile.ts', server: 'server/src/routes/config.ts' },
+  // Databases: an export writes the same SQL as Copy (shared/test-fixtures/db-copy-export-parity.json pins the rest).
+  { name: 'NUMBER_LITERAL', shared: 'client/src/app/database/copyFormats.ts', server: 'server/src/services/db/export/writers.ts' },
 ];
 
 const regexDrift = DUPLICATED_REGEXES.filter((r) => {

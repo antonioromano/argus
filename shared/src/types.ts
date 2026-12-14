@@ -2268,3 +2268,12 @@ export type DbResultEvent =
 export interface DbConsoleState { text: string; owner: string | null }
 export interface DbCellRequest { schema: string; table: string; column: string; key: Record<string, string | number | null> }
 export interface DbCellValue { kind: 'text' | 'binary'; value: string; bytes: number }
+
+// Export to a file (Plan 3b).
+export type DbExportFormat = 'csv' | 'tsv' | 'json' | 'jsonl' | 'sql' | 'markdown' | 'xlsx';
+/**
+ * `delimiter` and `quote` apply to CSV (one character each, not a line break). `nullAs` is how
+ * CSV, TSV, Markdown and XLSX write NULL; `dates: 'iso'` writes DATETIME and TIMESTAMP values
+ * as `YYYY-MM-DDTHH:MM:SS[.fff]` (no zone added).
+ */
+export interface DbExportOptions { format: DbExportFormat; delimiter: string; quote: string; headers: boolean; nullAs: 'empty' | 'NULL'; dates: 'asIs' | 'iso' }
