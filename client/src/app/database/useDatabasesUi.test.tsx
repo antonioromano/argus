@@ -27,7 +27,7 @@ const view = (id: string): DataSourceView => ({
 });
 const tab = (id: string, dataSourceId = 'a'): DbTab => ({ id, dataSourceId, kind: 'console', title: id, createdAt: 1 });
 const ws = (tabs: DbTab[], connected: string[] = []): DbWorkspace => ({
-  tabs, connections: connected.map((dataSourceId) => ({ dataSourceId, serverVersion: '8.0.36' })),
+  tabs, connections: connected.map((dataSourceId) => ({ dataSourceId, serverVersion: '8.0.36' })), owners: {},
 });
 
 function fakeSocket() {

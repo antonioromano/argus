@@ -1367,6 +1367,13 @@ export interface ClientToServerEvents {
   'ct:leave': (sessionId: string) => void;
   'ct:input': (payload: { sessionId: string; data: string }) => void;
   'ct:resize': (payload: { sessionId: string; cols: number; rows: number }) => void;
+  // Beta Databases (local, unexposed sockets only)
+  /** Run statements in a console (or the page query of a table tab). Results stream as `db:result` to this socket. */
+  'db:run': (req: DbRunRequest, ack: (a: DbRunAck) => void) => void;
+  /** Load the next page of one result of a run. */
+  'db:fetch-more': (req: DbFetchMoreRequest, ack: (a: DbSimpleAck) => void) => void;
+  /** Stop a run (KILL QUERY on a side connection). */
+  'db:cancel': (req: { tabId: string; runId: string }) => void;
 }
 
 /**
@@ -1470,6 +1477,8 @@ export interface ServerToClientEvents {
   'profiles:changed': () => void;
   /** Beta Databases: tabs or live connections changed; refetch the workspace. Room `db:local` only. */
   'db:changed': () => void;
+  /** Beta Databases: one step of a console / table-tab run. Sent to the issuing socket only. */
+  'db:result': (e: DbResultEvent) => void;
   /** Beta F13: a chain was created, removed, armed, disarmed or fired; refetch. */
   'chains:changed': () => void;
   // Companion terminal responses
@@ -2222,7 +2231,8 @@ export type DbTabKind = 'table' | 'console';
 export interface DbTab { id: string; dataSourceId: string; kind: DbTabKind; title: string; schema?: string; table?: string; createdAt: number }
 export interface DbOpenTabRequest { dataSourceId: string; kind: DbTabKind; schema?: string; table?: string }
 export interface DbConnectionState { dataSourceId: string; serverVersion: string }
-export interface DbWorkspace { tabs: DbTab[]; connections: DbConnectionState[] }
+/** `owners`: console tab id → id of the window that owns it (in memory on the server; lost on restart). */
+export interface DbWorkspace { tabs: DbTab[]; connections: DbConnectionState[]; owners: Record<string, string> }
 export interface DbPage<T> { items: T[]; offset: number; hasMore: boolean }
 export interface DbSchemaInfo { name: string; system: boolean }
 export type DbObjectKind = 'table' | 'view';
@@ -2231,3 +2241,26 @@ export interface DbColumnInfo { name: string; type: string; nullable: boolean; p
 export interface DbIndexInfo { name: string; unique: boolean; columns: string[] }
 export interface DbForeignKeyInfo { name: string; columns: string[]; refSchema: string; refTable: string; refColumns: string[] }
 export interface DbTableDetail { columns: DbColumnInfo[]; indexes: DbIndexInfo[]; foreignKeys: DbForeignKeyInfo[] }
+
+// Consoles and result grids (the `db:run` / `db:result` protocol).
+/** A cell the server didn't send as a plain value: text over 64 KB, or any binary value (hex preview). */
+export interface DbCellLong { kind: 'text' | 'binary'; preview: string; bytes: number; truncated: boolean }
+export type DbCell = string | number | null | DbCellLong;
+export interface DbResultColumn { name: string; type: string; schema: string; table: string; orgName: string; primaryKey: boolean; numeric: boolean }
+export interface DbRunRequest { tabId: string; windowId: string; runId: string; statements?: string[]; confirmed?: boolean }
+export type DbRunAck =
+  | { ok: true }
+  | { ok: false; error: string }
+  | { ok: false; confirm: { target: string; statements: string[] } };
+export interface DbFetchMoreRequest { tabId: string; runId: string; index: number }
+export type DbSimpleAck = { ok: true } | { ok: false; error: string };
+export type DbResultEvent =
+  | { runId: string; index: number; type: 'columns'; sql: string; columns: DbResultColumn[] }
+  | { runId: string; index: number; type: 'rows'; offset: number; rows: DbCell[][] }
+  | { runId: string; index: number; type: 'done'; rowCount: number; hasMore: boolean; elapsedMs: number }
+  | { runId: string; index: number; type: 'ok'; affectedRows: number; info: string; elapsedMs: number }
+  | { runId: string; index: number; type: 'error'; message: string }
+  | { runId: string; type: 'end'; cancelled: boolean };
+export interface DbConsoleState { text: string; owner: string | null }
+export interface DbCellRequest { schema: string; table: string; column: string; key: Record<string, string | number | null> }
+export interface DbCellValue { kind: 'text' | 'binary'; value: string; bytes: number }

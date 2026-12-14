@@ -316,7 +316,7 @@ test('flag off and exposed requests never reach a pool or the tab store', async 
 
 test('GET /workspace lists tabs and live connections', async () => {
   saved();
-  assert.deepEqual(await (await call('GET', '/workspace')).json(), { tabs: [], connections: [] });
+  assert.deepEqual(await (await call('GET', '/workspace')).json(), { tabs: [], connections: [], owners: {} });
   await call('POST', '/abc/connect');
   await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'app', table: 'users' });
   const ws = await (await call('GET', '/workspace')).json();

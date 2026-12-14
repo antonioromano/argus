@@ -104,6 +104,8 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     const body: DbWorkspace = {
       tabs: tabs.list().filter((t) => service.get(t.dataSourceId)),
       connections: connections.state(),
+      // Console ownership arrives with the console service; none until then.
+      owners: {},
     };
     res.json(body);
   }));
