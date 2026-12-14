@@ -28,11 +28,13 @@ export async function listSchemas(pool: DbPool, offset: number): Promise<DbPage<
 }
 
 export async function listObjects(pool: DbPool, schema: string, kind: DbObjectKind, offset: number): Promise<DbPage<DbObjectInfo>> {
-  const type = kind === 'view' ? 'VIEW' : 'BASE TABLE';
+  // Fixed literals, never input. MySQL 8 reports information_schema's own
+  // tables as SYSTEM VIEW; without it that schema's folders would be empty.
+  const types = kind === 'view' ? "'VIEW', 'SYSTEM VIEW'" : "'BASE TABLE'";
   const rows = await pool.query<{ name: string }>(
     `SELECT TABLE_NAME AS name
        FROM information_schema.TABLES
-      WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = '${type}'
+      WHERE TABLE_SCHEMA = ? AND TABLE_TYPE IN (${types})
       ORDER BY TABLE_NAME
       LIMIT ${METADATA_PAGE + 1} OFFSET ?`,
     [schema, offset],
@@ -49,7 +51,7 @@ export async function describeTable(pool: DbPool, schema: string, table: string)
          FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
         ORDER BY ORDINAL_POSITION`, p, METADATA_TIMEOUT_MS),
-    pool.query<{ name: string; nonUnique: number | string; column: string; seq: number | string }>(
+    pool.query<{ name: string; nonUnique: number | string; column: string | null; seq: number | string }>(
       `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique, COLUMN_NAME AS \`column\`, SEQ_IN_INDEX AS seq
          FROM information_schema.STATISTICS
         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
@@ -74,7 +76,8 @@ export async function describeTable(pool: DbPool, schema: string, table: string)
   const indexes = new Map<string, DbIndexInfo>();
   for (const r of [...idx].sort((a, b) => Number(a.seq) - Number(b.seq))) {
     const cur = indexes.get(r.name) ?? { name: String(r.name), unique: Number(r.nonUnique) === 0, columns: [] };
-    cur.columns.push(String(r.column));
+    // A functional key part (MySQL 8) has no column. EXPRESSION isn't selected: 5.7 has no such column.
+    cur.columns.push(r.column == null ? '(expression)' : String(r.column));
     indexes.set(r.name, cur);
   }
   const foreignKeys = new Map<string, DbForeignKeyInfo>();

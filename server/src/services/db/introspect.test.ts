@@ -83,10 +83,12 @@ test('listObjects: stable paging needs ORDER BY TABLE_NAME', async () => {
 test('listObjects: kind filters TABLE_TYPE', async () => {
   const t = fakePool(() => []);
   await listObjects(t.pool, 's', 'table', 0);
-  assert.match(t.calls[0].sql, /TABLE_TYPE = 'BASE TABLE'/);
+  assert.match(t.calls[0].sql, /TABLE_TYPE IN \('BASE TABLE'\)/);
   const v = fakePool(() => []);
   await listObjects(v.pool, 's', 'view', 0);
-  assert.match(v.calls[0].sql, /TABLE_TYPE = 'VIEW'/);
+  // MySQL 8 lists information_schema's own tables as SYSTEM VIEW: they belong in Views.
+  assert.match(v.calls[0].sql, /TABLE_TYPE IN \('VIEW', 'SYSTEM VIEW'\)/);
+  assert.doesNotMatch(t.calls[0].sql, /SYSTEM VIEW/);
 });
 
 function describeResponder(over: { columns?: unknown[] } = {}) {
@@ -139,4 +141,15 @@ test('describeTable: maps columns, indexes and foreign keys', async () => {
 test('describeTable: no columns -> null', async () => {
   const { pool } = fakePool(describeResponder({ columns: [] }));
   assert.equal(await describeTable(pool, 'app', 'nope'), null);
+});
+
+test('describeTable: a functional index part (MySQL 8, COLUMN_NAME NULL) shows as (expression)', async () => {
+  const base = describeResponder();
+  const { pool, calls } = fakePool((sql) => (sql.includes('information_schema.STATISTICS')
+    ? [{ name: 'fx', nonUnique: 1, column: 'a', seq: 1 }, { name: 'fx', nonUnique: 1, column: null, seq: 2 }]
+    : base(sql)));
+  const d = await describeTable(pool, 'app', 'users');
+  assert.deepEqual(d?.indexes, [{ name: 'fx', unique: false, columns: ['a', '(expression)'] }]);
+  // EXPRESSION doesn't exist on 5.7: never selected.
+  assert.doesNotMatch(calls.find(c => c.sql.includes('STATISTICS'))!.sql, /EXPRESSION/);
 });
