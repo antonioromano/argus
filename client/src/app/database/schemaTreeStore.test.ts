@@ -29,6 +29,18 @@ function fakes(over: Partial<SchemaTreeFetchers> = {}) {
 }
 
 describe('SchemaTreeStore', () => {
+  it('describe loads a table detail once without expanding it, and again after an error', async () => {
+    const f = fakes({ table: vi.fn<SchemaTreeFetchers['table']>().mockRejectedValueOnce(new Error('x')).mockResolvedValue(detail) });
+    const store = new SchemaTreeStore(f);
+    await store.describe('app', 't');
+    expect(store.getSnapshot().tables[tableKey('app', 't')]).toMatchObject({ status: 'error' });
+    await store.describe('app', 't');
+    await store.describe('app', 't');
+    expect(f.table).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().tables[tableKey('app', 't')]).toEqual({ status: 'ready', data: detail });
+    expect(store.getSnapshot().expanded.size).toBe(0);
+  });
+
   it('loads the root once', async () => {
     const f = fakes();
     const store = new SchemaTreeStore(f);

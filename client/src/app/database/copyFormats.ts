@@ -3,7 +3,13 @@ import type { DbResultColumn } from '@argus/shared';
 
 export type CopyFormat = 'tsv' | 'csv' | 'json' | 'markdown' | 'sql-insert' | 'sql-update' | 'lines';
 export type CopyValue = string | number | null | { binaryHex: string };
-export interface CopyInput { columns: DbResultColumn[]; rows: CopyValue[][]; headers: boolean }
+export interface CopyInput {
+  columns: DbResultColumn[];
+  rows: CopyValue[][];
+  headers: boolean;
+  /** SQL UPDATE only: the table's full primary key (column names), from its table detail. */
+  primaryKey?: readonly string[];
+}
 
 const MAX_IDENT_CHARS = 64;
 
@@ -72,17 +78,25 @@ function json(input: CopyInput): string {
   return JSON.stringify(input.rows.map((row) => Object.fromEntries(names.map((n, i) => [n, jsonValue(row[i] ?? null)]))), null, 2);
 }
 
-const NUMBER_LITERAL = /^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+/*
+ * SQL text assumes the server's default sql_mode (no NO_BACKSLASH_ESCAPES): a backslash is
+ * written doubled. `'` is written doubled too, which closes no string in either mode, so the
+ * quoting stays injection-safe under NO_BACKSLASH_ESCAPES; only backslashes would read doubled.
+ */
 
-/** A value as a MySQL literal. Numbers stay bare only in a numeric column and only as a plain literal. */
+const NUMBER_LITERAL = /^-?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+const HEX = /^[0-9a-f]*$/i;
+
+/** A value as a MySQL literal. Numbers stay bare only in a numeric column, as a finite plain literal. */
 function sqlValue(v: CopyValue, column: DbResultColumn): string {
   if (v === null) return 'NULL';
   if (typeof v === 'object') {
     const hex = hexDigits(v);
+    if (!HEX.test(hex)) throw new Error('A binary value isn’t hex, so it can’t be written as SQL.');
     return hex ? '0x' + hex : "X''";
   }
   const s = String(v);
-  if (column.numeric && NUMBER_LITERAL.test(s)) return s;
+  if (column.numeric && NUMBER_LITERAL.test(s) && Number.isFinite(Number(s))) return s;
   return "'" + s.replace(/\\/g, '\\\\').replace(/'/g, "''") + "'";
 }
 
@@ -108,13 +122,14 @@ function sqlInsert(input: CopyInput): string {
 }
 
 function sqlUpdate(input: CopyInput): string {
-  const src = sourceTable(input.columns);
-  if (!src || !canCopyAsUpdate(input.columns)) return '';
-  const target = tableRef(src);
+  const plan = canCopyAsUpdate(input.columns, input.columns.map((_, i) => i), input.primaryKey ?? null);
+  if (!plan.ok) throw new Error(`Not copied as SQL UPDATE: ${plan.reason}`);
+  const target = tableRef(sourceTable(input.columns)!);
+  const key = new Set(input.primaryKey);
   const assign = (row: CopyValue[], keys: boolean, sep: string) =>
     input.columns
       .map((c, i) => [c, i] as const)
-      .filter(([c]) => c.primaryKey === keys)
+      .filter(([c]) => key.has(c.orgName) === keys)
       .map(([c, i]) => `${quoteIdent(c.orgName)} = ${sqlValue(row[i] ?? null, c)}`)
       .join(sep);
   return input.rows.map((row) => `UPDATE ${target} SET ${assign(row, false, ', ')} WHERE ${assign(row, true, ' AND ')};`).join('\n');
@@ -139,15 +154,43 @@ export function formatCopy(format: CopyFormat, input: CopyInput): string {
   }
 }
 
+/** canCopyAsUpdate's reason when no primary key was given; callers may say why instead. */
+export const PRIMARY_KEY_NOT_LOADED = 'The table’s primary key isn’t loaded';
+
+export type UpdatePlan = { ok: true; cols: number[] } | { ok: false; reason: string };
+
+const sameSource = (a: DbResultColumn, b: DbResultColumn) =>
+  a.table === b.table && a.schema === b.schema && a.tableAlias === b.tableAlias;
+
 /**
- * Whether the selected columns can be copied as UPDATE statements: they all come from one
- * table under one alias, each column at most once, with at least one primary-key column of
- * that table (the WHERE) and at least one other column (the SET).
+ * Whether the selected columns can be copied as UPDATE statements, and which result columns
+ * to copy: the selected ones to SET, then the table's whole primary key for the WHERE.
+ *
+ * `primaryKey` is the table's full key from its table detail (null: not loaded); the result's
+ * own primaryKey flags are not trusted for this. The selected columns must all come from one
+ * table under one alias, each at most once, with at least one outside the key. Every key column
+ * must be in the result exactly once under that same alias (as fullValue.ts matches them),
+ * selected or not. A WHERE that misses part of a composite key would update many rows.
  */
-export function canCopyAsUpdate(columns: DbResultColumn[]): boolean {
-  if (!sourceTable(columns)) return false;
-  if (new Set(columns.map((c) => c.orgName)).size !== columns.length) return false;
-  return columns.some((c) => c.primaryKey) && columns.some((c) => !c.primaryKey);
+export function canCopyAsUpdate(columns: readonly DbResultColumn[], selected: readonly number[], primaryKey: readonly string[] | null): UpdatePlan {
+  const picked = selected.map((i) => columns[i]).filter((c): c is DbResultColumn => c !== undefined);
+  if (picked.length === 0) return { ok: false, reason: 'Select a column to set' };
+  if (!sourceTable(picked)) return { ok: false, reason: 'Needs columns from one table' };
+  if (primaryKey === null) return { ok: false, reason: PRIMARY_KEY_NOT_LOADED };
+  if (primaryKey.length === 0) return { ok: false, reason: 'The table has no primary key' };
+  const src = picked[0]!;
+  const keyCols: number[] = [];
+  for (const name of primaryKey) {
+    const at = columns.flatMap((c, i) => (sameSource(c, src) && c.orgName === name ? [i] : []));
+    if (at.length === 0) return { ok: false, reason: `The primary key column \`${name}\` isn’t in the result` };
+    if (at.length > 1) return { ok: false, reason: `The primary key column \`${name}\` is in the result twice` };
+    keyCols.push(at[0]!);
+  }
+  const key = new Set(primaryKey);
+  const set = selected.filter((i) => !key.has(columns[i]!.orgName));
+  if (set.length === 0) return { ok: false, reason: 'Select a column outside the primary key' };
+  if (new Set(set.map((i) => columns[i]!.orgName)).size !== set.length) return { ok: false, reason: 'A column is selected twice' };
+  return { ok: true, cols: [...set, ...keyCols] };
 }
 
 /** The columns' names, one per line, for "Copy column name(s)". */

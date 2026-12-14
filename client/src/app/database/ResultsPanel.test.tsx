@@ -6,6 +6,8 @@ import { ResultsPanel } from './ResultsPanel.js';
 import { fullValueRequest } from './fullValue.js';
 import { EMPTY_RUN, type RunState, type RunStore, type StatementResult } from './runStore.js';
 import { contributedCommands } from '../../commands/registry.js';
+import { tableKey, type SchemaTreeState, type TreeLoad } from './schemaTreeStore.js';
+import type { DbTableDetail } from '@argus/shared';
 
 const mocks = vi.hoisted(() => ({ fetchCell: vi.fn(), toastError: vi.fn(), pushToast: vi.fn() }));
 vi.mock('../../services/api.js', async (orig) => ({
@@ -64,8 +66,24 @@ afterEach(() => {
   if (realOffset.height) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', realOffset.height);
 });
 
-function render(store: ReturnType<typeof fakeStore>, visible?: boolean) {
-  act(() => root.render(<ResultsPanel dataSourceId="ds1" store={store as unknown as RunStore} visible={visible} />));
+/** A schema-tree double: table details the test sets, and a spy for describe. */
+function fakeTree(tables: Record<string, TreeLoad<DbTableDetail>> = {}) {
+  const listeners = new Set<() => void>();
+  let s = { expanded: new Set(), schemas: { status: 'idle' }, objects: {}, tables } as SchemaTreeState;
+  return {
+    getSnapshot: () => s,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+    describe: vi.fn((): Promise<void> => Promise.resolve()),
+    setTable(key: string, load: TreeLoad<DbTableDetail>) { s = { ...s, tables: { ...s.tables, [key]: load } }; for (const fn of [...listeners]) fn(); },
+  };
+}
+const detail = (...pk: string[]): TreeLoad<DbTableDetail> => ({
+  status: 'ready',
+  data: { columns: pk.map((name) => ({ name, type: 'INT', nullable: false, primaryKey: true, defaultValue: null })), indexes: [], foreignKeys: [] },
+});
+
+function render(store: ReturnType<typeof fakeStore>, visible?: boolean, tree?: ReturnType<typeof fakeTree>) {
+  act(() => root.render(<ResultsPanel dataSourceId="ds1" store={store as unknown as RunStore} visible={visible} tree={tree} />));
 }
 const tabs = () => [...container.querySelectorAll<HTMLElement>('[role="tab"]')];
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(label));
@@ -311,12 +329,76 @@ describe('ResultsPanel copy', () => {
     expect(copy().text).toBe('x,1');
   });
 
-  it('SQL UPDATE is offered with the primary key and a column to set', () => {
-    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'O’Brien']] })])));
+  const updateItem = () => menuItems().find((b) => b.textContent === 'SQL UPDATE')!;
+  /** The tooltip text a menu item carries (Tooltip sets it as the trigger's aria-description). */
+  const tooltipOf = (el: HTMLElement) => el.getAttribute('aria-description') ?? '';
+
+  it('SQL UPDATE is offered with the table’s whole primary key', () => {
+    const tree = fakeTree({ [tableKey('s', 't')]: detail('id') });
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'O’Brien']] })])), true, tree);
     openCopyMenu();
-    act(() => menuItems().find((b) => b.textContent === 'SQL UPDATE')!.click());
+    act(() => updateItem().click());
     press(gutters()[0]!);
     expect(copy().text).toBe("UPDATE `s`.`t` SET `name` = 'O’Brien' WHERE `id` = 1;");
+  });
+
+  it('an unselected key column that is in the result still makes the WHERE', () => {
+    localStorage.setItem('argus.dbCopy', JSON.stringify({ format: 'sql-update', headers: true }));
+    const tree = fakeTree({ [tableKey('s', 't')]: detail('id') });
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])), true, tree);
+    press(container.querySelectorAll('[role="gridcell"]')[1]!);
+    expect(copy().text).toBe("UPDATE `s`.`t` SET `name` = 'a' WHERE `id` = 1;");
+  });
+
+  it('a composite key with a column missing from the result is refused, with the reason', () => {
+    localStorage.setItem('argus.dbCopy', JSON.stringify({ format: 'sql-update', headers: true }));
+    const a = colDef('a', { primaryKey: true, numeric: true, type: 'INT' });
+    const tree = fakeTree({ [tableKey('s', 't')]: detail('a', 'b') });
+    render(fakeStore(run([result(0, { columns: [a, name], rows: [[1, 'x']] })])), true, tree);
+    press(gutters()[0]!);
+    const { text } = copy();
+    expect(text).toBeUndefined();
+    expect(mocks.pushToast).toHaveBeenCalledWith(expect.stringContaining('`b`'), 'warn');
+    openCopyMenu();
+    expect(updateItem().disabled).toBe(true);
+    expect(tooltipOf(updateItem())).toContain('The primary key column `b` isn’t in the result');
+  });
+
+  it('a self-join is refused', () => {
+    const tree = fakeTree({ [tableKey('s', 't')]: detail('id') });
+    const cols = [colDef('id', { primaryKey: true, type: 'INT', tableAlias: 'a' }), colDef('name', { tableAlias: 'a' }), colDef('id', { primaryKey: true, type: 'INT', tableAlias: 'b' }), colDef('name', { tableAlias: 'b' })];
+    render(fakeStore(run([result(0, { columns: cols, rows: [[1, 'x', 2, 'y']] })])), true, tree);
+    openCopyMenu();
+    expect(updateItem().disabled).toBe(true);
+    expect(tooltipOf(updateItem())).toContain('Needs columns from one table');
+  });
+
+  it('asks the tree for the table detail and says so until it is loaded', () => {
+    const tree = fakeTree();
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])), true, tree);
+    expect(tree.describe).not.toHaveBeenCalled();
+    openCopyMenu();
+    expect(tree.describe).toHaveBeenCalledWith('s', 't');
+    expect(updateItem().disabled).toBe(true);
+    act(() => tree.setTable(tableKey('s', 't'), { status: 'loading' }));
+    expect(tooltipOf(updateItem())).toContain('Loading the table’s primary key');
+    act(() => tree.setTable(tableKey('s', 't'), detail('id')));
+    expect(updateItem().disabled).toBe(false);
+  });
+
+  it('without a schema tree SQL UPDATE stays off', () => {
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])));
+    openCopyMenu();
+    expect(updateItem().disabled).toBe(true);
+  });
+
+  it('a binary value that isn’t hex toasts instead of copying SQL', () => {
+    localStorage.setItem('argus.dbCopy', JSON.stringify({ format: 'sql-insert', headers: true }));
+    const bin: DbCell = { kind: 'binary', preview: "0x00'); DROP", bytes: 4, truncated: false };
+    render(fakeStore(run([result(0, { columns: [id, colDef('b', { type: 'BLOB' })], rows: [[1, bin]] })])));
+    press(gutters()[0]!);
+    expect(copy().text).toBeUndefined();
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.any(Error), 'Couldn’t copy as SQL INSERT');
   });
 
   it('a column name SQL can’t hold is caught: the item is off and a copy in that format toasts', () => {
@@ -327,6 +409,17 @@ describe('ResultsPanel copy', () => {
     const { ev, text } = copy();
     expect(ev.defaultPrevented).toBe(true);
     expect(text).toBeUndefined();
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.any(Error), 'Couldn’t copy as SQL INSERT');
+    openCopyMenu();
+    expect(menuItems().find((b) => b.textContent === 'SQL INSERT')!.disabled).toBe(true);
+  });
+
+  it('a column alias over 64 characters is caught the same way', () => {
+    localStorage.setItem('argus.dbCopy', JSON.stringify({ format: 'sql-insert', headers: true }));
+    const expr = colDef('x'.repeat(65), { table: '', orgName: '', schema: '' });
+    render(fakeStore(run([result(0, { columns: [expr], rows: [['1']] })])));
+    press(gutters()[0]!);
+    expect(copy().text).toBeUndefined();
     expect(mocks.toastError).toHaveBeenCalledWith(expect.any(Error), 'Couldn’t copy as SQL INSERT');
     openCopyMenu();
     expect(menuItems().find((b) => b.textContent === 'SQL INSERT')!.disabled).toBe(true);

@@ -63,6 +63,9 @@ export function DatabaseSurface({
   onSelectTab, onCloseTab, onOpenTable, onNewConsole, tree = { state: 'live' },
 }: DatabaseSurfaceProps) {
   useOverlaySuppression('all');
+  // Copy as SQL UPDATE reads table keys from the tree; a disconnected source's tree loads
+  // nothing (a load would quietly reconnect).
+  const detailTree = tree.state === 'live' ? treeStore : undefined;
   // Consoles visited while on this surface, in visit order; a closed one drops out.
   const [visited, setVisited] = useState<readonly string[]>([]);
   let mounted = visited.filter((id) => tabs.some((t) => t.id === id && t.kind === 'console'));
@@ -128,7 +131,7 @@ export function DatabaseSurface({
         </aside>
         <div className="argus-db-tab-body" role="tabpanel" aria-label={activeTab.title}>
           {isTable && (
-            <TableTab key={activeTab.id} tab={activeTab} dataSource={dataSource} store={storeFor(activeTab.id)} paused={tree.state === 'idle'} />
+            <TableTab key={activeTab.id} tab={activeTab} dataSource={dataSource} store={storeFor(activeTab.id)} paused={tree.state === 'idle'} tree={detailTree} />
           )}
           {mounted.map((id) => {
             const tab = tabs.find((t) => t.id === id);
@@ -137,7 +140,11 @@ export function DatabaseSurface({
             const shown = id === activeTab.id;
             return (
               <div key={id} className="argus-db-console-slot" data-testid="db-console-slot" data-hidden={!shown || undefined} inert={!shown || undefined}>
-                <ConsoleTab tab={tab} dataSource={ds} owner={owners[id]} store={storeFor(id)} windowId={windowId} visible={shown} />
+                <ConsoleTab
+                  tab={tab} dataSource={ds} owner={owners[id]} store={storeFor(id)} windowId={windowId} visible={shown}
+                  // treeStore is the active source's tree: a console of another source gets none.
+                  tree={ds.id === dataSource.id ? detailTree : undefined}
+                />
               </div>
             );
           })}

@@ -115,39 +115,87 @@ describe('sql formats quote identifiers and values', () => {
   });
 
   it('UPDATE sets the non-key columns where the key matches', () => {
-    expect(formatCopy('sql-update', input(cols, rows.slice(0, 1)))).toBe(
+    expect(formatCopy('sql-update', { ...input(cols, rows.slice(0, 1)), primaryKey: ['id'] })).toBe(
       "UPDATE `my db`.`we``ird` SET `name` = 'O''Brien', `note` = 'back\\\\slash', `blob` = 0xCAFE, `code` = '9007199254740993' WHERE `id` = 9007199254740993;",
     );
   });
 
   it('UPDATE joins a composite key with AND', () => {
     const c = [col('a', { primaryKey: true, numeric: true }), col('b', { primaryKey: true }), col('v')];
-    expect(formatCopy('sql-update', input(c, [[1, 'k', null]]))).toBe("UPDATE `app`.`users` SET `v` = NULL WHERE `a` = 1 AND `b` = 'k';");
+    expect(formatCopy('sql-update', { ...input(c, [[1, 'k', null]]), primaryKey: ['a', 'b'] })).toBe("UPDATE `app`.`users` SET `v` = NULL WHERE `a` = 1 AND `b` = 'k';");
+  });
+
+  it('UPDATE throws instead of writing a WHERE that misses part of the key', () => {
+    const c = [col('a', { primaryKey: true, numeric: true }), col('v')];
+    expect(() => formatCopy('sql-update', { ...input(c, [[1, 'x']]), primaryKey: ['a', 'b'] })).toThrow(/`b`/);
+    expect(() => formatCopy('sql-update', input(c, [[1, 'x']]))).toThrow();
+  });
+
+  it('binary values must be hex to reach SQL', () => {
+    const b = [col('b', { type: 'BLOB' })];
+    expect(formatCopy('sql-insert', input(b, [[{ binaryHex: 'aBc0' }]]))).toBe('INSERT INTO `app`.`users` (`b`) VALUES (0xaBc0);');
+    expect(() => formatCopy('sql-insert', input(b, [[{ binaryHex: "0x00'); DROP TABLE t; --" }]]))).toThrow();
+    expect(() => formatCopy('sql-insert', input(b, [[{ binaryHex: '0xzz' }]]))).toThrow();
+  });
+
+  it('a numeric column keeps only finite plain literals bare', () => {
+    const n = [col('n', { numeric: true })];
+    expect(formatCopy('sql-insert', input(n, [['-1.5e3']]))).toBe('INSERT INTO `app`.`users` (`n`) VALUES (-1.5e3);');
+    expect(formatCopy('sql-insert', input(n, [['1e999']]))).toBe("INSERT INTO `app`.`users` (`n`) VALUES ('1e999');");
+    expect(formatCopy('sql-insert', input(n, [['0x10']]))).toBe("INSERT INTO `app`.`users` (`n`) VALUES ('0x10');");
+  });
+
+  it('INSERT throws for a name SQL can’t hold on the `result` path', () => {
+    expect(() => formatCopy('sql-insert', input(text('x'.repeat(65)), [[1]]))).toThrow(/64/);
+    expect(() => formatCopy('sql-insert', input(text(''), [[1]]))).toThrow(/empty/);
   });
 });
 
 describe('canCopyAsUpdate', () => {
-  it('true for one table with a key column and something to set', () => {
-    expect(canCopyAsUpdate([col('id', { primaryKey: true }), col('name')])).toBe(true);
+  // users(a, b) has a composite primary key; v is a plain column.
+  const a = col('a', { primaryKey: true, numeric: true });
+  const b = col('b', { primaryKey: true });
+  const v = col('v');
+  const pk = ['a', 'b'];
+
+  it('takes the whole key, selected or not, after the columns to set', () => {
+    expect(canCopyAsUpdate([a, b, v], [0, 1, 2], pk)).toEqual({ ok: true, cols: [2, 0, 1] });
+    // Only v selected: a and b are in the result, so the WHERE can still use them.
+    expect(canCopyAsUpdate([a, v, b], [1], pk)).toEqual({ ok: true, cols: [1, 0, 2] });
   });
 
-  it('false for a join (two tables)', () => {
-    expect(canCopyAsUpdate([col('id', { primaryKey: true }), col('total', { table: 'orders', tableAlias: 'orders' })])).toBe(false);
+  it('refuses a composite key with one column missing from the result', () => {
+    const plan = canCopyAsUpdate([a, v], [0, 1], pk);
+    expect(plan.ok).toBe(false);
+    expect(!plan.ok && plan.reason).toContain('`b`');
   });
 
-  it('false for a self-join (one table, two aliases)', () => {
-    expect(canCopyAsUpdate([col('id', { primaryKey: true, tableAlias: 'a' }), col('name', { tableAlias: 'b' })])).toBe(false);
+  it('refuses a key column whose result column is a different alias (self-join)', () => {
+    const otherB = col('b', { primaryKey: true, tableAlias: 'u2' });
+    expect(canCopyAsUpdate([a, otherB, v], [2], pk).ok).toBe(false);
+    expect(canCopyAsUpdate([a, b, col('v', { tableAlias: 'u2' })], [1, 2], pk).ok).toBe(false);
   });
 
-  it('false without a key column', () => {
-    expect(canCopyAsUpdate([col('name'), col('email')])).toBe(false);
+  it('refuses a join (two tables)', () => {
+    expect(canCopyAsUpdate([a, b, col('total', { table: 'orders', tableAlias: 'orders' })], [0, 2], pk).ok).toBe(false);
   });
 
-  it('false for computed columns, nothing to set, or a column twice', () => {
-    expect(canCopyAsUpdate(text('a'))).toBe(false);
-    expect(canCopyAsUpdate([col('id', { primaryKey: true })])).toBe(false);
-    expect(canCopyAsUpdate([col('id', { primaryKey: true }), col('name'), col('name2', { orgName: 'name' })])).toBe(false);
-    expect(canCopyAsUpdate([])).toBe(false);
+  it('refuses without the key loaded, or a table without one', () => {
+    expect(canCopyAsUpdate([a, b, v], [2], null).ok).toBe(false);
+    expect(canCopyAsUpdate([a, b, v], [2], []).ok).toBe(false);
+  });
+
+  it('refuses a key column twice, nothing to set, computed columns, an empty selection', () => {
+    expect(canCopyAsUpdate([a, b, b, v], [3], pk).ok).toBe(false);
+    expect(canCopyAsUpdate([a, b, v], [0, 1], pk).ok).toBe(false);
+    expect(canCopyAsUpdate([a, b, v, col('v2', { orgName: 'v' })], [2, 3], pk).ok).toBe(false);
+    expect(canCopyAsUpdate(text('x'), [0], ['x']).ok).toBe(false);
+    expect(canCopyAsUpdate([a, b, v], [], pk).ok).toBe(false);
+  });
+
+  it('ignores the result’s primaryKey flags: the table detail decides', () => {
+    const flaggedV = col('v', { primaryKey: true });
+    expect(canCopyAsUpdate([col('a'), col('b'), flaggedV], [2], pk)).toEqual({ ok: true, cols: [2, 0, 1] });
   });
 });
 

@@ -22,6 +22,8 @@ export interface CopyCellsInput {
   cols?: readonly number[];
   format: CopyFormat;
   headers: boolean;
+  /** SQL UPDATE only: the table's full primary key (see canCopyAsUpdate). */
+  primaryKey?: readonly string[];
 }
 
 type FetchCell = (dataSourceId: string, req: DbCellRequest) => Promise<DbCellValue>;
@@ -49,7 +51,7 @@ const fetched = (v: DbCellValue): CopyValue => (v.kind === 'binary' ? { binaryHe
 const colsOf = (input: CopyCellsInput) => input.cols ?? input.columns.map((_, i) => i);
 
 function format(input: CopyCellsInput, cols: readonly number[], values: CopyValue[][]): string {
-  return formatCopy(input.format, { columns: cols.map((c) => input.columns[c]!), rows: values, headers: input.headers });
+  return formatCopy(input.format, { columns: cols.map((c) => input.columns[c]!), rows: values, headers: input.headers, primaryKey: input.primaryKey });
 }
 
 /** The copy text now, or null when a selected value is cut short and must be fetched first. */

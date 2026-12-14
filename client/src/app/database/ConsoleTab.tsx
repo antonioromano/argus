@@ -11,7 +11,7 @@ import { useRegisterCommands } from '../../commands/registry.js';
 import type { Command } from '../../commands/types.js';
 import { toastError } from '../../errors/toastError.js';
 import { formatCombo } from '../../keyboard/combo.js';
-import { ResultsPanel } from './ResultsPanel.js';
+import { ResultsPanel, type TableDetails } from './ResultsPanel.js';
 import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
 import { splitSql, statementAt } from './sqlStatements.js';
@@ -68,9 +68,11 @@ interface ConsoleTabProps {
    * so only the visible one claims, contributes palette commands and shows its sheet. Default true.
    */
   visible?: boolean;
+  /** The data source's schema tree: Copy as SQL UPDATE reads table keys from it. */
+  tree?: TableDetails;
 }
 
-export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = true }: ConsoleTabProps) {
+export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = true, tree }: ConsoleTabProps) {
   const saved = useConsoleText(tab.id, windowId, owner);
   const { text, setText, claim, flush } = saved;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -207,7 +209,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
       </Row>
       <div className="argus-db-console-editor">{editor}</div>
       <div className="argus-db-console-results">
-        <ResultsPanel dataSourceId={dataSource.id} store={store} visible={visible} />
+        <ResultsPanel dataSourceId={dataSource.id} store={store} visible={visible} tree={tree} />
       </div>
       <AlertSheet
         isOpen={!!pending && visible}

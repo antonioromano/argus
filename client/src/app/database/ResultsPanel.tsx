@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, ChevronDown, ClipboardCopy, Rows3 } from 'lucide-react';
 import type { DbResultColumn } from '@argus/shared';
@@ -14,10 +14,11 @@ import type { Command } from '../../commands/types.js';
 import { CellViewer } from './CellViewer.js';
 import { ResultGrid } from './ResultGrid.js';
 import { copyCells, copyTextNow, selectedData, type CopyCellsInput } from './copyCells.js';
-import { canCopyAsUpdate, columnNames, formatCopy, type CopyFormat } from './copyFormats.js';
+import { canCopyAsUpdate, columnNames, formatCopy, PRIMARY_KEY_NOT_LOADED, type CopyFormat, type UpdatePlan } from './copyFormats.js';
 import { fullValueRequest } from './fullValue.js';
 import type { GridSelection } from './gridSelection.js';
 import type { RunStore, StatementResult } from './runStore.js';
+import { tableKey, type SchemaTreeState, type SchemaTreeStore } from './schemaTreeStore.js';
 import { COPY_FORMATS, useCopyPrefs } from './useCopyPrefs.js';
 
 /*
@@ -45,7 +46,16 @@ function tabLabel(r: StatementResult, i: number): string {
 /** The open cell: which result, and where in its (unsorted) rows. */
 interface Open { runId: string | null; index: number; row: number; col: number }
 
-export function ResultsPanel({ dataSourceId, store, visible = true }: { dataSourceId: string; store: RunStore; visible?: boolean }) {
+/** Where Copy as SQL UPDATE finds a table's primary key: the data source's schema tree. */
+export type TableDetails = Pick<SchemaTreeStore, 'getSnapshot' | 'subscribe' | 'describe'>;
+
+export function ResultsPanel({ dataSourceId, store, visible = true, tree }: {
+  dataSourceId: string;
+  store: RunStore;
+  visible?: boolean;
+  /** The schema tree of this result's data source; without it SQL UPDATE stays off. */
+  tree?: TableDetails;
+}) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const { results, runId } = state;
   // The selected result and the open cell belong to the run they were picked in.
@@ -107,6 +117,7 @@ export function ResultsPanel({ dataSourceId, store, visible = true }: { dataSour
             result={current}
             dataSourceId={dataSourceId}
             visible={visible}
+            tree={tree}
             onLoadMore={loadMore}
             onOpenCell={(row, col) => setOpen({ runId, index: current.index, row, col })}
           />
@@ -130,10 +141,11 @@ export function ResultsPanel({ dataSourceId, store, visible = true }: { dataSour
   );
 }
 
-function ResultBody({ result: r, dataSourceId, visible, onLoadMore, onOpenCell }: {
+function ResultBody({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCell }: {
   result: StatementResult;
   dataSourceId: string;
   visible: boolean;
+  tree: TableDetails | undefined;
   onLoadMore(index: number): void;
   onOpenCell(row: number, col: number): void;
 }) {
@@ -155,7 +167,7 @@ function ResultBody({ result: r, dataSourceId, visible, onLoadMore, onOpenCell }
     );
   }
   if (r.status === 'running' && r.columns.length === 0) return <LoadingState label="Running" />;
-  return <RowsView result={r} dataSourceId={dataSourceId} visible={visible} onLoadMore={onLoadMore} onOpenCell={onOpenCell} />;
+  return <RowsView result={r} dataSourceId={dataSourceId} visible={visible} tree={tree} onLoadMore={onLoadMore} onOpenCell={onOpenCell} />;
 }
 
 const FORMAT_LABEL: Record<CopyFormat, string> = {
@@ -166,8 +178,6 @@ const isSql = (f: CopyFormat) => f === 'sql-insert' || f === 'sql-update';
 
 const CUT_TOAST = 'Some values were copied cut at 64 KB: they can’t be looked up without a primary key.';
 const SQL_CUT_TOAST = 'Not copied: some values are cut at 64 KB and can’t be looked up, so the SQL would be wrong. Copy as TSV or JSON instead.';
-const UPDATE_REFUSED_TOAST = 'Not copied: SQL UPDATE needs the table’s primary key and a column to set in the selection.';
-const UPDATE_TIP = 'Needs the table’s primary key in the result';
 const INSERT_TIP = 'A column name is empty or longer than 64 characters';
 
 const NO_COMMANDS: readonly Command[] = [];
@@ -183,11 +193,28 @@ function insertNamesOk(columns: DbResultColumn[]): boolean {
   try { formatCopy('sql-insert', { columns, rows: [], headers: false }); return true; } catch { return false; }
 }
 
+const noSubscribe = () => () => {};
+const noTree = (): SchemaTreeState | null => null;
+
+/**
+ * The table's full primary key from its cached detail, or null with why not: SQL UPDATE must
+ * never be written with a WHERE that misses part of a composite key (the result's own
+ * primaryKey flags can't prove the key is whole).
+ */
+function primaryKeyOf(tree: SchemaTreeState | null, col: DbResultColumn | undefined): { key: string[] } | { key: null; why: string } {
+  if (!tree || !col?.table) return { key: null, why: PRIMARY_KEY_NOT_LOADED };
+  const load = tree.tables[tableKey(col.schema, col.table)];
+  if (load?.status === 'ready' && load.data) return { key: load.data.columns.filter((c) => c.primaryKey).map((c) => c.name) };
+  if (load?.status === 'error') return { key: null, why: 'Couldn’t load the table’s primary key' };
+  return { key: null, why: 'Loading the table’s primary key' };
+}
+
 /** A rowset: the toolbar with Copy as, and the grid with its selection and copy. */
-function RowsView({ result: r, dataSourceId, visible, onLoadMore, onOpenCell }: {
+function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCell }: {
   result: StatementResult;
   dataSourceId: string;
   visible: boolean;
+  tree: TableDetails | undefined;
   onLoadMore(index: number): void;
   onOpenCell(row: number, col: number): void;
 }) {
@@ -199,12 +226,34 @@ function RowsView({ result: r, dataSourceId, visible, onLoadMore, onOpenCell }: 
   const menuButton = useRef<HTMLSpanElement>(null);
   const commandKey = useId();
 
-  /** The columns a copy would take: the selection's, else every column. */
-  const targetCols = useMemo(() => {
-    if (!selection) return r.columns;
-    return selectedData(selection, null, r.rows.length, r.columns.length).cols.map((c) => r.columns[c]!);
+  /** The column indexes a copy would take: the selection's, else every column. */
+  const targetIdx = useMemo(() => {
+    if (!selection) return r.columns.map((_, i) => i);
+    return selectedData(selection, null, r.rows.length, r.columns.length).cols;
   }, [selection, r.columns, r.rows.length]);
-  const canUpdate = canCopyAsUpdate(targetCols);
+  const targetCols = useMemo(() => targetIdx.map((c) => r.columns[c]!), [targetIdx, r.columns]);
+  const treeState = useSyncExternalStore(tree?.subscribe ?? noSubscribe, tree?.getSnapshot ?? noTree);
+
+  /** Copy as SQL UPDATE for these columns: the columns to copy, or why it can't be. */
+  const updatePlan = useCallback((cols: readonly number[]): UpdatePlan & { primaryKey?: string[] } => {
+    const pk = primaryKeyOf(treeState, r.columns[cols[0] ?? -1]);
+    const plan = canCopyAsUpdate(r.columns, cols, pk.key);
+    if (plan.ok) return { ...plan, primaryKey: pk.key! };
+    return pk.key === null && plan.reason === PRIMARY_KEY_NOT_LOADED ? { ok: false, reason: pk.why } : plan;
+  }, [treeState, r.columns]);
+
+  // The first target column's table: its detail holds the primary key SQL UPDATE needs. Asked
+  // for only once SQL UPDATE may be wanted (the Copy as menu is open or it is the format).
+  const srcSchema = targetCols[0]?.schema ?? '';
+  const srcTable = targetCols[0]?.table ?? '';
+  const wantKey = format === 'sql-update' || menuAt !== null;
+  useEffect(() => {
+    if (tree && wantKey && srcTable) void tree.describe(srcSchema, srcTable);
+  }, [tree, wantKey, srcSchema, srcTable]);
+
+  const update = useMemo(() => updatePlan(targetIdx), [updatePlan, targetIdx]);
+  const canUpdate = update.ok;
+  const updateTip = update.ok ? undefined : update.reason;
   const canInsert = insertNamesOk(targetCols);
 
   const finishLater = useCallback(async (input: CopyCellsInput) => {
@@ -225,11 +274,15 @@ function RowsView({ result: r, dataSourceId, visible, onLoadMore, onOpenCell }: 
   const copy = useCallback((sel: GridSelection): string | null => {
     const { rows, cols } = selectedData(sel, order, r.rows.length, r.columns.length);
     if (rows.length === 0 || cols.length === 0) return null;
-    if (format === 'sql-update' && !canCopyAsUpdate(cols.map((c) => r.columns[c]!))) {
-      pushToast(UPDATE_REFUSED_TOAST, 'warn');
-      return null;
+    let copyCols: readonly number[] = cols;
+    let primaryKey: string[] | undefined;
+    if (format === 'sql-update') {
+      const plan = updatePlan(cols);
+      if (!plan.ok) { pushToast(`Not copied as SQL UPDATE: ${plan.reason}.`, 'warn'); return null; }
+      copyCols = plan.cols;
+      primaryKey = plan.primaryKey;
     }
-    const input: CopyCellsInput = { dataSourceId, columns: r.columns, rows: rows.map((d) => r.rows[d]!), cols, format, headers };
+    const input: CopyCellsInput = { dataSourceId, columns: r.columns, rows: rows.map((d) => r.rows[d]!), cols: copyCols, format, headers, primaryKey };
     let now: string | null;
     try {
       now = copyTextNow(input);
@@ -239,7 +292,7 @@ function RowsView({ result: r, dataSourceId, visible, onLoadMore, onOpenCell }: 
     }
     if (now === null) void finishLater(input);
     return now;
-  }, [order, r.rows, r.columns, format, headers, dataSourceId, finishLater]);
+  }, [order, r.rows, r.columns, format, headers, dataSourceId, finishLater, updatePlan]);
 
   const copyNames = useCallback((cols: number[]) => {
     void writeClipboard(columnNames(cols.map((c) => r.columns[c]!)), 'Couldn’t copy');
@@ -277,7 +330,7 @@ function RowsView({ result: r, dataSourceId, visible, onLoadMore, onOpenCell }: 
       const off = (f === 'sql-update' && !canUpdate) || (f === 'sql-insert' && !canInsert);
       return {
         id: `format-${f}`, label: FORMAT_LABEL[f], checked: format === f, disabled: off,
-        tooltip: off ? (f === 'sql-update' ? UPDATE_TIP : INSERT_TIP) : undefined,
+        tooltip: off ? (f === 'sql-update' ? updateTip : INSERT_TIP) : undefined,
         onClick: () => setFormat(f),
       };
     }),

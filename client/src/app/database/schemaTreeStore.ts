@@ -184,6 +184,12 @@ export class SchemaTreeStore {
     if (!this.state.expanded.has(key)) this.toggle(key);
   };
 
+  /**
+   * Loads a table's detail without expanding its node (Copy as SQL UPDATE needs the table's
+   * primary key). A no-op when it is loaded or loading; after an error it fetches again.
+   */
+  describe = (schema: string, table: string): Promise<void> => this.loadTable(tableKey(schema, table), schema, table);
+
   /** Fetches a failed node again, in place. */
   retry = (key: TreeNodeKey): Promise<void> => this.load(key);
 

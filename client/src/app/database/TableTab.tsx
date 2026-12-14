@@ -6,7 +6,7 @@ import { Row, Spacer } from '../../components/primitives/Layout.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/primitives/States.js';
 import { Tooltip } from '../../components/primitives/Tooltip.js';
 import { toastError } from '../../errors/toastError.js';
-import { ResultsPanel } from './ResultsPanel.js';
+import { ResultsPanel, type TableDetails } from './ResultsPanel.js';
 import type { RunStore } from './runStore.js';
 
 /*
@@ -25,11 +25,13 @@ interface TableTabProps {
   store: RunStore;
   /** The data source shows Disconnected: don't run the query until it connects again. */
   paused?: boolean;
+  /** The data source's schema tree: Copy as SQL UPDATE reads table keys from it. */
+  tree?: TableDetails;
 }
 
 const ran = (s: ReturnType<RunStore['getSnapshot']>) => s.runId !== null || s.running || s.results.length > 0;
 
-export function TableTab({ tab, dataSource, store, paused = false }: TableTabProps) {
+export function TableTab({ tab, dataSource, store, paused = false, tree }: TableTabProps) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const busy = state.running || state.results.some((r) => r.loadingMore);
   /** Why the last run was refused, shown while there are no rows to show instead. */
@@ -54,7 +56,7 @@ export function TableTab({ tab, dataSource, store, paused = false }: TableTabPro
   const error = refused?.store === store ? refused.message : null;
   let body;
   if (state.results.length > 0 || state.running) {
-    body = <ResultsPanel dataSourceId={dataSource.id} store={store} />;
+    body = <ResultsPanel dataSourceId={dataSource.id} store={store} tree={tree} />;
   } else if (error !== null) {
     body = <ErrorState title="Couldn’t load the rows" detail={error} onRetry={load} />;
   } else if (paused) {
