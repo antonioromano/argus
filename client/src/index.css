@@ -3726,30 +3726,40 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
   background: var(--material-toolbar);
   border-bottom: var(--hairline) solid var(--line-2);
 }
+.argus-db-strip-item {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 260px;
+  padding-right: var(--s-1);
+  border-right: var(--hairline) solid var(--line-2);
+  color: var(--fg-2);
+  transition: background var(--dur-fast) var(--ease);
+}
+.argus-db-strip-item:hover { background: var(--bg-2); color: var(--fg-0); }
+.argus-db-strip-item[data-active] { background: var(--bg-0); color: var(--fg-0); box-shadow: inset 0 -2px 0 var(--accent); }
+.argus-db-strip-item[data-prod] { background: var(--danger-bg); }
+.argus-db-strip-item[data-prod][data-active] { box-shadow: inset 0 -2px 0 var(--danger); }
 .argus-db-strip-tab {
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  flex-shrink: 0;
-  max-width: 260px;
+  min-width: 0;
   padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
-  border-right: var(--hairline) solid var(--line-2);
-  color: var(--fg-2);
   font-size: var(--t-sm);
   cursor: pointer;
-  transition: background var(--dur-fast) var(--ease);
 }
-.argus-db-strip-tab:hover { background: var(--bg-2); color: var(--fg-0); }
 .argus-db-strip-tab:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
-.argus-db-strip-tab[aria-selected="true"] { background: var(--bg-0); color: var(--fg-0); box-shadow: inset 0 -2px 0 var(--accent); }
-.argus-db-strip-tab[data-prod] { background: var(--danger-bg); }
-.argus-db-strip-tab[data-prod][aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--danger); }
 .argus-db-strip-title { min-width: 0; }
 .argus-db-strip-source { min-width: 0; }
-.argus-db-strip-tab .argus-db-tab-close { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
-.argus-db-strip-tab:hover .argus-db-tab-close,
-.argus-db-strip-tab:focus-within .argus-db-tab-close,
-.argus-db-strip-tab[aria-selected="true"] .argus-db-tab-close { opacity: 1; }
+.argus-db-strip-item .argus-db-tab-close { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.argus-db-strip-item:hover .argus-db-tab-close,
+.argus-db-strip-item:focus-within .argus-db-tab-close,
+.argus-db-strip-item[data-active] .argus-db-tab-close { opacity: 1; }
+/* The surface when its lists couldn’t load: the error, then Back to Sessions. */
+.argus-db-surface-error { padding-bottom: var(--s-6); }
+/* The disconnected tree: idle until Connect. */
+.argus-db-tree-idle { display: flex; flex-direction: column; min-height: 100%; }
 .argus-db-crumbs {
   flex-shrink: 0;
   padding: var(--s-1-5) var(--s-4);

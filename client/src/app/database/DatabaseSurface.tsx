@@ -1,7 +1,9 @@
-import { SquareTerminal, Table2 } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Plug, SquareTerminal, Table2, Unplug } from 'lucide-react';
 import type { DataSourceView, DbConnectionState, DbTab } from '@argus/shared';
-import { EmptyState, LoadingState } from '../../components/primitives/States.js';
-import { Row, Text } from '../../components/primitives/Layout.js';
+import { EmptyState, ErrorState, InlineErrorState, LoadingState } from '../../components/primitives/States.js';
+import { Button } from '../../components/primitives/Button.js';
+import { Row, Stack, Text } from '../../components/primitives/Layout.js';
 import { useOverlaySuppression } from '../../hooks/useOverlaySuppression.js';
 import { DbTabStrip } from './DbTabStrip.js';
 import { SchemaTree } from './SchemaTree.js';
@@ -24,7 +26,16 @@ interface DatabaseSurfaceProps {
   onCloseTab: (tab: DbTab) => void;
   onOpenTable: (schema: string, table: string) => void;
   onNewConsole: () => void;
+  /**
+   * `idle`: the data source was disconnected; the tree waits for Connect
+   * instead of loading (a load would quietly reconnect). Default: live.
+   */
+  tree?: TreeMode;
 }
+
+export type TreeMode =
+  | { state: 'live' }
+  | { state: 'idle'; onConnect: () => void; connecting?: boolean; error?: unknown };
 
 /**
  * Databases beta: the Database surface, laid over the still-mounted Sessions
@@ -34,19 +45,27 @@ interface DatabaseSurfaceProps {
  */
 export function DatabaseSurface({
   tabs, dataSources, activeTab, dataSource, connection, treeStore,
-  onSelectTab, onCloseTab, onOpenTable, onNewConsole,
+  onSelectTab, onCloseTab, onOpenTable, onNewConsole, tree = { state: 'live' },
 }: DatabaseSurfaceProps) {
   useOverlaySuppression('all');
+  const rootRef = useRef<HTMLDivElement>(null);
+  // On the way in, focus lands on the active tab (or the tree without one).
+  useEffect(() => {
+    const el = rootRef.current;
+    const target = el?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?? el?.querySelector<HTMLElement>('.argus-db-tree-pane button, .argus-db-tree-pane [tabindex="0"]');
+    target?.focus();
+  }, []);
   const prod = dataSource.color === 'prod';
   const isTable = activeTab.kind === 'table';
-  const crumbs = isTable
-    ? [dataSource.name, activeTab.schema ?? '', activeTab.table ?? activeTab.title]
-    : [dataSource.name, activeTab.title];
+  const crumbs = (isTable
+    ? [dataSource.name, activeTab.schema, activeTab.table ?? activeTab.title]
+    : [dataSource.name, activeTab.title]).filter((c): c is string => !!c);
   const selected = isTable && activeTab.schema ? { schema: activeTab.schema, table: activeTab.table } : undefined;
   const version = connection?.serverVersion;
 
   return (
-    <div className="argus-db-surface" data-testid="database-surface">
+    <div className="argus-db-surface" data-testid="database-surface" ref={rootRef}>
       <DbTabStrip
         tabs={tabs}
         dataSources={dataSources}
@@ -60,13 +79,32 @@ export function DatabaseSurface({
       </Row>
       <div className="argus-db-body">
         <aside className="argus-db-tree-pane">
-          <SchemaTree
-            dataSource={dataSource}
-            store={treeStore}
-            selected={selected}
-            onOpenTable={onOpenTable}
-            onNewConsole={onNewConsole}
-          />
+          {tree.state === 'idle' ? (
+            <div className="argus-db-tree-idle">
+              {tree.error !== undefined && tree.error !== null ? (
+                <InlineErrorState error={tree.error} fallbackTitle="Couldn’t connect" onRetry={tree.onConnect} />
+              ) : (
+                <EmptyState
+                  icon={Unplug}
+                  title="Disconnected"
+                  hint={`Connect to browse the schemas of ${dataSource.name}.`}
+                  action={(
+                    <Button variant="outline" size="sm" icon={Plug} loading={tree.connecting} onClick={tree.onConnect}>
+                      Connect
+                    </Button>
+                  )}
+                />
+              )}
+            </div>
+          ) : (
+            <SchemaTree
+              dataSource={dataSource}
+              store={treeStore}
+              selected={selected}
+              onOpenTable={onOpenTable}
+              onNewConsole={onNewConsole}
+            />
+          )}
         </aside>
         <div className="argus-db-tab-body" role="tabpanel" aria-label={activeTab.title}>
           {isTable ? (
@@ -91,6 +129,23 @@ export function DatabaseSurfaceLoading() {
   return (
     <div className="argus-db-surface" data-testid="database-surface">
       <LoadingState label="Loading" />
+    </div>
+  );
+}
+
+/** The Database surface when its tabs or data sources couldn’t load. */
+export function DatabaseSurfaceError({ error, onRetry, onBack }: {
+  error: unknown;
+  onRetry: () => void;
+  onBack: () => void;
+}) {
+  useOverlaySuppression('all');
+  return (
+    <div className="argus-db-surface" data-testid="database-surface">
+      <Stack gap={3} align="center" grow className="argus-db-surface-error">
+        <ErrorState error={error} fallbackTitle="Couldn’t load your databases" onRetry={onRetry} />
+        <Button variant="ghost" size="sm" onClick={onBack}>Back to Sessions</Button>
+      </Stack>
     </div>
   );
 }

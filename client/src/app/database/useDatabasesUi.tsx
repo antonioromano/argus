@@ -17,7 +17,7 @@ import { SurfaceSwitch } from '../ui/SurfaceSwitch.js';
 import { DatabasesSection } from './DatabasesSection.js';
 import { DataSourceSheet } from './DataSourceSheet.js';
 import { DataSourcePicker, DbTabPicker } from './DataSourcePicker.js';
-import { DatabaseSurface, DatabaseSurfaceLoading } from './DatabaseSurface.js';
+import { DatabaseSurface, DatabaseSurfaceError, DatabaseSurfaceLoading } from './DatabaseSurface.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
 import { useDbSurface } from './useDbSurface.js';
 
@@ -79,8 +79,29 @@ export function useDatabasesUi(
   const ws = useDbWorkspace(enabled, socket);
   const { tabs, connections, openTab, closeTab, connect, disconnect } = ws;
   // `tabs` goes in as is: a copy per render makes useDbSurface re-render forever.
-  const surface = useDbSurface(enabled, tabs, !ws.loading);
-  const { showDatabase, showSessions } = surface;
+  const baseSurface = useDbSurface(enabled, tabs, !ws.loading);
+  const { showSessions } = baseSurface;
+
+  // Focus: entering the Database surface remembers what had focus (the
+  // surface then focuses its active tab); leaving gives it back if still there.
+  const surfaceNow = useRef(baseSurface.surface);
+  useEffect(() => { surfaceNow.current = baseSurface.surface; });
+  const focusBack = useRef<HTMLElement | null>(null);
+  const rememberFocus = useCallback(() => {
+    if (surfaceNow.current === 'database') return;
+    const el = document.activeElement;
+    focusBack.current = el instanceof HTMLElement && el !== document.body ? el : null;
+  }, []);
+  const { showDatabase: baseShowDatabase, toggle: baseToggle } = baseSurface;
+  const showDatabase = useCallback((tabId?: string) => { rememberFocus(); baseShowDatabase(tabId); }, [rememberFocus, baseShowDatabase]);
+  const toggle = useCallback(() => { rememberFocus(); baseToggle(); }, [rememberFocus, baseToggle]);
+  useEffect(() => {
+    if (baseSurface.surface === 'database') return;
+    const el = focusBack.current;
+    focusBack.current = null;
+    if (el?.isConnected) el.focus();
+  }, [baseSurface.surface]);
+  const surface = { ...baseSurface, showDatabase, toggle };
 
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const [picking, setPicking] = useState<Picking>(null);
@@ -89,6 +110,8 @@ export function useDatabasesUi(
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [connecting, setConnecting] = useState<ReadonlySet<string>>(() => new Set());
   const [connectErrors, setConnectErrors] = useState<Readonly<Record<string, unknown>>>({});
+  /** Sources that lost their connection: their tree waits for Connect instead of reconnecting by loading. */
+  const [idle, setIdle] = useState<ReadonlySet<string>>(() => new Set());
 
   const connected = useMemo(() => new Set(connections.map((c) => c.dataSourceId)), [connections]);
   const connectedRef = useRef(connected);
@@ -110,8 +133,15 @@ export function useDatabasesUi(
   // edit or delete anywhere) gets a fresh tree next time.
   const wasConnected = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
-    for (const id of wasConnected.current) if (!connected.has(id)) dropStore(id);
+    const lost = [...wasConnected.current].filter((id) => !connected.has(id));
+    for (const id of lost) dropStore(id);
     wasConnected.current = connected;
+    setIdle((prev) => {
+      let next = prev;
+      for (const id of lost) next = withSet(next, id, true);
+      for (const id of prev) if (connected.has(id)) next = withSet(next, id, false);
+      return next;
+    });
   }, [connected, dropStore]);
 
   useEffect(() => {
@@ -123,8 +153,10 @@ export function useDatabasesUi(
   useEffect(() => {
     if (enabled) return;
     stores.current.clear();
+    wasConnected.current = new Set();
     setExpanded(new Set());
     setConnectErrors({});
+    setIdle(new Set());
   }, [enabled]);
 
   // An expanded source that is neither connected, connecting nor failed would
@@ -193,6 +225,7 @@ export function useDatabasesUi(
     try {
       await disconnect(ds.id);
       setExpanded((p) => withSet(p, ds.id, false));
+      setIdle((p) => withSet(p, ds.id, true));
       dropStore(ds.id);
     } catch (err) {
       toastError(err, 'Couldn’t disconnect');
@@ -273,6 +306,7 @@ export function useDatabasesUi(
       dropStore(id);
       setExpanded((p) => withSet(p, id, false));
       setConnectErrors((p) => without(p, id));
+      setIdle((p) => withSet(p, id, false));
       pushToast(`Deleted ${pendingDelete.name}`, 'ok');
       setPendingDelete(null);
     } catch (err) {
@@ -282,9 +316,16 @@ export function useDatabasesUi(
     }
   };
 
-  if (!enabled) return { section: null, overlays: null, surface, databaseView: null, switcher: null, available: false };
-
   const onDatabase = surface.surface === 'database';
+  const activeTab = onDatabase ? tabs.find((t) => t.id === surface.activeTabId) : undefined;
+  const activeDs = activeTab && dataSources.find((d) => d.id === activeTab.dataSourceId);
+  const listsLoading = db.loading || ws.loading;
+  const listsError = db.error ?? ws.error;
+  // Both lists loaded and the tab's data source isn't there: nothing to show.
+  const orphaned = onDatabase && !activeDs && !listsLoading && (listsError === null || listsError === undefined);
+  useEffect(() => { if (orphaned) showSessions(); }, [orphaned, showSessions]);
+
+  if (!enabled) return { section: null, overlays: null, surface, databaseView: null, switcher: null, available: false };
 
   const section = (
     <DatabasesSection
@@ -310,10 +351,9 @@ export function useDatabasesUi(
   );
 
   let databaseView: ReactNode = null;
-  if (onDatabase) {
-    const activeTab = tabs.find((t) => t.id === surface.activeTabId);
-    const activeDs = activeTab && dataSources.find((d) => d.id === activeTab.dataSourceId);
-    databaseView = activeTab && activeDs ? (
+  if (activeTab && activeDs) {
+    const dsId = activeDs.id;
+    databaseView = (
       <DatabaseSurface
         tabs={tabs}
         dataSources={dataSources}
@@ -325,10 +365,24 @@ export function useDatabasesUi(
         onCloseTab={(t) => { void closeDbTab(t); }}
         onOpenTable={(schema, table) => { void openAndShow({ dataSourceId: activeDs.id, kind: 'table', schema, table }); }}
         onNewConsole={() => { void newConsole(activeDs); }}
+        tree={idle.has(dsId) ? {
+          state: 'idle',
+          onConnect: () => { void connectSource(dsId); },
+          connecting: connecting.has(dsId),
+          error: connectErrors[dsId],
+        } : undefined}
       />
-    ) : (
-      // The window restored the Database surface before its tabs or data sources loaded.
-      <DatabaseSurfaceLoading />
+    );
+  } else if (onDatabase && listsLoading) {
+    // The window restored the Database surface before its tabs or data sources loaded.
+    databaseView = <DatabaseSurfaceLoading />;
+  } else if (onDatabase && listsError !== null && listsError !== undefined) {
+    databaseView = (
+      <DatabaseSurfaceError
+        error={listsError}
+        onRetry={() => { void db.reload(); void ws.reload(); }}
+        onBack={showSessions}
+      />
     );
   }
 

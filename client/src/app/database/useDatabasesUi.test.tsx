@@ -251,7 +251,7 @@ describe('useDatabasesUi', () => {
     expect(sourceRow().getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('a disconnected source gets a fresh schema tree next time', async () => {
+  it('after a disconnect the tree stays idle until Connect, then loads a fresh tree', async () => {
     mocks.list.mockResolvedValue([view('a')]);
     mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
     await mount();
@@ -261,7 +261,84 @@ describe('useDatabasesUi', () => {
     mocks.workspace.mockResolvedValue(ws([tab('t1')]));
     await act(async () => { socket.fire('db:changed'); });
     await flush();
-    // The old store is thrown away: the new one loads the schemas again.
+    // Nothing reconnects behind the user's back.
+    expect(mocks.schemas).toHaveBeenCalledTimes(1);
+    expect(mocks.connect).not.toHaveBeenCalled();
+    const surfaceEl = container.querySelector('[data-testid="database-surface"]')!;
+    expect(surfaceEl.textContent).toContain('Disconnected');
+    await clickEl([...surfaceEl.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Connect')!);
+    expect(mocks.connect).toHaveBeenCalledWith('a');
+    // The old store was thrown away: the new one loads the schemas again.
     expect(mocks.schemas).toHaveBeenCalledTimes(2);
+    expect(surfaceEl.textContent).not.toContain('Disconnected');
+  });
+
+  it('a source never connected loads its tree straight away', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1')]));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+    expect(mocks.schemas).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows Loading while the lists load', async () => {
+    mocks.list.mockReturnValue(new Promise(() => {}));
+    mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    expect(ui().surface.surface).toBe('database');
+    expect(container.querySelector('[data-testid="database-surface"]')!.textContent).toContain('Loading');
+  });
+
+  it('a failed data source list shows an error with Retry and Back to Sessions, not Loading', async () => {
+    mocks.list.mockRejectedValue(new Error('boom'));
+    mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+    const el = () => container.querySelector('[data-testid="database-surface"]')!;
+    expect(el().textContent).not.toContain('Loading');
+    expect(el().textContent).toContain('Error');
+    mocks.list.mockResolvedValue([view('a')]);
+    const before = mocks.workspace.mock.calls.length;
+    await clickEl([...el().querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Retry')!);
+    expect(mocks.workspace.mock.calls.length).toBeGreaterThan(before);
+    expect(el().textContent).toContain('Consoles aren’t here yet');
+  });
+
+  it('Back to Sessions leaves the error', async () => {
+    mocks.list.mockRejectedValue(new Error('boom'));
+    mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+    await clickEl([...container.querySelectorAll('[data-testid="database-surface"] button')].find((b) => b.textContent?.trim() === 'Back to Sessions')!);
+    expect(ui().surface.surface).toBe('sessions');
+  });
+
+  it('a tab whose data source is gone after load falls back to Sessions', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1', 'ghost')]));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+    expect(ui().surface.surface).toBe('sessions');
+    expect(container.querySelector('[data-testid="database-surface"]')).toBeNull();
+  });
+
+  it('focuses the active tab on the way in and gives focus back on the way out', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1'), tab('t2')], ['a']));
+    await mount();
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    outside.focus();
+    act(() => ui().surface.showDatabase('t2'));
+    await flush();
+    expect(document.activeElement?.getAttribute('data-title')).toBe('t2');
+    act(() => ui().surface.showSessions());
+    await flush();
+    expect(document.activeElement).toBe(outside);
   });
 });
