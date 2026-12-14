@@ -87,6 +87,7 @@ import { MergePreviewSheet } from './overlays/MergePreviewSheet.js';
 import { FinishWorktreeHost } from './overlays/FinishWorktreeSheet.js';
 import { HandoffHost } from './overlays/HandoffSheet.js';
 import { ChainHost } from './overlays/ChainSheet.js';
+import { useDatabasesUi } from './database/useDatabasesUi.js';
 import { useChains } from '../hooks/useChains.js';
 import { isBetaEnabled } from '../utils/betaFlags.js';
 import { SessionPickerSheet } from './overlays/SessionPickerSheet.js';
@@ -298,6 +299,8 @@ function DesktopInner() {
   const chainsEnabled = isBetaEnabled(config, 'betaSessionChains');
   const activityEnabled = isBetaEnabled(config, 'betaActivityTimeline');
   const templatesEnabled = isBetaEnabled(config, 'betaSessionTemplates');
+  // Beta F14: fetches nothing, renders nothing and registers no command while off.
+  const databases = useDatabasesUi(isBetaEnabled(config, 'betaDatabase'));
   const { getOrderedSessions, reorder: reorderSession } = useSessionOrder();
   const { getOrderedSessions: getMosaicOrderedSessions, reorder: reorderMosaic } = useMosaicOrder();
   const groups = useGroups(socket);
@@ -1295,6 +1298,7 @@ function DesktopInner() {
               onExpand={() => setSidebarExpandRequest((n) => n + 1)}
             />
           )}
+          databases={databases.section}
           onCollapsedChange={setSidebarCollapsed}
           expandRequest={sidebarExpandRequest}
           toggleRequest={sidebarToggleRequest}
@@ -1663,6 +1667,8 @@ function DesktopInner() {
           }}
         />
       )}
+
+      {databases.overlays}
 
       {chainSession && (
         <ChainHost

@@ -228,3 +228,32 @@ describe('Sidebar — click on the background toggles it', () => {
     expect(isCollapsed()).toBe(false);
   });
 });
+
+describe('Sidebar — databases slot', () => {
+  function renderDb() {
+    act(() => root.render(
+      <Sidebar
+        sessionTree={<div data-testid="tree" />}
+        databases={<div data-testid="databases" />}
+        checklist={<div data-testid="checklist" />}
+      />,
+    ));
+  }
+
+  it('sits after the session tree and before the checklist', () => {
+    renderDb();
+    const ids = [...container.querySelectorAll('[data-testid]')].map((e) => e.getAttribute('data-testid'));
+    expect(ids).toEqual(['tree', 'databases', 'checklist']);
+  });
+
+  it('is hidden while the sidebar is collapsed, and clicks inside it do not toggle', () => {
+    renderDb();
+    act(() => { (container.querySelector('[data-testid="databases"]') as HTMLElement).click(); });
+    expect(container.querySelector('aside')!.getAttribute('data-animating')).toBeNull();
+    act(() => root.unmount());
+    localStorage.setItem('argus-sidebar-collapsed', '1');
+    act(() => { root = createRoot(container); });
+    renderDb();
+    expect(container.querySelector('[data-testid="databases"]')).toBeNull();
+  });
+});

@@ -207,6 +207,9 @@ interface InlineErrorStateProps {
   error: unknown;
   /** Headline used only when `error` has no typed code. */
   fallbackTitle?: string;
+  /** Replaces the described cause, for a failure whose own message is the
+   *  explanation (a database's "Access denied…"); it is not repeated under Details. */
+  cause?: string;
   onRetry?: () => void;
 }
 
@@ -215,15 +218,15 @@ interface InlineErrorStateProps {
  * inspector block): headline, cause, actions and collapsed Details, aligned
  * with the section's text instead of centred in the pane.
  */
-export function InlineErrorState({ error, fallbackTitle, onRetry }: InlineErrorStateProps) {
+export function InlineErrorState({ error, fallbackTitle, cause, onRetry }: InlineErrorStateProps) {
   useErrorActionHostVersion();
   const d = describeError(error, { fallbackTitle });
   return (
     <div className="argus-inline-surface-error" role="alert">
       <div className="argus-inline-surface-error-title">{d.title}</div>
-      <div className="argus-error-cause">{d.cause}</div>
+      <div className="argus-error-cause">{cause ?? d.cause}</div>
       <ErrorActions actions={d.actions} onRetry={onRetry} />
-      {d.detail && d.detail !== d.title && (
+      {d.detail && d.detail !== d.title && d.detail !== cause && (
         <details className="argus-error-details">
           <summary>Details</summary>
           <pre>{d.detail}</pre>

@@ -3617,6 +3617,53 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-tree-empty-action { all: unset; cursor: pointer; color: var(--accent); }
 .argus-tree-empty-action:hover { text-decoration: underline; }
 .argus-tree-empty-action:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
+/* Databases beta: the sidebar section. Hover changes background only; the
+   header ＋ is always laid out and only fades in, so nothing reflows. */
+.argus-db-section { display: flex; flex-direction: column; margin-bottom: var(--s-2); }
+.argus-db-head { padding: var(--s-1) var(--s-2); }
+.argus-db-head .argus-db-add { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.argus-db-head:hover .argus-db-add,
+.argus-db-head:focus-within .argus-db-add { opacity: 1; }
+.argus-db-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--row-pad-y) var(--s-2);
+  border-radius: var(--r-2);
+  color: var(--fg-1);
+  font-size: var(--t-sm);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.argus-db-row:hover { background: var(--bg-2); color: var(--fg-0); }
+.argus-db-row:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-row[data-prod="true"] { box-shadow: inset 2px 0 0 var(--danger); }
+.argus-db-name { flex: 1; min-width: 0; }
+.argus-db-engine {
+  flex-shrink: 0;
+  padding: 0 var(--s-1);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  font-family: var(--font-mono);
+  font-size: var(--t-eyebrow);
+  color: var(--fg-2);
+}
+.argus-db-prod {
+  flex-shrink: 0;
+  padding: 0 var(--s-1);
+  border-radius: var(--r-1);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: var(--t-eyebrow);
+  letter-spacing: var(--tracking-eye);
+}
+/* Reserved for "connected"; idle until live connections land. */
+.argus-db-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--line-3); }
+.argus-db-pick { border: 0; background: transparent; font: inherit; width: 100%; box-sizing: border-box; text-align: left; }
+.argus-db-port { width: 96px; flex-shrink: 0; }
+.argus-db-link { font-size: var(--t-caption); }
+.argus-db-test { padding-top: var(--s-2); border-top: 1px solid var(--line-1); }
 /* Error state inside a settings pane or inspector section: left-aligned, not centred in the pane. */
 .argus-inline-surface-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); padding: var(--s-2) 0; }
 .argus-inline-surface-error .argus-error-actions { justify-content: flex-start; }
