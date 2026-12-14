@@ -30,6 +30,11 @@ import { accountName } from './services/accountName.js';
 import { ChainStore } from './persistence/ChainStore.js';
 import { ChainEngine } from './services/chains/ChainEngine.js';
 import { createChainRoutes } from './routes/chains.js';
+import { createDatabaseRoutes } from './routes/databases.js';
+import { DataSourceService } from './services/db/DataSourceService.js';
+import { DataSourceStore } from './persistence/DataSourceStore.js';
+import { testConnection } from './services/db/testConnection.js';
+import { mysqlDriver } from './services/db/drivers/mysql.js';
 import { createActivityRoutes } from './routes/activity.js';
 import { cleanupOldHandoffs, typeWhenReady } from './services/handoff.js';
 import { BROADCAST_ENTER_DELAY_MS, SessionInputQueue } from './socket/broadcast.js';
@@ -555,6 +560,13 @@ sessionManager.onStatus((id, status) => chainEngine.handleStatus(id, status));
 app.use('/api/chains', createChainRoutes({
   isEnabled: () => isBetaEnabled(currentConfig, 'betaSessionChains'),
   engine: chainEngine,
+}));
+// Beta Databases: /api/databases (404 while the flag is off, 403 off-machine).
+// The secret store is passed as a getter so a later setSecretBackend takes effect.
+app.use('/api/databases', createDatabaseRoutes({
+  isEnabled: () => isBetaEnabled(currentConfig, 'betaDatabase'),
+  service: new DataSourceService({ store: new DataSourceStore(path.join(dataDir, 'datasources.json')), secrets: getSecretStore }),
+  testConnection: (ds, s) => testConnection(ds, s, mysqlDriver),
 }));
 // Pass the mutable options object directly so the filesystem route reads the current
 // pickFolder fn at request time — Electron sets it via setPickFolderFn() before the
