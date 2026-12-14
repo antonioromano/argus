@@ -77,6 +77,25 @@ afterEach(() => {
 });
 
 describe('ConsoleTab', () => {
+  it('hands its data source to the results (G8): a prod whole export names it', async () => {
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    ackLastRun({ ok: true });
+    const runId = (socket.emit.mock.calls.find((c) => c[0] === 'db:run')![1] as { runId: string }).runId;
+    act(() => {
+      store.apply({ runId, type: 'columns', index: 0, sql: 'SELECT 1', columns: [{ name: '1', type: 'INT', primaryKey: false, numeric: true, schema: '', table: '', tableAlias: '', orgName: '' }] });
+      store.apply({ runId, type: 'rows', index: 0, offset: 0, rows: [[1]] });
+      store.apply({ runId, type: 'done', index: 0, hasMore: false, elapsedMs: 1 } as never);
+      store.apply({ runId, type: 'end', cancelled: false });
+    });
+    act(() => button('Export…')!.click());
+    const whole = [...document.body.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.closest('label')?.textContent?.startsWith('Whole result'))!;
+    act(() => whole.click());
+    act(() => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(document.body.textContent).toContain('Export the whole result from prod-db?');
+  });
+
   it('⌘↵ with the cursor in the second of two statements runs only it', async () => {
     render();
     await settle();

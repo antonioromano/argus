@@ -37,7 +37,7 @@ const stream = () => {
     store.apply({ runId, type: 'end', cancelled: false } as never);
   });
 };
-const render = (paused?: boolean) => act(() => root.render(<TableTab tab={tab} dataSource={ds} store={store} paused={paused} />));
+const render = (paused?: boolean, dataSource = ds) => act(() => root.render(<TableTab tab={tab} dataSource={dataSource} store={store} paused={paused} />));
 const unmount = () => act(() => root.render(<></>));
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.textContent?.trim() === label);
 
@@ -52,6 +52,17 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 
 describe('TableTab', () => {
+  it('hands its data source to the results (G8): a prod whole export names it', () => {
+    render(false, { ...ds, name: 'live', color: 'prod' });
+    ack({ ok: true });
+    stream();
+    act(() => button('Export…')!.click());
+    const whole = [...document.body.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find((r) => r.closest('label')?.textContent?.startsWith('Whole result'))!;
+    act(() => whole.click());
+    act(() => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(document.body.textContent).toContain('Export the whole result from live?');
+  });
+
   it('runs the table query once on first show, with no statements', () => {
     render();
     expect(runCalls()).toHaveLength(1);

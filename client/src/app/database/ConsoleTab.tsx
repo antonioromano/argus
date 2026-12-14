@@ -209,7 +209,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
       </Row>
       <div className="argus-db-console-editor">{editor}</div>
       <div className="argus-db-console-results">
-        <ResultsPanel dataSourceId={dataSource.id} store={store} visible={visible} tree={tree} />
+        <ResultsPanel dataSource={dataSource} store={store} visible={visible} tree={tree} />
       </div>
       <AlertSheet
         isOpen={!!pending && visible}

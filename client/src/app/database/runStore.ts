@@ -160,7 +160,8 @@ export class RunStore {
   private disposed = false;
 
   private readonly socket: DbSocket;
-  private readonly tabId: string;
+  /** The tab this store runs for: a whole export names it so the server finds the statement again. */
+  readonly tabId: string;
   private readonly windowId: string;
 
   constructor(socket: DbSocket, tabId: string, windowId: string) {

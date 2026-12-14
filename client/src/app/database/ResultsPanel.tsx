@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, ChevronDown, ClipboardCopy, Rows3 } from 'lucide-react';
-import type { DbResultColumn } from '@argus/shared';
+import { CheckCircle2, ChevronDown, ClipboardCopy, Download, Rows3 } from 'lucide-react';
+import type { DataSourceView, DbExportRequest, DbResultColumn } from '@argus/shared';
 import { api } from '../../services/api.js';
 import { toastError } from '../../errors/toastError.js';
+import { AlertSheet } from '../../components/primitives/AlertSheet.js';
 import { Button } from '../../components/primitives/Button.js';
 import { ContextMenu, type ContextMenuEntry } from '../../components/primitives/ContextMenu.js';
 import { EmptyState, LoadingState } from '../../components/primitives/States.js';
@@ -12,6 +13,7 @@ import { pushToast } from '../../components/primitives/Toast.js';
 import { useRegisterCommands } from '../../commands/registry.js';
 import type { Command } from '../../commands/types.js';
 import { CellViewer } from './CellViewer.js';
+import { ExportSheet } from './ExportSheet.js';
 import { ResultGrid } from './ResultGrid.js';
 import { copyCells, copyTextNow, selectedData, type CopyCellsInput } from './copyCells.js';
 import { canCopyAsUpdate, columnNames, formatCopy, PRIMARY_KEY_NOT_LOADED, type CopyFormat, type UpdatePlan } from './copyFormats.js';
@@ -20,6 +22,7 @@ import type { GridSelection } from './gridSelection.js';
 import type { RunStore, StatementResult } from './runStore.js';
 import { tableKey, type SchemaTreeState, type SchemaTreeStore } from './schemaTreeStore.js';
 import { COPY_FORMATS, useCopyPrefs } from './useCopyPrefs.js';
+import { buildExportRequest, exportName, useDbExport, type DbExportHandle, type ExportChoice } from './useDbExport.js';
 
 /*
  * Databases beta: the results of a tab's last run. One tab per statement (`Result 1`, …, `Error`
@@ -33,6 +36,10 @@ import { COPY_FORMATS, useCopyPrefs } from './useCopyPrefs.js';
  * fetched in full first, then written with navigator.clipboard. SQL is never written with a
  * value still cut short. Only a `visible` panel contributes its palette commands: hidden
  * consoles stay mounted.
+ *
+ * Export… (toolbar, header menu, palette) opens the export sheet; the panel owns the export
+ * (useDbExport, keyed on the run store so a table tab shown again picks a running one up), and
+ * the footer shows its progress with Cancel. A whole export from a prod data source asks first.
  */
 
 const affected = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'} affected`;
@@ -49,8 +56,8 @@ interface Open { runId: string | null; index: number; row: number; col: number }
 /** Where Copy as SQL UPDATE finds a table's primary key: the data source's schema tree. */
 export type TableDetails = Pick<SchemaTreeStore, 'getSnapshot' | 'subscribe' | 'describe'>;
 
-export function ResultsPanel({ dataSourceId, store, visible = true, tree }: {
-  dataSourceId: string;
+export function ResultsPanel({ dataSource, store, visible = true, tree }: {
+  dataSource: DataSourceView;
   store: RunStore;
   visible?: boolean;
   /** The schema tree of this result's data source; without it SQL UPDATE stays off. */
@@ -64,6 +71,8 @@ export function ResultsPanel({ dataSourceId, store, visible = true, tree }: {
   const pos = picked.runId === runId ? Math.min(picked.pos, Math.max(results.length - 1, 0)) : 0;
   const current = results[pos];
   const viewer = open && open.runId === runId && current && open.index === current.index ? open : null;
+  const exporter = useDbExport(dataSource, { key: store, paused: !visible });
+  const dataSourceId = dataSource.id;
 
   const loadMore = useCallback((index: number) => {
     void store.fetchMore(index).then((ack) => {
@@ -115,7 +124,10 @@ export function ResultsPanel({ dataSourceId, store, visible = true, tree }: {
           <ResultBody
             key={`${runId}:${current.index}`}
             result={current}
-            dataSourceId={dataSourceId}
+            dataSource={dataSource}
+            tabId={store.tabId}
+            runId={runId}
+            exporter={exporter}
             visible={visible}
             tree={tree}
             onLoadMore={loadMore}
@@ -141,9 +153,16 @@ export function ResultsPanel({ dataSourceId, store, visible = true, tree }: {
   );
 }
 
-function ResultBody({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCell }: {
+/** What a rowset needs to export: its data source, where the server finds the run, and the export. */
+interface ExportProps {
+  dataSource: DataSourceView;
+  tabId: string;
+  runId: string | null;
+  exporter: DbExportHandle;
+}
+
+function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, ...exp }: ExportProps & {
   result: StatementResult;
-  dataSourceId: string;
   visible: boolean;
   tree: TableDetails | undefined;
   onLoadMore(index: number): void;
@@ -167,7 +186,7 @@ function ResultBody({ result: r, dataSourceId, visible, tree, onLoadMore, onOpen
     );
   }
   if (r.status === 'running' && r.columns.length === 0) return <LoadingState label="Running" />;
-  return <RowsView result={r} dataSourceId={dataSourceId} visible={visible} tree={tree} onLoadMore={onLoadMore} onOpenCell={onOpenCell} />;
+  return <RowsView result={r} visible={visible} tree={tree} onLoadMore={onLoadMore} onOpenCell={onOpenCell} {...exp} />;
 }
 
 const FORMAT_LABEL: Record<CopyFormat, string> = {
@@ -210,9 +229,8 @@ function primaryKeyOf(tree: SchemaTreeState | null, col: DbResultColumn | undefi
 }
 
 /** A rowset: the toolbar with Copy as, and the grid with its selection and copy. */
-function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCell }: {
+function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource, tabId, runId, exporter }: ExportProps & {
   result: StatementResult;
-  dataSourceId: string;
   visible: boolean;
   tree: TableDetails | undefined;
   onLoadMore(index: number): void;
@@ -225,6 +243,23 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const menuButton = useRef<HTMLSpanElement>(null);
   const commandKey = useId();
+  const dataSourceId = dataSource.id;
+  const [exportOpen, setExportOpen] = useState(false);
+  /** A whole export from a prod source, waiting on the question. */
+  const [asking, setAsking] = useState<DbExportRequest | null>(null);
+  const exporting = exporter.active !== null;
+  const confirming = asking ?? exporter.needsConfirm;
+  const openExport = useCallback(() => { if (!exporting) setExportOpen(true); }, [exporting]);
+
+  const onExport = useCallback((choice: ExportChoice) => {
+    setExportOpen(false);
+    const req = buildExportRequest(choice, {
+      name: exportName(r.columns), columns: r.columns, rows: r.rows, order, selection,
+      source: { tabId, runId: runId ?? '', index: r.index },
+    });
+    if (req.scope === 'whole' && dataSource.color === 'prod') { setAsking(req); return; }
+    void exporter.start(req);
+  }, [r.columns, r.rows, r.index, order, selection, tabId, runId, dataSource.color, exporter]);
 
   /** The column indexes a copy would take: the selection's, else every column. */
   const targetIdx = useMemo(() => {
@@ -337,6 +372,10 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
       id: 'database:select-all-rows', title: 'Select all rows', category: 'Beta', keywords: 'database grid selection',
       shortcut: 'mod+a', source: 'database', when: r.rows.length > 0, run: () => setSelection({ kind: 'all' }),
     },
+    {
+      id: 'database:export', title: 'Export results…', category: 'Beta', keywords: 'database grid save file csv json xlsx sql',
+      icon: Download, source: 'database', when: !exporting, run: openExport,
+    },
     ...COPY_FORMATS.map((f): Command => ({
       id: `database:copy-format:${f}`, title: `Copy as ${FORMAT_LABEL[f]}`, category: 'Beta',
       keywords: 'database grid clipboard format', source: 'database', checked: format === f,
@@ -346,7 +385,7 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
       id: 'database:copy-headers', title: 'Copy with headers', category: 'Beta', keywords: 'database grid clipboard column names',
       source: 'database', checked: headers, run: () => setHeaders(!headers),
     },
-  ], [selection, copy, r.rows.length, format, headers, canUpdate, canInsert, setFormat, setHeaders]);
+  ], [selection, copy, r.rows.length, format, headers, canUpdate, canInsert, setFormat, setHeaders, exporting, openExport]);
   // One key per grid: a hidden console's grid contributes nothing.
   useRegisterCommands(`database-grid:${commandKey}`, visible ? commands : NO_COMMANDS);
 
@@ -367,6 +406,7 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
     <div className="argus-db-results-grid">
       <Row gap={1} className="argus-db-results-toolbar">
         <Spacer />
+        <Button size="sm" variant="ghost" icon={Download} disabled={exporting} onClick={openExport}>Export…</Button>
         <span ref={menuButton}>
           <Button
             size="sm"
@@ -397,6 +437,34 @@ function RowsView({ result: r, dataSourceId, visible, tree, onLoadMore, onOpenCe
         onCopy={copy}
         onCopyColumnNames={copyNames}
         copying={copying > 0}
+        onExport={exporting ? undefined : openExport}
+        footerStatus={exporter.active && (
+          <Row gap={1}>
+            <Text size="caption" tone="muted" role="status">{`Exporting… ${exporter.active.rows.toLocaleString()} ${exporter.active.rows === 1 ? 'row' : 'rows'}`}</Text>
+            <Button size="sm" variant="ghost" onClick={() => { void exporter.cancel(); }}>Cancel</Button>
+          </Row>
+        )}
+      />
+      <ExportSheet
+        isOpen={exportOpen && visible}
+        hasSelection={selection !== null}
+        loadedRows={r.rows.length}
+        prod={dataSource.color === 'prod'}
+        onExport={onExport}
+        onCancel={() => setExportOpen(false)}
+      />
+      <AlertSheet
+        isOpen={confirming !== null && visible}
+        title={`Export the whole result from ${dataSource.name}?`}
+        message={`This runs the statement again on ${dataSource.name}, which can be a heavy query.`}
+        confirmLabel="Export"
+        onConfirm={() => {
+          const req = confirming;
+          setAsking(null);
+          exporter.dismissConfirm();
+          if (req) void exporter.start({ ...req, confirmed: true });
+        }}
+        onCancel={() => { setAsking(null); exporter.dismissConfirm(); }}
       />
       {menuAt && createPortal(
         <ContextMenu x={menuAt.x} y={menuAt.y} items={menuItems} onClose={() => setMenuAt(null)} anchor={menuButton} />,

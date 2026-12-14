@@ -7,12 +7,18 @@ import { fullValueRequest } from './fullValue.js';
 import { EMPTY_RUN, type RunState, type RunStore, type StatementResult } from './runStore.js';
 import { contributedCommands } from '../../commands/registry.js';
 import { tableKey, type SchemaTreeState, type TreeLoad } from './schemaTreeStore.js';
-import type { DbTableDetail } from '@argus/shared';
+import type { DataSourceView, DbTableDetail } from '@argus/shared';
 
-const mocks = vi.hoisted(() => ({ fetchCell: vi.fn(), toastError: vi.fn(), pushToast: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  fetchCell: vi.fn(), toastError: vi.fn(), pushToast: vi.fn(),
+  startExport: vi.fn(), getExport: vi.fn(), cancelExport: vi.fn(), revealExport: vi.fn(),
+}));
 vi.mock('../../services/api.js', async (orig) => ({
   ...(await orig<typeof import('../../services/api.js')>()),
-  api: { fetchDbCell: mocks.fetchCell },
+  api: {
+    fetchDbCell: mocks.fetchCell, startDbExport: mocks.startExport, getDbExport: mocks.getExport,
+    cancelDbExport: mocks.cancelExport, revealDbExport: mocks.revealExport,
+  },
 }));
 vi.mock('../../errors/toastError.js', () => ({ toastError: mocks.toastError }));
 vi.mock('../../components/primitives/Toast.js', async (orig) => ({
@@ -31,6 +37,7 @@ function fakeStore(state: RunState) {
   const listeners = new Set<() => void>();
   let s = state;
   const store = {
+    tabId: 't1',
     getSnapshot: () => s,
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
     fetchMore: vi.fn((): Promise<DbSimpleAck> => Promise.resolve({ ok: true })),
@@ -55,6 +62,10 @@ beforeEach(() => {
   mocks.fetchCell.mockReset();
   mocks.toastError.mockReset();
   mocks.pushToast.mockReset();
+  mocks.startExport.mockReset();
+  mocks.getExport.mockReset();
+  mocks.cancelExport.mockReset().mockResolvedValue(undefined);
+  mocks.revealExport.mockReset().mockResolvedValue(undefined);
   localStorage.clear();
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
@@ -82,8 +93,12 @@ const detail = (...pk: string[]): TreeLoad<DbTableDetail> => ({
   data: { columns: pk.map((name) => ({ name, type: 'INT', nullable: false, primaryKey: true, defaultValue: null })), indexes: [], foreignKeys: [] },
 });
 
-function render(store: ReturnType<typeof fakeStore>, visible?: boolean, tree?: ReturnType<typeof fakeTree>) {
-  act(() => root.render(<ResultsPanel dataSourceId="ds1" store={store as unknown as RunStore} visible={visible} tree={tree} />));
+const dataSource = (over: Partial<DataSourceView> = {}): DataSourceView => ({
+  id: 'ds1', name: 'Staging', engine: 'mysql', host: 'h', port: 3306, user: 'u', color: 'none', readOnly: false,
+  hasPassword: false, hasSshPassphrase: false, ...over,
+});
+function render(store: ReturnType<typeof fakeStore>, visible?: boolean, tree?: ReturnType<typeof fakeTree>, ds = dataSource()) {
+  act(() => root.render(<ResultsPanel dataSource={ds} store={store as unknown as RunStore} visible={visible} tree={tree} />));
 }
 const tabs = () => [...container.querySelectorAll<HTMLElement>('[role="tab"]')];
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(label));
@@ -499,5 +514,140 @@ describe('ResultsPanel copy', () => {
     act(() => all.run());
     await act(async () => { contributedCommands().find((c) => c.id === 'database:copy-selection')!.run(); });
     expect(writeText).toHaveBeenCalledWith('id\tname\n1\ta');
+  });
+});
+
+describe('ResultsPanel export', () => {
+  const id = colDef('id', { primaryKey: true, numeric: true, type: 'INT' });
+  const name = colDef('name');
+  const gutters = () => [...container.querySelectorAll<HTMLElement>('.argus-db-grid-gutter')];
+  const heads = () => [...container.querySelectorAll<HTMLElement>('.argus-db-grid-head')];
+  const press = (el: Element, over: MouseEventInit = {}) => act(() => {
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, ...over }));
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, ...over }));
+  });
+  const anyButton = (label: string) => [...document.body.querySelectorAll('button')].find((b) => b.textContent === label);
+  const radio = (label: string) => [...document.body.querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+    .find((r) => r.closest('label')?.textContent?.startsWith(label))!;
+  const flush = async () => { await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); }); };
+  const running = { id: 'e1', state: 'running', rows: 0, fileName: 'links.csv' } as const;
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('Export… in the toolbar opens the sheet; loaded rows go in view order with every column', async () => {
+    mocks.startExport.mockResolvedValue({ canceled: true });
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[2, 'b'], [1, 'a']] })])));
+    act(() => heads()[0]!.click()); // ascending
+    act(() => anyButton('Export…')!.click());
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(radio('Selection').disabled).toBe(true);
+    expect(radio('Loaded rows (2)').checked).toBe(true);
+    await act(async () => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(mocks.startExport).toHaveBeenCalledTimes(1);
+    const [dsId, req] = mocks.startExport.mock.calls[0]!;
+    expect(dsId).toBe('ds1');
+    expect(req).toMatchObject({ scope: 'rows', name: 't', columns: [id, name], rows: [[1, 'a'], [2, 'b']] });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('selection export sends the selected rows only', async () => {
+    mocks.startExport.mockResolvedValue({ canceled: true });
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a'], [2, 'b'], [3, 'c']] })])));
+    press(gutters()[1]!);
+    act(() => anyButton('Export…')!.click());
+    expect(radio('Selection').checked).toBe(true);
+    await act(async () => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(mocks.startExport.mock.calls[0]![1]).toMatchObject({ scope: 'rows', rows: [[2, 'b']] });
+  });
+
+  it('the header context menu has Export…', () => {
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])));
+    act(() => { heads()[0]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')].find((b) => b.textContent === 'Export…')!;
+    act(() => item.click());
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it('whole result on a prod source asks first, then starts with confirmed: true', async () => {
+    mocks.startExport.mockResolvedValue({ canceled: true });
+    render(fakeStore(run([result(2, { columns: [id], rows: [[1]] })], { runId: 'r9' })), true, undefined, dataSource({ color: 'prod', name: 'Prod DB' }));
+    act(() => anyButton('Export…')!.click());
+    act(() => radio('Whole result').click());
+    act(() => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(mocks.startExport).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Export the whole result from Prod DB?');
+    expect(document.body.textContent).toContain('This runs the statement again on Prod DB, which can be a heavy query.');
+    await act(async () => { anyButton('Export')!.click(); });
+    expect(mocks.startExport).toHaveBeenCalledWith('ds1', expect.objectContaining({
+      scope: 'whole', confirmed: true, source: { tabId: 't1', runId: 'r9', index: 2 },
+    }));
+  });
+
+  it('whole result on a prod source: Cancel in the question starts nothing', () => {
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })])), true, undefined, dataSource({ color: 'prod' }));
+    act(() => anyButton('Export…')!.click());
+    act(() => radio('Whole result').click());
+    act(() => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    act(() => anyButton('Cancel')!.click());
+    expect(mocks.startExport).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('Export the whole result');
+  });
+
+  it('a server confirm (409) asks the same question', async () => {
+    const { DbExportConfirmError } = await import('../../services/api.js');
+    mocks.startExport.mockRejectedValueOnce(new DbExportConfirmError('Confirm the export first.')).mockResolvedValue({ canceled: true });
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })])));
+    act(() => anyButton('Export…')!.click());
+    act(() => radio('Whole result').click());
+    await act(async () => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await flush();
+    expect(document.body.textContent).toContain('Export the whole result from Staging?');
+    await act(async () => { anyButton('Export')!.click(); });
+    expect(mocks.startExport).toHaveBeenLastCalledWith('ds1', expect.objectContaining({ confirmed: true }));
+  });
+
+  it('while running the footer shows progress and Cancel; done toasts with Reveal in Finder', async () => {
+    vi.useFakeTimers();
+    mocks.startExport.mockResolvedValue(running);
+    mocks.getExport.mockResolvedValueOnce({ ...running, rows: 12345 }).mockResolvedValue({ ...running, state: 'done', rows: 20000 });
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })])));
+    act(() => anyButton('Export…')!.click());
+    await act(async () => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(500); });
+    await flush();
+    const foot = container.querySelector('.argus-db-grid-foot')!;
+    expect(foot.textContent).toContain('Exporting… 12,345 rows');
+    expect([...foot.querySelectorAll('button')].some((b) => b.textContent === 'Cancel')).toBe(true);
+    expect(anyButton('Export…')!.disabled).toBe(true);
+    await act(async () => { vi.advanceTimersByTime(500); });
+    await flush();
+    expect(container.querySelector('.argus-db-grid-foot')!.textContent).not.toContain('Exporting');
+    expect(mocks.pushToast).toHaveBeenCalledWith('Exported 20,000 rows to links.csv', 'ok', expect.objectContaining({ action: expect.objectContaining({ label: 'Reveal in Finder' }) }));
+  });
+
+  it('Cancel in the footer cancels the export', async () => {
+    vi.useFakeTimers();
+    mocks.startExport.mockResolvedValue(running);
+    mocks.getExport.mockResolvedValue({ ...running, rows: 5 });
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })])));
+    act(() => anyButton('Export…')!.click());
+    await act(async () => { [...document.body.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await flush();
+    const cancel = [...container.querySelector('.argus-db-grid-foot')!.querySelectorAll('button')].find((b) => b.textContent === 'Cancel')!;
+    await act(async () => { cancel.click(); });
+    await flush();
+    expect(mocks.cancelExport).toHaveBeenCalledWith('e1');
+    expect(container.querySelector('.argus-db-grid-foot')!.textContent).not.toContain('Exporting');
+  });
+
+  it('registers Export results… only while visible', () => {
+    const ids = () => contributedCommands().map((c) => c.id);
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })])), false);
+    expect(ids()).not.toContain('database:export');
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })])), true);
+    const cmd = contributedCommands().find((c) => c.id === 'database:export')!;
+    expect(cmd.title).toBe('Export results…');
+    act(() => cmd.run());
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
   });
 });

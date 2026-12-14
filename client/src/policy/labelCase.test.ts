@@ -32,7 +32,8 @@ describe('label case policy', () => {
   it('no JSX text or label string is written in all caps (acronyms aside)', () => {
     // PROD: the prod data source tag (Databases), an all-caps badge by design.
     // NULL: the SQL keyword, shown for a NULL cell in the result grid and cell viewer.
-    const ACRONYM = /^(HEAD|PR|CI|ID|URL|API|JSON|CSV|MCP|UTF|OK|AI|SSH|ESC|TLS|SQL|PROD|NULL|[A-Z]{1,2})$/;
+    // TSV, XLSX, INSERT, ISO: export format names ("SQL INSERT") and the ISO 8601 date style.
+    const ACRONYM = /^(HEAD|PR|CI|ID|URL|API|JSON|CSV|TSV|XLSX|INSERT|ISO|MCP|UTF|OK|AI|SSH|ESC|TLS|SQL|PROD|NULL|[A-Z]{1,2})$/;
     const hits: string[] = [];
     for (const path of files(CLIENT_SRC).filter((p) => p.endsWith('.tsx'))) {
       const src = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

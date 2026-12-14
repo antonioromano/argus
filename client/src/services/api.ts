@@ -2,7 +2,7 @@ import type { SessionInfo, CreateSessionRequest, RestartSessionRequest, PathComp
 // Databases beta — its own line too, for the same reason.
 import type { DataSourceView, DataSourceInput, DataSourceListResponse, TestConnectionResult } from '@argus/shared';
 import type { DbWorkspace, DbOpenTabRequest, DbTab, DbConnectionState, DbPage, DbSchemaInfo, DbObjectInfo, DbObjectKind, DbTableDetail } from '@argus/shared';
-import type { DbConsoleState, DbCellRequest, DbCellValue } from '@argus/shared';
+import type { DbConsoleState, DbCellRequest, DbCellValue, DbExportRequest, DbExportStart, DbExportStatus } from '@argus/shared';
 
 // PR diff (B4) — kept on its own line, a line apart, so parallel edits to the import above don't conflict.
 import type { SessionPrDiffResponse } from '@argus/shared';
@@ -100,6 +100,17 @@ async function requireOk(res: Response): Promise<Response> {
     throw new ApiError(res.status, error, extra);
   }
   return res;
+}
+
+/**
+ * Databases beta: the server wants a prod whole export confirmed first (409 with `confirm`).
+ * The caller asks, then sends the same request again with `confirmed: true`.
+ */
+export class DbExportConfirmError extends ApiError {
+  constructor(message: string) {
+    super(409, message);
+    this.name = 'DbExportConfirmError';
+  }
 }
 
 /** The Databases renderer secret from the Electron preload, when this is the app window. */
@@ -1193,5 +1204,36 @@ export const api = {
       signal,
     });
     return (await requireOk(res)).json();
+  },
+
+  /**
+   * Export a result to a file the user picks in the save dialog (Electron main). `{ canceled: true }`
+   * when the dialog was dismissed; a prod whole export not yet confirmed throws DbExportConfirmError.
+   */
+  startDbExport: async (id: string, req: DbExportRequest): Promise<DbExportStart> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/exports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    if (res.status === 409) {
+      const body = await res.clone().json().catch(() => null) as { error?: unknown; confirm?: unknown } | null;
+      if (body?.confirm === true) throw new DbExportConfirmError(typeof body.error === 'string' ? body.error : 'Confirm the export first.');
+    }
+    return (await requireOk(res)).json();
+  },
+
+  getDbExport: async (exportId: string): Promise<DbExportStatus> => {
+    const res = await authFetch(`${API_BASE}/databases/exports/${encodeURIComponent(exportId)}`);
+    return (await requireOk(res)).json();
+  },
+
+  cancelDbExport: async (exportId: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/exports/${encodeURIComponent(exportId)}`, { method: 'DELETE' }));
+  },
+
+  /** Shows the exported file in Finder; it goes by export id, so no path reaches the renderer. */
+  revealDbExport: async (exportId: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/exports/${encodeURIComponent(exportId)}/reveal`, { method: 'POST' }));
   },
 };

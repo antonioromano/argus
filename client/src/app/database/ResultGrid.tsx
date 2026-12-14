@@ -60,6 +60,10 @@ interface ResultGridProps {
   onCopyColumnNames(cols: number[]): void;
   /** Full values are being fetched for a copy: the footer says so. */
   copying?: boolean;
+  /** The header context menu's Export… (opens the export sheet); absent hides the item. */
+  onExport?(): void;
+  /** Shown in the footer after the row count: an export's progress and its Cancel. */
+  footerStatus?: ReactNode;
 }
 
 interface Sort { columns: DbResultColumn[]; col: number; dir: SortDir }
@@ -170,7 +174,7 @@ const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, n
 
 export function ResultGrid({
   columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange, footerNote,
-  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false,
+  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false, onExport, footerStatus,
 }: ResultGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
@@ -417,6 +421,7 @@ export function ResultGrid({
           kind: 'columns', from: m.shift && selection?.kind === 'columns' ? selection.from : m.col, to: m.col,
         }),
       },
+      ...(onExport ? [{ separator: true } as const, { id: 'export', label: 'Export…', onClick: onExport }] : []),
     ];
   };
 
@@ -495,6 +500,7 @@ export function ResultGrid({
         <Row gap={2} className="argus-db-grid-foot">
           <Text size="caption" tone="faint">{hasMore ? `${count} · more available` : count}</Text>
           {copying && <Text size="caption" tone="muted" role="status">Copying…</Text>}
+          {footerStatus}
           <Spacer />
           {footerNote && <Text size="caption" tone="danger" truncate role="status">{footerNote}</Text>}
           {hasMore && (

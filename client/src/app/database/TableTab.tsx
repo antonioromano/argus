@@ -56,7 +56,7 @@ export function TableTab({ tab, dataSource, store, paused = false, tree }: Table
   const error = refused?.store === store ? refused.message : null;
   let body;
   if (state.results.length > 0 || state.running) {
-    body = <ResultsPanel dataSourceId={dataSource.id} store={store} tree={tree} />;
+    body = <ResultsPanel dataSource={dataSource} store={store} tree={tree} />;
   } else if (error !== null) {
     body = <ErrorState title="Couldn’t load the rows" detail={error} onRetry={load} />;
   } else if (paused) {
