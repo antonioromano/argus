@@ -45,8 +45,12 @@ export interface ConsoleServiceDeps {
   ownerOf: (tabId: string) => string | undefined;
   /** Table tab ORDER BY: the PK columns, [] when none. Runs on the metadata pool. */
   primaryKey: (dataSourceId: string, schema: string, table: string) => Promise<string[]>;
-  /** KILL QUERY <threadId> on the data source's side connection (the metadata pool). */
-  kill: (dataSourceId: string, threadId: number) => Promise<void>;
+  /**
+   * KILL QUERY <threadId> on the data source's side connection (the metadata pool). With
+   * `mayOpen` false (a close path) it must not open that pool: it rejects when none is open,
+   * and the session is destroyed instead.
+   */
+  kill: (dataSourceId: string, threadId: number, mayOpen: boolean) => Promise<void>;
   timeoutMs?: number;
   idleMs?: number;
   /** Bounds a whole kill, pool acquire included (F10). Defaults to KILL_TIMEOUT_MS; tests shorten it. */
@@ -86,6 +90,8 @@ interface Active {
   /** The sink's socket went away: emit nothing more. */
   sinkGone: boolean;
   stop: StopReason | null;
+  /** Stopped by a close (tab, Disconnect, beta off, quit): its kill never opens the metadata pool. */
+  closing: boolean;
   /** The session running the current statement, if one is. */
   running: DbSession | null;
   /** The kill in flight; the run waits for it so a late KILL never reaches the next statement. */
@@ -250,7 +256,7 @@ export class ConsoleService {
   private begin(tab: DbTab, runId: string, sink: DbResultSink): Active {
     const active: Active = {
       tabId: tab.id, runId, dataSourceId: tab.dataSourceId, sink, sinkGone: false,
-      stop: null, running: null, killing: Promise.resolve(), timer: null,
+      stop: null, closing: false, running: null, killing: Promise.resolve(), timer: null,
     };
     this.active.set(tab.id, active);
     const entry = this.sessions.get(tab.id);
@@ -407,7 +413,7 @@ export class ConsoleService {
     let outcome: DbRunOutcome | null = null;
     let failure: unknown;
     try {
-      outcome = await session.run(p.sql, p.params, sink, (threadId) => this.killQuery(ds.id, threadId));
+      outcome = await session.run(p.sql, p.params, sink, (threadId) => this.killQuery(ds.id, threadId, !active.closing));
     } catch (err) {
       failure = err;
     }
@@ -444,8 +450,8 @@ export class ConsoleService {
   }
 
   /** KILL QUERY on the side connection, bounded as a whole (pool acquire included, F10). */
-  private killQuery(dataSourceId: string, threadId: number): Promise<void> {
-    return withDeadline(Promise.resolve().then(() => this.deps.kill(dataSourceId, threadId)), this.killTimeoutMs, 'KILL QUERY timed out');
+  private killQuery(dataSourceId: string, threadId: number, mayOpen: boolean): Promise<void> {
+    return withDeadline(Promise.resolve().then(() => this.deps.kill(dataSourceId, threadId, mayOpen)), this.killTimeoutMs, 'KILL QUERY timed out');
   }
 
   /**
@@ -464,7 +470,7 @@ export class ConsoleService {
       this.dropSession(active.tabId, session);
       return active.killing;
     }
-    active.killing = this.killQuery(active.dataSourceId, session.threadId).catch(() => {
+    active.killing = this.killQuery(active.dataSourceId, session.threadId, !active.closing).catch(() => {
       this.dropSession(active.tabId, session);
     });
     return active.killing;
@@ -525,7 +531,10 @@ export class ConsoleService {
       this.disarm(entry);
     }
     const active = this.active.get(tabId);
-    if (active) await this.stop(active, 'cancel');
+    if (active) {
+      active.closing = true;
+      await this.stop(active, 'cancel');
+    }
     if (entry?.session) await entry.session.close();
   }
 

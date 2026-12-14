@@ -7,7 +7,7 @@ import { ConsoleService } from './ConsoleService.js';
 import { ConsoleTextService } from './ConsoleTextService.js';
 import { describeTable } from './introspect.js';
 import { KILL_TIMEOUT_MS } from './limits.js';
-import type { DbConnectOptions, DbDriver } from './drivers/types.js';
+import type { DbConnectOptions, DbDriver, DbPool } from './drivers/types.js';
 
 export interface DbWiringDeps {
   /** The Databases beta flag, read live. */
@@ -51,7 +51,13 @@ export function createDbWiring(deps: DbWiringDeps): {
     primaryKey: (id, schema, table) => connections.use(id, async (pool) =>
       ((await describeTable(pool, schema, table))?.columns ?? []).filter((c) => c.primaryKey).map((c) => c.name)),
     // KILL QUERY goes over the side connection (the metadata pool), never the session itself.
-    kill: async (id, threadId) => { await connections.use(id, (pool) => pool.query('KILL QUERY ?', [threadId], KILL_TIMEOUT_MS)); },
+    // A close path (Disconnect, beta off, quit) must never reopen that pool: there the kill
+    // runs only on a pool that is still open, and fails otherwise so the session is destroyed.
+    kill: async (id, threadId, mayOpen) => {
+      const kill = async (pool: DbPool) => { await pool.query('KILL QUERY ?', [threadId], KILL_TIMEOUT_MS); return true; };
+      if (mayOpen) await connections.use(id, kill);
+      else if ((await connections.useIfOpen(id, kill)) === null) throw new Error('No open connection to send KILL QUERY on.');
+    },
   });
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await Promise.all([connections.closeAll(), consoles.closeAll()]);

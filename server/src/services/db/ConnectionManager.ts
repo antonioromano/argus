@@ -124,6 +124,16 @@ export class ConnectionManager {
     }
   }
 
+  /**
+   * `use`, but only on a pool that is already open: null (and no connect) when the data source
+   * has none, or only a connect still pending. For work that must never reopen a pool, such as
+   * a console KILL while that source is being disconnected.
+   */
+  async useIfOpen<T>(id: string, fn: (pool: DbPool) => Promise<T>): Promise<T | null> {
+    if (!this.entries.get(id)?.pool) return null;
+    return this.use(id, fn);
+  }
+
   state(): DbConnectionState[] {
     const out: DbConnectionState[] = [];
     for (const [dataSourceId, entry] of this.entries) {

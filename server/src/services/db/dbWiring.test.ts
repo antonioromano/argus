@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DbTab } from '@argus/shared';
+import type { DbResultEvent, DbTab } from '@argus/shared';
 import { createDbWiring } from './dbWiring.js';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
-import type { DbConnectOptions, DbPool } from './drivers/types.js';
+import type { DbConnectOptions, DbPool, DbRunOutcome, DbSession } from './drivers/types.js';
 
 const opts: DbConnectOptions = { host: 'h', port: 3306, user: 'u', password: null, tls: 'off', connectTimeoutMs: 1000 };
 
@@ -84,9 +84,14 @@ test('console ownership changes emit db:changed, gated like the rest', async () 
 test('console kill goes over the metadata pool as KILL QUERY ?', async () => {
   const h = harness();
   // The wiring's kill is private to ConsoleService; reach it through the deps it was built with.
-  const deps = (h.w.consoles as unknown as { deps: { kill: (id: string, t: number) => Promise<void> } }).deps;
-  await deps.kill('ds1', 42);
+  const deps = (h.w.consoles as unknown as { deps: { kill: (id: string, t: number, mayOpen: boolean) => Promise<void> } }).deps;
+  // A close path never opens the pool: with none open, the kill fails (the session is destroyed).
+  await assert.rejects(deps.kill('ds1', 41, false));
+  assert.deepEqual(h.w.connections.state(), []);
+  await deps.kill('ds1', 42, true);
   assert.deepEqual(h.queries, [{ sql: 'KILL QUERY ?', params: [42] }]);
+  await deps.kill('ds1', 43, false);
+  assert.deepEqual(h.queries.at(-1), { sql: 'KILL QUERY ?', params: [43] });
   await h.w.connections.closeAll();
 });
 
@@ -99,4 +104,93 @@ test('wiring: turning the beta off closes every console', async () => {
   h.setEnabled(false);
   await h.w.applyBeta();
   assert.equal(closedConsoles, 1);
+});
+
+/** A wiring whose console sessions hang until destroyed, closed or killed over the pool. */
+function runningHarness() {
+  let enabled = true;
+  let poolsOpened = 0;
+  const queries: string[] = [];
+  const live = new Set<() => void>();
+  let saved: DbTab[] = [];
+  const session = (): DbSession => {
+    let open = true;
+    let abort: (() => void) | null = null;
+    return {
+      threadId: 7, canKill: true,
+      serverVersion: () => '8.0',
+      isOpen: () => open,
+      run: () => new Promise<DbRunOutcome>((_res, rej) => {
+        abort = () => rej(Object.assign(new Error('Query execution was interrupted'), { errno: 1317 }));
+        live.add(abort);
+      }),
+      close: async () => { open = false; abort?.(); },
+      destroy: () => { open = false; abort?.(); },
+    };
+  };
+  const pool = (): DbPool => ({
+    query: async (sql) => { queries.push(sql); if (/^KILL/.test(sql)) for (const a of live) a(); return []; },
+    serverVersion: () => '8.0',
+    close: async () => {},
+  });
+  const w = createDbWiring({
+    isEnabled: () => enabled,
+    emitChanged: () => {},
+    driver: { openPool: async () => { poolsOpened++; return pool(); }, openSession: async () => session() },
+    resolve: (id) => (id === 'ds1' ? opts : null),
+    dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
+    tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
+    consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+  });
+  return { w, setEnabled: (v: boolean) => { enabled = v; }, poolsOpened: () => poolsOpened, queries };
+}
+
+async function startRun(h: ReturnType<typeof runningHarness>) {
+  await h.w.connections.acquire('ds1');
+  const opened = await h.w.tabs.open({ dataSourceId: 'ds1', kind: 'console' }, true);
+  assert.ok(opened.ok);
+  const tab = opened.tab;
+  const events: DbResultEvent[] = [];
+  const ack = await h.w.consoles.run({ tabId: tab.id, windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(30)'] }, { emit: (e) => events.push(e) });
+  assert.deepEqual(ack, { ok: true });
+  // Let the run reach the session.
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  return events;
+}
+
+const until = async (pred: () => boolean) => {
+  const t0 = Date.now();
+  while (!pred()) {
+    if (Date.now() - t0 > 2000) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 2));
+  }
+};
+
+for (const [name, close] of [
+  ['Disconnect', (h: ReturnType<typeof runningHarness>) => Promise.all([h.w.connections.close('ds1'), h.w.consoles.closeForDataSource('ds1')])],
+  ['beta off', (h: ReturnType<typeof runningHarness>) => { h.setEnabled(false); return h.w.applyBeta(); }],
+  ['closeAll (quit)', (h: ReturnType<typeof runningHarness>) => Promise.all([h.w.connections.closeAll(), h.w.consoles.closeAll()])],
+] as const) {
+  test(`${name} during a running statement stops it without reopening the metadata pool`, async () => {
+    const h = runningHarness();
+    const events = await startRun(h);
+    assert.equal(h.poolsOpened(), 1);
+    await close(h);
+    await until(() => events.some((e) => e.type === 'end'));
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    assert.deepEqual(h.w.connections.state(), [], 'the pool stays closed');
+    assert.equal(h.poolsOpened(), 1, 'no pool was reopened for the KILL');
+    assert.ok(events.some((e) => e.type === 'error' && e.message === 'Cancelled.'));
+  });
+}
+
+test('a user cancel still sends KILL QUERY over the open metadata pool', async () => {
+  const h = runningHarness();
+  const events = await startRun(h);
+  const tabId = h.w.tabs.list()[0].id;
+  await h.w.consoles.cancel(tabId, 'r1');
+  await until(() => events.some((e) => e.type === 'end'));
+  assert.deepEqual(h.queries, ['KILL QUERY ?']);
+  await h.w.connections.closeAll();
+  await h.w.consoles.closeAll();
 });

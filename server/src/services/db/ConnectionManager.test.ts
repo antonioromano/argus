@@ -378,3 +378,24 @@ test('a throwing onChange does not break open or close', async () => {
   await cm.close('ds1');
   assert.equal(pool.closed, 1);
 });
+
+test('useIfOpen: null without an open pool (never connects); runs on an open one', async () => {
+  const { cm, calls } = setup();
+  assert.equal(await cm.useIfOpen('ds1', async () => 'ran'), null);
+  assert.equal(calls.length, 0, 'no connect attempt');
+  assert.deepEqual(cm.state(), []);
+
+  // A pending connect is not open either.
+  const pending = cm.acquire('ds1');
+  await flush();
+  assert.equal(await cm.useIfOpen('ds1', async () => 'ran'), null);
+  const pool = fakePool();
+  calls[0].d.resolve(pool);
+  await pending;
+  assert.equal(await cm.useIfOpen('ds1', async (p) => (p === pool ? 'ran' : 'wrong')), 'ran');
+  assert.equal(calls.length, 1);
+
+  await cm.close('ds1');
+  assert.equal(await cm.useIfOpen('ds1', async () => 'ran'), null);
+  assert.equal(calls.length, 1, 'closing does not reconnect');
+});

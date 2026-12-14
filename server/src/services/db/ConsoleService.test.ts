@@ -95,7 +95,7 @@ interface Src { id: string; name: string; color: 'none' | 'test' | 'prod'; readO
 
 function setup(over: {
   timeoutMs?: number; idleMs?: number; killTimeoutMs?: number; canKill?: boolean; pk?: string[]; pkError?: Error;
-  kill?: (ds: string, tid: number) => Promise<void>;
+  kill?: (ds: string, tid: number, mayOpen: boolean) => Promise<void>;
 } = {}) {
   const tabs = new Map<string, DbTab>([
     ['c1', { id: 'c1', dataSourceId: 'ds1', kind: 'console', title: 'Console 1', createdAt: 0 }],
@@ -108,6 +108,7 @@ function setup(over: {
   ]);
   const owners = new Map<string, string>();
   const kills: { ds: string; tid: number }[] = [];
+  const killMayOpen: boolean[] = [];
   const sessions: FakeSession[] = [];
   const inits: DbSessionInit[] = [];
   const opened: DbConnectOptions[] = [];
@@ -141,8 +142,9 @@ function setup(over: {
       if (over.pkError) throw over.pkError;
       return over.pk ?? ['id'];
     },
-    kill: over.kill ?? (async (ds, tid) => {
+    kill: over.kill ?? (async (ds, tid, mayOpen) => {
       kills.push({ ds, tid });
+      killMayOpen.push(mayOpen);
       sessions.find((s) => s.threadId === tid)?.interrupt();
     }),
     timeoutMs: over.timeoutMs,
@@ -150,7 +152,7 @@ function setup(over: {
     killTimeoutMs: over.killTimeoutMs,
   });
   return {
-    svc, tabs, sources, owners, kills, sessions, inits, opened,
+    svc, tabs, sources, owners, kills, killMayOpen, sessions, inits, opened,
     setTableRows: (n: number) => { tableRows = n; },
     setCanKill: (v: boolean) => { canKill = v; },
     gateNextOpen: (p: Promise<void>) => { gate = p; },
@@ -668,4 +670,31 @@ test('an unreadable Keychain: the fixed Keychain message at index 0, then end', 
   await t.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r2' }, s2);
   await until(ended(s2));
   assert.deepEqual(s2.events[0], { runId: 'r2', index: 0, type: 'error', message: 'pool down' });
+});
+
+test('a close path kills without opening the metadata pool; a user cancel may open it', async () => {
+  const h = setup();
+  const a = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(5)'] }, a);
+  await until(() => h.sessions[0]?.runs.length === 1);
+  await h.svc.cancel('c1', 'r1');
+  await until(ended(a));
+  const b = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT SLEEP(5)'] }, b);
+  await until(() => h.sessions[0]?.runs.length === 2);
+  await h.svc.closeForDataSource('ds1');
+  await until(ended(b));
+  assert.deepEqual(h.killMayOpen, [true, false]);
+});
+
+test('a close path whose kill finds no open pool destroys the session and still stops the run', async () => {
+  const h = setup({ kill: async (_ds, _tid, mayOpen) => { if (!mayOpen) throw new Error('no pool'); } });
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(5)', 'SELECT n'] }, s);
+  await until(() => h.sessions[0]?.runs.length === 1);
+  await h.svc.closeAll();
+  await until(ended(s));
+  assert.ok(h.sessions[0].destroyed >= 1);
+  assert.ok(s.events.some((e) => e.type === 'error' && e.message === MESSAGES.cancelled));
+  assert.equal(h.sessions[0].runs.length, 1, 'the rest of the script does not run');
 });
