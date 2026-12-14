@@ -150,6 +150,25 @@ describe('ResultGrid', () => {
     expect(onSortChange).toHaveBeenLastCalledWith(null);
   });
 
+  it('while more rows exist the total is unknown: aria-rowcount is -1', () => {
+    const rows = Array.from({ length: 500 }, (_, i) => [String(i)]);
+    render({ columns: [colDef('a')], rows, hasMore: true });
+    expect(grid().getAttribute('aria-rowcount')).toBe('-1');
+    render({ columns: [colDef('a')], rows, hasMore: false });
+    expect(grid().getAttribute('aria-rowcount')).toBe('501');
+  });
+
+  it('Space on a body cell does not scroll the grid (and opens nothing)', () => {
+    const onOpenCell = vi.fn();
+    render({ columns: [colDef('a')], rows: [['1'], ['2']], onOpenCell });
+    act(() => grid().focus());
+    key('ArrowDown');
+    let ev!: KeyboardEvent;
+    act(() => { ev = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }); grid().dispatchEvent(ev); });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(onOpenCell).not.toHaveBeenCalled();
+  });
+
   it('arrows move the active cell and Enter opens it with the unsorted row index', () => {
     const onOpenCell = vi.fn();
     render({ columns: [colDef('a'), colDef('b')], rows: [['c', 'x'], ['a', 'y'], ['b', 'z']], onOpenCell });

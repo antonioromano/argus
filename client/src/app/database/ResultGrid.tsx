@@ -235,6 +235,8 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
       case 'PageUp': next = { row: Math.max(0, cur.row - page), col: cur.col }; break;
       case 'Enter':
       case ' ':
+        // Space never scrolls the grid: it sorts on the header and does nothing on a body cell.
+        if (e.key === ' ') e.preventDefault();
         if (!active) return;
         if (onHeader) {
           e.preventDefault();
@@ -261,7 +263,8 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
         role="grid"
         tabIndex={0}
         aria-readonly
-        aria-rowcount={rows.length + 1}
+        // -1: the total is unknown while more rows can load (ARIA grid practice).
+        aria-rowcount={hasMore ? -1 : rows.length + 1}
         aria-colcount={columns.length + 1}
         aria-activedescendant={active && activeRow !== null ? cellId(idPrefix, activeRow, active.col) : undefined}
         className="argus-db-grid argus-scroll"
