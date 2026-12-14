@@ -1,4 +1,6 @@
 import type { SessionInfo, CreateSessionRequest, RestartSessionRequest, PathCompletionResponse, DirectoryChildrenResponse, FileContentResponse, FileSearchResponse, FindInFilesResponse, GitDiffResponse, GitFileStatusResponse, NgrokStatus, NgrokStartResponse, AppConfig, AgentDetectionResponse, AuthStatus, AuthLoginResponse, UpdateStatus, UpdateApplyResponse, PatchSelectionRequest, PatchOperationResponse, CommitRequest, CommitResponse, GitLogResponse, WriteFileRequest, WriteFileResponse, GitBranchesResponse, DiffFileResponse, GitPullAndBranchResponse, StructuredDiffResponse, BlameResponse, ChangelistStateResponse, CommitSelectionState, FileCrudResponse, SessionGroup, WorktreeMergePreviewResponse, DefinitionResponse, ReferencesResponse, ResolveImportResponse, KeepAwakeStatus, ArgusWindow, WindowRegistryState, OrphanReport, OrphanKillResponse, SearchResponse, AutoApprovalFolder, AutoApprovalFolderState, AutoApprovalRule, AddAutoApprovalRuleRequest, WorktreeFinishInfo, WorktreeFinishResponse, WorktreeFinishStep, HandoffRequest, HandoffPreviewResponse, HandoffResponse, ActivityListResponse, SessionTemplate, SaveTemplateRequest, TemplateErrorResponse, TemplateListResponse, LaunchTemplateResponse , SessionChain, CreateChainRequest, ChainListResponse, ChainAuditResponse, ChainFire, PlanUsageMap, GitSummaryResponse, SessionPrsResponse, ProfilesResponse, ProfilesState } from '@argus/shared';
+// Databases beta — its own line too, for the same reason.
+import type { DataSourceView, DataSourceInput, DataSourceListResponse, TestConnectionResult } from '@argus/shared';
 
 // PR diff (B4) — kept on its own line, a line apart, so parallel edits to the import above don't conflict.
 import type { SessionPrDiffResponse } from '@argus/shared';
@@ -1031,5 +1033,49 @@ export const api = {
   chainAudit: async (): Promise<ChainFire[]> => {
     const res = await authFetch(`${API_BASE}/chains/audit`);
     return ((await requireOk(res)).json() as Promise<ChainAuditResponse>).then((b) => b.fires);
+  },
+
+  /** Databases beta: saved connections (404 while the flag is off, 403 when exposed). */
+  listDataSources: async (): Promise<DataSourceView[]> => {
+    const res = await authFetch(`${API_BASE}/databases`);
+    return ((await requireOk(res)).json() as Promise<DataSourceListResponse>).then((b) => b.dataSources);
+  },
+
+  createDataSource: async (input: DataSourceInput): Promise<DataSourceView> => {
+    const res = await authFetch(`${API_BASE}/databases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    return (await requireOk(res)).json();
+  },
+
+  updateDataSource: async (id: string, input: DataSourceInput): Promise<DataSourceView> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    return (await requireOk(res)).json();
+  },
+
+  deleteDataSource: async (id: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+  },
+
+  /** Test a saved connection with its stored secrets. */
+  testDataSource: async (id: string): Promise<TestConnectionResult> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/test`, { method: 'POST' });
+    return (await requireOk(res)).json();
+  },
+
+  /** Test an unsaved form; `id` lets the server reuse that source's saved password for the same target. */
+  testDataSourceInput: async (input: DataSourceInput & { id?: string }): Promise<TestConnectionResult> => {
+    const res = await authFetch(`${API_BASE}/databases/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    return (await requireOk(res)).json();
   },
 };
