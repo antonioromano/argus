@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DbResultColumn, DbResultEvent, DbTab } from '@argus/shared';
 import type { DbConnectOptions, DbRowSink, DbRunOutcome, DbSession, DbSessionInit } from './drivers/types.js';
-import { ConsoleService, MESSAGES, type DbResultSink } from './ConsoleService.js';
+import { ConsoleService, MESSAGES, tablePage, type DbResultSink } from './ConsoleService.js';
 import { EMIT_CAP_BYTES, MAX_STATEMENTS_PER_RUN } from './limits.js';
 
 const PASSWORD = 'pw-secret-123';
@@ -48,7 +48,8 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
     return { kind: 'rows', stopped: false };
   }
   if (/^SELECT \* FROM/.test(sql)) {
-    const offset = Number(params[0]);
+    assert.deepEqual(params, [], 'a table page has no parameters (G4)');
+    const offset = Number(/ OFFSET (\d+)$/.exec(sql)?.[1]);
     return rows(offset, Math.min(offset + 501, tableRows));
   }
   if (/BIG/.test(sql)) return rows(0, 2000);
@@ -272,13 +273,16 @@ test('fetchMore refuses while the tab is busy', async () => {
   await until(ended(s));
 });
 
-test('table tab SQL: quoted names, PK order, LIMIT 501 OFFSET ?, then OFFSET 500 on fetchMore', async () => {
+test('table tab SQL: quoted names, PK order, LIMIT 501 OFFSET 0 inlined, then OFFSET 500 on fetchMore', async () => {
   const h = setup();
   const s = sink();
   assert.deepEqual(await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, s), { ok: true });
   await until(ended(s));
-  assert.equal(h.sessions[0].runs[0].sql, 'SELECT * FROM `we``ird`.`t` ORDER BY `id` LIMIT 501 OFFSET ?');
-  assert.deepEqual(h.sessions[0].runs[0].params, [0]);
+  // No `?` next to quoted names: mysql2 substitutes `?` client-side (G4).
+  assert.equal(h.sessions[0].runs[0].sql, 'SELECT * FROM `we``ird`.`t` ORDER BY `id` LIMIT 501 OFFSET 0');
+  assert.deepEqual(h.sessions[0].runs[0].params, []);
+  const cols = s.events.find((e) => e.type === 'columns');
+  assert.equal(cols?.type === 'columns' && cols.sql, 'SELECT * FROM `we``ird`.`t` ORDER BY `id`');
   const done = s.events.find((e) => e.type === 'done');
   assert.ok(done?.type === 'done' && done.hasMore && done.rowCount === 500);
   // LIMIT bounds a table page: the 501st row is dropped, not killed (a proxy session would be destroyed).
@@ -287,7 +291,8 @@ test('table tab SQL: quoted names, PK order, LIMIT 501 OFFSET ?, then OFFSET 500
   const more = sink();
   await h.svc.fetchMore({ tabId: 't1', runId: 'r1', index: 0 }, more);
   await until(doneAt(more, 1));
-  assert.deepEqual(h.sessions[0].runs[1].params, [500]);
+  assert.equal(h.sessions[0].runs[1].sql, 'SELECT * FROM `we``ird`.`t` ORDER BY `id` LIMIT 501 OFFSET 500');
+  assert.deepEqual(h.sessions[0].runs[1].params, []);
   assert.equal(rowsOf(more.events)[0].offset, 500);
   assert.equal(rowsOf(more.events)[0].values[0], 501);
   const done2 = more.events.find((e) => e.type === 'done');
@@ -302,7 +307,7 @@ test('table tab without a primary key has no ORDER BY', async () => {
   const s = sink();
   await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, s);
   await until(ended(s));
-  assert.equal(h.sessions[0].runs[0].sql, 'SELECT * FROM `we``ird`.`t` LIMIT 501 OFFSET ?');
+  assert.equal(h.sessions[0].runs[0].sql, 'SELECT * FROM `we``ird`.`t` LIMIT 501 OFFSET 0');
 });
 
 test('refusals: unknown tab, statement counts, read-only write, prod confirm, other owner', async () => {
@@ -697,4 +702,9 @@ test('a close path whose kill finds no open pool destroys the session and still 
   assert.ok(h.sessions[0].destroyed >= 1);
   assert.ok(s.events.some((e) => e.type === 'error' && e.message === MESSAGES.cancelled));
   assert.equal(h.sessions[0].runs.length, 1, 'the rest of the script does not run');
+});
+
+test('tablePage inlines only safe, non-negative integer offsets', () => {
+  assert.equal(tablePage('SELECT * FROM `a?`', 500), 'SELECT * FROM `a?` LIMIT 501 OFFSET 500');
+  for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => tablePage('SELECT 1', bad));
 });

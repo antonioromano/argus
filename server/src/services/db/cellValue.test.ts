@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DbCellRequest, DbColumnInfo, DbTableDetail } from '@argus/shared';
 import type { DbPool } from './drivers/types.js';
+import { format } from 'mysql2';
 import { fetchCellValue, isBinaryType } from './cellValue.js';
 import { FULL_VALUE_MAX_BYTES } from './limits.js';
 
@@ -125,4 +126,26 @@ test('isBinaryType', () => {
     assert.equal(isBinaryType(t), true, t);
   for (const t of ['int', 'varchar(10)', 'text', 'json', 'datetime', 'decimal(65,30)', 'enum(\'binary\')', 'bigint unsigned', 'pointless'])
     assert.equal(isBinaryType(t), false, t);
+});
+
+test('cell value: an identifier holding `?` is refused before any query (G4)', async () => {
+  const t = table(col('id', 'int', true), col('bio', 'text'), col('a?', 'text'));
+  for (const r of [
+    req({ column: 'a?' }),
+    req({ schema: 'app?' }),
+    req({ table: 'us?ers' }),
+  ]) {
+    const { pool, calls } = fakePool([{ len: 1 }], [{ v: 'x' }]);
+    assert.equal(await fetchCellValue(pool, r, t), 'no-key');
+    assert.equal(calls.length, 0);
+  }
+  const { pool, calls } = fakePool();
+  assert.equal(await fetchCellValue(pool, req({ column: 'id', key: { 'k?': 1 } }), table(col('k?', 'int', true), col('id', 'int'))), 'no-key');
+  assert.equal(calls.length, 0);
+});
+
+test('mysql2 (^3.26.6) skips `?` inside a quoted identifier when it binds values (G4)', () => {
+  // quoteIdent output next to a `?` parameter: the value must bind to the real placeholder only.
+  assert.equal(format('SELECT `a?` = ? FROM `t?`', [5]), 'SELECT `a?` = 5 FROM `t?`');
+  assert.equal(format("SELECT `a``?` = ?, '?' AS q", ['x']), "SELECT `a``?` = 'x', '?' AS q");
 });

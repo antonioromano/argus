@@ -30,6 +30,16 @@ const ER_QUERY_TIMEOUT = 3024;
 /** Rows JSON per emit, leaving room for the event envelope under the 1 MB cap. */
 const CHUNK_CAP_BYTES = EMIT_CAP_BYTES - 1024;
 
+/**
+ * One table-tab page: LIMIT and OFFSET inlined as checked integers, never `?` parameters.
+ * mysql2 substitutes `?` on the client, and `base` holds quoted identifiers that may contain
+ * a `?` of their own (G4).
+ */
+export function tablePage(base: string, offset: number): string {
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid page offset.');
+  return `${base} LIMIT ${RESULT_PAGE + 1} OFFSET ${offset}`;
+}
+
 export function timeoutMessage(timeoutMs: number): string {
   const s = timeoutMs / 1000;
   return `Stopped after ${Number.isInteger(s) ? s : Number(s.toFixed(3))} s (console timeout).`;
@@ -63,7 +73,7 @@ type DataSourceLike = Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'>;
 interface Planned {
   sql: string;
   params: unknown[];
-  /** Table tab: `sql` pages with `LIMIT 501 OFFSET ?`; `base` is the unpaged form. */
+  /** Table tab: `sql` is a page of `base` (tablePage); `base` is the unpaged form. */
   table?: { base: string };
 }
 
@@ -295,7 +305,7 @@ export class ConsoleService {
         }
         let base = `SELECT * FROM ${quoteIdent(ref.schema)}.${quoteIdent(ref.table)}`;
         if (pk.length > 0) base += ` ORDER BY ${pk.map(quoteIdent).join(', ')}`;
-        planned = [{ sql: `${base} LIMIT ${RESULT_PAGE + 1} OFFSET ?`, params: [0], table: { base } }];
+        planned = [{ sql: tablePage(base, 0), params: [], table: { base } }];
       }
       for (index = 0; index < planned.length; index++) {
         const p = planned[index];
@@ -318,7 +328,7 @@ export class ConsoleService {
 
   private async executeMore(active: Active, ds: DataSourceLike, index: number, paged: Paged, last: LastRun): Promise<void> {
     try {
-      const p: Planned = paged.table ? { sql: paged.sql, params: [paged.rowCount], table: paged.table } : paged;
+      const p: Planned = paged.table ? { sql: tablePage(paged.table.base, paged.rowCount), params: [], table: paged.table } : paged;
       const outcome = await this.statement(active, ds, index, p, paged.rowCount);
       if (outcome?.kind === 'rows' && this.last.get(active.tabId) === last) {
         last.results.set(index, { ...paged, rowCount: outcome.rowCount, hasMore: outcome.hasMore });
@@ -388,7 +398,8 @@ export class ConsoleService {
     const chunks = new ChunkBuffer((rows, offset) => this.emit(active, { runId, index, type: 'rows', offset, rows }), loaded, CHUNK_CAP_BYTES);
     const sink: DbRowSink = {
       columns: (columns) => {
-        if (!paging) this.emit(active, { runId, index, type: 'columns', sql: p.sql, columns });
+        // A table tab shows its unpaged SELECT, the same text export gets (statementOf).
+        if (!paging) this.emit(active, { runId, index, type: 'columns', sql: p.table ? p.table.base : p.sql, columns });
       },
       row: (values) => {
         if (seen < skip) {

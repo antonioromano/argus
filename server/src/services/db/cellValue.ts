@@ -21,7 +21,8 @@ export const isBinaryType = (columnType: string): boolean => BINARY_TYPE_RE.test
  * through `CAST(… AS BINARY)`. The value is always a string; binary is hex.
  *
  * `'no-key'`: the table has no primary key, the request's key columns are not
- * exactly its primary key, or a key column is binary (its value can't be sent).
+ * exactly its primary key, a key column is binary (its value can't be sent), or
+ * an identifier holds a `?`.
  * Identifiers go through `quoteIdent`; values only ever as `?` parameters.
  */
 export async function fetchCellValue(pool: DbPool, req: DbCellRequest, table: DbTableDetail): Promise<CellLookup> {
@@ -32,6 +33,11 @@ export async function fetchCellValue(pool: DbPool, req: DbCellRequest, table: Db
   if (pk.length === 0 || keys.length !== pk.length || !pk.every((c) => Object.hasOwn(req.key, c.name))) return 'no-key';
   if (pk.some((c) => isBinaryType(c.type))) return 'no-key';
 
+  // These queries mix quoteIdent names with `?` parameters, and mysql2 substitutes `?` on the
+  // client. Only mysql2 ^3.26.6 (pinned in the root package.json) skips a `?` inside backticks;
+  // refusing such names keeps an older escaper from binding a value into a name (G4).
+  if ([req.schema, req.table, column.name, ...pk.map((c) => c.name)].some((n) => n.includes('?'))) return 'no-key';
+
   const binary = isBinaryType(column.type);
   const expr = binary
     ? `CAST(${quoteIdent(column.name)} AS BINARY)`
@@ -39,6 +45,7 @@ export async function fetchCellValue(pool: DbPool, req: DbCellRequest, table: Db
   const from = `FROM ${quoteIdent(req.schema)}.${quoteIdent(req.table)} WHERE ${pk.map((c) => `${quoteIdent(c.name)} = ?`).join(' AND ')} LIMIT 2`;
   const params = pk.map((c) => req.key[c.name]);
 
+  // quoteIdent names + `?` values in one query(): see the G4 note above.
   const lens = await pool.query<{ len: unknown }>(`SELECT OCTET_LENGTH(${expr}) AS len ${from}`, params, METADATA_TIMEOUT_MS);
   if (lens.length !== 1 || lens[0].len == null) return 'not-found';
   if (Number(lens[0].len) > FULL_VALUE_MAX_BYTES) return 'too-large';
