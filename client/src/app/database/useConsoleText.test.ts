@@ -141,6 +141,37 @@ describe('useConsoleText', () => {
     expect(box.cur.text).toBe('SELECT from w2');
   });
 
+  it('edits a takeover rejected are re-sent on Show here, and win', async () => {
+    render('w1');
+    await flush();
+    mocks.save.mockRejectedValueOnce(new ApiError(409, 'This console is open in another window.'));
+    act(() => box.cur.setText('SELECT mine'));
+    render('w2'); // another window took it mid-typing: the flush comes back 409
+    await flush();
+    expect(mocks.save).toHaveBeenCalledWith('t1', 'w1', 'SELECT mine');
+    expect(box.cur.ownedElsewhere).toBe(true);
+    mocks.get.mockClear();
+    mocks.get.mockResolvedValue({ text: 'SELECT theirs', owner: 'w1' });
+    await act(async () => { await box.cur.claim(); });
+    await flush();
+    expect(mocks.claim).toHaveBeenCalledWith('t1', 'w1');
+    expect(mocks.save).toHaveBeenCalledTimes(2);
+    expect(mocks.save).toHaveBeenLastCalledWith('t1', 'w1', 'SELECT mine');
+    expect(box.cur.text).toBe('SELECT mine');
+    expect(box.cur).toMatchObject({ ownedElsewhere: false, loading: false });
+  });
+
+  it('sends a pending save with keepalive when the page goes away', async () => {
+    render('w1');
+    await flush();
+    act(() => box.cur.setText('SELECT 6'));
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(mocks.save).toHaveBeenCalledWith('t1', 'w1', 'SELECT 6', { keepalive: true });
+    act(() => { vi.advanceTimersByTime(1000); });
+    await flush();
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+  });
+
   it('no owner (a new console) is not owned elsewhere', async () => {
     render(undefined);
     await flush();

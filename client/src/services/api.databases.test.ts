@@ -90,6 +90,18 @@ describe('databases console api', () => {
     await expect(api.saveDbConsole('t', 'w', 'x')).rejects.toMatchObject({ name: 'ApiError', status: 409 });
   });
 
+  it('saveDbConsole with keepalive sends it through authFetch, only within the keepalive budget', async () => {
+    const inits: RequestInit[] = [];
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => { inits.push(init ?? {}); return Promise.resolve(respond(204)); }));
+    await api.saveDbConsole('t', 'w', 'SELECT 1', { keepalive: true });
+    expect(inits[0].keepalive).toBe(true);
+    expect(new Headers(inits[0].headers).get('ngrok-skip-browser-warning')).toBe('true');
+    await api.saveDbConsole('t', 'w', 'x'.repeat(70 * 1024), { keepalive: true });
+    expect(inits[1].keepalive).toBeUndefined();
+    await api.saveDbConsole('t', 'w', 'SELECT 1');
+    expect(inits[2].keepalive).toBeUndefined();
+  });
+
   it('claimDbConsole POSTs the window id', async () => {
     stub(204);
     await api.claimDbConsole('t?1', 'w1');

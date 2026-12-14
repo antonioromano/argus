@@ -56,6 +56,8 @@ export function MonacoPane({ value, onChange, language: mappedLanguage, theme, r
   // cleanup below can decrement exactly once — and only if a final blur never
   // fired — never double-counting against a blur that already ran.
   const focusReportedRef = useRef(false);
+  // The ⌘S action of this editor, disposed on unmount.
+  const saveActionRef = useRef<monaco.IDisposable | null>(null);
 
   // Reveal + position the cursor on a line and flash-highlight the whole row,
   // then clear the decoration once the flash settles so no tint lingers.
@@ -142,6 +144,8 @@ export function MonacoPane({ value, onChange, language: mappedLanguage, theme, r
   useEffect(() => {
     return () => {
       layoutWaitRef.current?.dispose();
+      saveActionRef.current?.dispose();
+      saveActionRef.current = null;
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
       decoRef.current?.clear();
       if (focusReportedRef.current) {
@@ -164,8 +168,13 @@ export function MonacoPane({ value, onChange, language: mappedLanguage, theme, r
         registerSymbolProviders(monacoInstance);
         addSymbolEditorActions(editor);
         if (onSaveShortcut) {
-          editor.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS, () => {
-            onSaveShortcut();
+          // An action, not addCommand: addCommand would bind ⌘S in every editor on the page
+          // (the database console included) and could never be removed.
+          saveActionRef.current = editor.addAction({
+            id: 'argus.file.save',
+            label: 'Save',
+            keybindings: [monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS],
+            run: () => onSaveShortcut(),
           });
         }
         // Report focus enter/leave so main can gate the four menu accelerators

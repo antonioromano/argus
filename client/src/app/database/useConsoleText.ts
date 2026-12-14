@@ -11,13 +11,15 @@ export const CONSOLE_SAVE_DEBOUNCE_MS = 500;
  * (`dbconsoles.json`), and whether this window owns the console.
  *
  * Saves are debounced and serialized (one PUT at a time, always the latest text). A pending save
- * is flushed at once on unmount and when the window loses focus. Text over the server's cap is
+ * is flushed at once on unmount and when the window loses focus, and sent with `keepalive` on
+ * `pagehide` (reload, quit). Text over the server's cap is
  * never sent: `tooLong` says so instead (a 413 sets it too).
  *
  * Ownership is "last window wins" on the server. The console is `ownedElsewhere` once the owner
  * reported by the workspace becomes another window, or a save comes back 409. The hook never
- * claims by itself: `claim` (the console becoming visible, or "Show here") takes it and reloads
- * the text the other window saved.
+ * claims by itself: `claim` (the console becoming visible, or "Show here") takes it. Edits this
+ * window could not save (a 409 mid-typing, or still pending) are re-sent and win; otherwise it
+ * reloads the text the other window saved.
  */
 export function useConsoleText(tabId: string, windowId: string, owner: string | null | undefined): {
   text: string;
@@ -42,6 +44,8 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
   const ownedElsewhere = conflict || (known.owner != null && known.owner !== windowId);
 
   const pending = useRef<string | null>(null);
+  /** Edits a 409 refused (another window owned the console); re-sent when this window takes it back. */
+  const rejected = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chain = useRef<Promise<void>>(Promise.resolve());
   const loadSeq = useRef(0);
@@ -79,7 +83,11 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
         await api.saveDbConsole(tabId, windowId, next);
       } catch (err) {
         if (!alive.current) return;
-        if (err instanceof ApiError && err.status === 409) setConflict(true);
+        if (err instanceof ApiError && err.status === 409) {
+          // Another window took the console mid-typing: keep these edits for a take-over.
+          rejected.current = next;
+          setConflict(true);
+        }
         else if (err instanceof ApiError && err.status === 413) setTooLong(true);
         else toastError(err, 'Couldn’t save the console');
       }
@@ -114,23 +122,45 @@ export function useConsoleText(tabId: string, windowId: string, owner: string | 
       return;
     }
     if (!alive.current) return;
-    pending.current = null;
     setConflict(false);
     setKnown((k) => ({ ...k, owner: windowId }));
-    await load();
-  }, [tabId, windowId, load]);
+    const mine = pending.current ?? rejected.current;
+    rejected.current = null;
+    if (mine === null) {
+      await load();
+      return;
+    }
+    // Edits this window never got to save win (last window wins): keep them on screen, send them,
+    // and let no load still in flight replace them.
+    loadSeq.current++;
+    pending.current = mine;
+    setTextState(mine);
+    setLoading(false);
+    await save();
+  }, [tabId, windowId, load, save]);
 
   useEffect(() => {
     alive.current = true;
     void load();
     const onBlur = () => { void save(); };
+    // Reload or quit: the page may be gone before a queued save starts, so send now with
+    // keepalive (outside the queue: nothing after this runs anyway).
+    const onPageHide = () => {
+      if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+      const next = pending.current;
+      if (next === null) return;
+      pending.current = null;
+      api.saveDbConsole(tabId, windowId, next, { keepalive: true }).catch(() => {});
+    };
     window.addEventListener('blur', onBlur);
+    window.addEventListener('pagehide', onPageHide);
     return () => {
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('pagehide', onPageHide);
       void save();
       alive.current = false;
     };
-  }, [load, save]);
+  }, [load, save, tabId, windowId]);
 
   // Ownership went to another window: send what is pending (best effort) before the editor goes.
   useEffect(() => {

@@ -2,7 +2,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 import { CheckCircle2, Rows3 } from 'lucide-react';
 import { api } from '../../services/api.js';
 import { toastError } from '../../errors/toastError.js';
-import { EmptyState, InlineErrorState, LoadingState } from '../../components/primitives/States.js';
+import { EmptyState, LoadingState } from '../../components/primitives/States.js';
 import { Stack, Text } from '../../components/primitives/Layout.js';
 import { CellViewer } from './CellViewer.js';
 import { ResultGrid } from './ResultGrid.js';
@@ -118,7 +118,11 @@ function ResultBody({ result: r, onLoadMore, onOpenCell }: {
   if (r.status === 'error') {
     return (
       <Stack className="argus-db-results-message">
-        <InlineErrorState error={new Error(r.message ?? '')} fallbackTitle="The statement failed" cause={r.message} />
+        {/* The server's message is the whole explanation: shown once, not re-described as an error. */}
+        <div className="argus-inline-surface-error" role="alert">
+          <div className="argus-inline-surface-error-title">The statement failed</div>
+          <div className="argus-error-cause">{r.message}</div>
+        </div>
         <Text size="caption" tone="faint" mono truncate>{r.sql}</Text>
       </Stack>
     );

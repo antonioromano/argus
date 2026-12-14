@@ -32,7 +32,7 @@ interface SqlEditorProps {
 
 /**
  * Databases beta: the console's SQL editor. Monaco with the shared Shiki SQL grammar and the
- * Argus theme. Its keys are Monaco commands, so they work only while the editor has focus:
+ * Argus theme. Its keys are editor actions (scoped to this editor), so they work only while it has focus:
  * ⌘↵ runs the statement at the cursor (or the selection), ⌘⇧↵ runs all, and ⎋ cancels a run,
  * but only while one is running and neither the suggest nor the find widget is open, so those
  * still close on ⎋. Focus is reported like MonacoPane does (menu accelerator gating).
@@ -49,7 +49,9 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, onCursor,
 
   useEffect(() => { runningKey.current?.set(running); }, [running]);
   useEffect(() => { editorRef.current?.updateOptions({ fontSize: codeFontSize }); }, [codeFontSize]);
+  const disposables = useRef<monaco.IDisposable[]>([]);
   useEffect(() => () => {
+    for (const d of disposables.current.splice(0)) d.dispose();
     if (focusReported.current) {
       focusReported.current = false;
       noteEditorBlurred();
@@ -82,23 +84,34 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, onCursor,
           const c = cursorOf(editor);
           latest.current.onRun(mode, c.text, c.selection, c.offset);
         };
-        editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.Enter, () => fire('current'));
-        editor.addCommand(m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.Enter, () => fire('all'));
-        editor.addCommand(m.KeyCode.Escape, () => latest.current.onCancel(), 'argusDbRunning && !suggestWidgetVisible && !findWidgetVisible');
-        editor.onDidChangeCursorSelection(() => {
-          const c = cursorOf(editor);
-          latest.current.onCursor?.(c.selection, c.offset);
-        });
-        editor.onDidFocusEditorText(() => {
-          focusReported.current = true;
-          noteEditorFocused();
-        });
-        editor.onDidBlurEditorText(() => {
-          latest.current.onBlur?.();
-          if (!focusReported.current) return;
-          focusReported.current = false;
-          noteEditorBlurred();
-        });
+        // Actions, not addCommand: addCommand binds the key in every editor on the page for good;
+        // an action is limited to this editor (editorId) and is disposed with the component.
+        const subs = disposables.current;
+        subs.push(
+          editor.addAction({ id: 'argus.db.runStatement', label: 'Run statement', keybindings: [m.KeyMod.CtrlCmd | m.KeyCode.Enter], run: () => fire('current') }),
+          editor.addAction({ id: 'argus.db.runAll', label: 'Run all', keybindings: [m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.Enter], run: () => fire('all') }),
+          editor.addAction({
+            id: 'argus.db.cancel',
+            label: 'Cancel',
+            keybindings: [m.KeyCode.Escape],
+            precondition: 'argusDbRunning && !suggestWidgetVisible && !findWidgetVisible',
+            run: () => latest.current.onCancel(),
+          }),
+          editor.onDidChangeCursorSelection(() => {
+            const c = cursorOf(editor);
+            latest.current.onCursor?.(c.selection, c.offset);
+          }),
+          editor.onDidFocusEditorText(() => {
+            focusReported.current = true;
+            noteEditorFocused();
+          }),
+          editor.onDidBlurEditorText(() => {
+            latest.current.onBlur?.();
+            if (!focusReported.current) return;
+            focusReported.current = false;
+            noteEditorBlurred();
+          }),
+        );
       }}
       options={{
         fontFamily: 'var(--font-mono), Menlo, monospace',

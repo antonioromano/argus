@@ -91,6 +91,7 @@ describe('ResultsPanel', () => {
   it('an error result shows its message', () => {
     render(fakeStore(run([result(0, { status: 'error', message: "Table 'x.y' doesn't exist" })])));
     expect(container.textContent).toContain("Table 'x.y' doesn't exist");
+    expect(container.textContent!.split("Table 'x.y' doesn't exist")).toHaveLength(2);
   });
 
   it('switching tabs shows that result', () => {

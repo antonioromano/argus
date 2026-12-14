@@ -31,6 +31,9 @@ export function setToken(token: string | null): void {
   }
 }
 
+/** Browsers refuse a keepalive request whose body passes 64 KB; leave room for the headers. */
+const KEEPALIVE_MAX_BYTES = 60 * 1024;
+
 export class ApiError extends Error {
   readonly status: number;
   /** Typed class of the failure, when the server (or transport) knows it. */
@@ -1136,12 +1139,19 @@ export const api = {
     return (await requireOk(res)).json();
   },
 
-  /** Saves a console's text; 409 when another window owns it, 413 when it is too long. */
-  saveDbConsole: async (tabId: string, windowId: string, text: string): Promise<void> => {
+  /**
+   * Saves a console's text; 409 when another window owns it, 413 when it is too long.
+   * `keepalive` (the page is going away) lets the request outlive the page, when the body fits
+   * the browser's 64 KB keepalive budget.
+   */
+  saveDbConsole: async (tabId: string, windowId: string, text: string, opts?: { keepalive?: boolean }): Promise<void> => {
+    const body = JSON.stringify({ windowId, text });
+    const keepalive = !!opts?.keepalive && new TextEncoder().encode(body).length <= KEEPALIVE_MAX_BYTES;
     await requireOk(await authFetch(`${API_BASE}/databases/consoles/${encodeURIComponent(tabId)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ windowId, text }),
+      body,
+      ...(keepalive ? { keepalive: true } : {}),
     }));
   },
 
