@@ -40,6 +40,7 @@
     "cors": "^2.8.5",
     "express": "^4.21.0",
     "fix-path": "^4.0.0",
+    "mysql2": "^3",
     "node-pty": "^1.1.0",
     "semver": "^7.7.1",
     "socket.io": "^4.8.3"

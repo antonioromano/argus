@@ -1,0 +1,65 @@
+import type { DataSource, TestConnectionResult, TestConnectionStep } from '@argus/shared';
+import type { DbConnection, DbDriver } from './drivers/types.js';
+
+const DEFAULT_CONNECT_TIMEOUT_MS = 10000;
+const AUTH_CODES = new Set(['ER_ACCESS_DENIED_ERROR', 'ER_DBACCESS_DENIED_ERROR', 'ER_ACCESS_DENIED_NO_PASSWORD_ERROR']);
+
+/**
+ * mysql2 folds TCP connect, handshake and authentication into one
+ * `createConnection` promise, so the phases cannot be timed separately.
+ * We split by error code instead: auth-denied errors mean the server was
+ * reached (connect ok, login failed); anything else (ECONNREFUSED, ETIMEDOUT,
+ * ENOTFOUND, handshake errors, unknown) is a connect failure. The `ms` of the
+ * connect and login steps is the one combined measured span, not a per-phase split.
+ */
+export async function testConnection(
+  ds: DataSource,
+  secrets: { password: string | null },
+  driver: DbDriver,
+): Promise<TestConnectionResult> {
+  const steps: TestConnectionStep[] = [];
+  const t0 = Date.now();
+  let conn: DbConnection;
+  try {
+    conn = await driver.connect({
+      host: ds.host,
+      port: ds.port,
+      user: ds.user,
+      password: secrets.password,
+      database: ds.database,
+      tls: ds.options?.tls,
+      connectTimeoutMs: ds.options?.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
+    });
+  } catch (err) {
+    const ms = Date.now() - t0;
+    const error = describe(err, secrets.password);
+    if (AUTH_CODES.has((err as { code?: string })?.code ?? '')) {
+      steps.push({ id: 'connect', ok: true, ms }, { id: 'login', ok: false, ms, error });
+    } else {
+      steps.push({ id: 'connect', ok: false, ms, error });
+    }
+    return { ok: false, steps };
+  }
+
+  try {
+    const connectMs = Date.now() - t0;
+    steps.push({ id: 'connect', ok: true, ms: connectMs }, { id: 'login', ok: true, ms: connectMs });
+    const q0 = Date.now();
+    try {
+      await conn.query('SELECT 1');
+      steps.push({ id: 'query', ok: true, ms: Date.now() - q0 });
+    } catch (err) {
+      steps.push({ id: 'query', ok: false, ms: Date.now() - q0, error: describe(err, secrets.password) });
+      return { ok: false, steps };
+    }
+    return { ok: true, steps, serverVersion: conn.serverVersion() };
+  } finally {
+    await conn.close().catch(() => {});
+  }
+}
+
+function describe(err: unknown, password: string | null): string {
+  let msg = err instanceof Error ? err.message : String(err);
+  if (password) msg = msg.split(password).join('***');
+  return msg;
+}
