@@ -3,7 +3,7 @@ export interface KeychainAddon {
   get(service: string, account: string): string | null;
   set(service: string, account: string, value: string): void;
   remove(service: string, account: string): boolean;
-  /** Presence only: reads attributes, never the secret, and never prompts. */
+  /** Presence only: reads attributes, never the secret (no per-item ACL prompt). */
   has(service: string, account: string): boolean;
 }
 
@@ -17,7 +17,7 @@ export class SecretStoreUnavailableError extends Error {
 export interface SecretStore {
   readonly available: boolean;
   get(account: string): string | null;
-  /** Whether a secret exists, without reading it (no Keychain ACL prompt). */
+  /** Whether a secret exists, without reading it (never reads the secret: no per-item ACL prompt). */
   has(account: string): boolean;
   set(account: string, value: string): void;
   remove(account: string): void;

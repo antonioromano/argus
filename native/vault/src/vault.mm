@@ -83,7 +83,9 @@ Napi::Value Get(const Napi::CallbackInfo& info) {
 // kSecReturnData, so the item's ACL is never consulted and no "allow access"
 // prompt can appear (a prompt per item froze the Electron main thread).
 // Authentication UI is set to fail, so anything that would need interaction
-// returns an error instead of prompting.
+// returns an error instead of prompting. A locked login keychain can still
+// show the macOS unlock dialog: the legacy file keychain ignores
+// kSecUseAuthenticationUIFail.
 Napi::Value Has(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   if (!RequireStrings(info, 2, "has(service: string, account: string)")) return env.Undefined();

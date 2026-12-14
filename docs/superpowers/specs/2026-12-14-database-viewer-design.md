@@ -59,7 +59,10 @@ key pair.
   for the native terminal) calling Security.framework. Because the server runs in the Argus
   process, Keychain ACLs trust Argus itself; the self-signed cert (since 2026-11-30) keeps
   "Always allow" across updates. Do not use `/usr/bin/security`: items it creates are readable
-  by any process that runs `security`.
+  by any process that runs `security`. Known limitation: the presence check never reads a
+  secret, but a **locked** login keychain may still show the macOS unlock dialog — the legacy
+  file keychain ignores `kSecUseAuthenticationUIFail`, and the Data Protection keychain needs
+  entitlements the self-signed build lacks.
 - **Client conventions:** `authFetch` only; errors via `toastError()`/`describeError()`;
   loading/empty/error via `States.tsx`; layout primitives and the `no-raw-style-scale` lint;
   copy per `docs/design/writing-guide.md`; commands registered in the ⌘K registry (the
@@ -127,7 +130,9 @@ User picked 1, with the native Keychain module.
   Database on that tab.
 - **⌘⇧D** toggles surfaces (builder checks it doesn't collide with an existing binding in
   `menuShortcuts.ts`; if it does, pick a free one and say so). ⌘K `Database: Switch to…` lists
-  open DB tabs.
+  open DB tabs. The ⌘⇧D native menu item lands when the beta graduates; until then ⌘⇧D is a
+  renderer shortcut (it does nothing while a native terminal tile has key focus — use the
+  switch or ⌘K).
 - The Database surface has a **tab strip** across the top with every open DB tab from all
   connections (icon, name, connection; prod tabs red), closeable, like DataGrip's editor tabs.
 - While on Database, sessions keep running: sidebar dots stay live and waiting/done

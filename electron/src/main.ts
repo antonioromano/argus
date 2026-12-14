@@ -319,7 +319,7 @@ interface KeychainAddon {
   get(service: string, account: string): string | null;
   set(service: string, account: string, value: string): void;
   remove(service: string, account: string): boolean;
-  /** Presence only: reads attributes, never the secret, and never prompts. */
+  /** Presence only: reads attributes, never the secret (no per-item ACL prompt). */
   has(service: string, account: string): boolean;
 }
 
