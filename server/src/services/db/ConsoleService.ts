@@ -283,7 +283,7 @@ export class ConsoleService {
         try {
           pk = await this.deps.primaryKey(ds.id, ref.schema, ref.table);
         } catch (err) {
-          const message = active.stop ? this.stopMessage(active.stop) : describeDbError(err, null);
+          const message = active.stop ? this.stopMessage(active.stop) : this.redact(err, ds.id);
           this.emit(active, { runId: active.runId, index: 0, type: 'error', message });
           return;
         }
@@ -303,7 +303,7 @@ export class ConsoleService {
         }
       }
     } catch (err) {
-      this.emit(active, { runId: active.runId, index, type: 'error', message: describeDbError(err, null) });
+      this.emit(active, { runId: active.runId, index, type: 'error', message: this.redact(err, ds.id) });
     } finally {
       this.emit(active, { runId: active.runId, type: 'end', cancelled: active.stop === 'cancel' });
       this.finish(active);
@@ -318,10 +318,24 @@ export class ConsoleService {
         last.results.set(index, { ...paged, rowCount: outcome.rowCount, hasMore: outcome.hasMore });
       }
     } catch (err) {
-      this.emit(active, { runId: active.runId, index, type: 'error', message: describeDbError(err, null) });
+      this.emit(active, { runId: active.runId, index, type: 'error', message: this.redact(err, ds.id) });
     } finally {
       this.finish(active);
     }
+  }
+
+  /**
+   * An error that did not come through a session (primary-key lookup, catch-alls), password
+   * redacted. The password is read through `resolve`; when that throws there is none to leak.
+   */
+  private redact(err: unknown, dataSourceId: string): string {
+    let password: string | null = null;
+    try {
+      password = this.deps.resolve(dataSourceId)?.password ?? null;
+    } catch {
+      // Keychain unreadable: nothing to redact with.
+    }
+    return describeDbError(err, password);
   }
 
   private record(active: Active, index: number, paged: Paged): void {

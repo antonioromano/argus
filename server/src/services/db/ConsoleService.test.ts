@@ -94,7 +94,7 @@ function deferred<T>() {
 interface Src { id: string; name: string; color: 'none' | 'test' | 'prod'; readOnly: boolean }
 
 function setup(over: {
-  timeoutMs?: number; idleMs?: number; killTimeoutMs?: number; canKill?: boolean; pk?: string[];
+  timeoutMs?: number; idleMs?: number; killTimeoutMs?: number; canKill?: boolean; pk?: string[]; pkError?: Error;
   kill?: (ds: string, tid: number) => Promise<void>;
 } = {}) {
   const tabs = new Map<string, DbTab>([
@@ -113,6 +113,7 @@ function setup(over: {
   const opened: DbConnectOptions[] = [];
   let tableRows = 1200;
   let canKill = over.canKill ?? true;
+  let resolveThrows = false;
   /** When set, the next openSession waits on it (or fails with what it rejects with). */
   let gate: Promise<void> | null = null;
   const driver = {
@@ -129,11 +130,17 @@ function setup(over: {
   };
   const svc = new ConsoleService({
     driver,
-    resolve: (id) => (sources.has(id) ? { host: `${id}.example`, port: 3306, user: 'u', password: PASSWORD, tls: 'verify', connectTimeoutMs: 1000 } : null),
+    resolve: (id) => {
+      if (resolveThrows) throw new Error(`keychain said no to ${PASSWORD}`);
+      return sources.has(id) ? { host: `${id}.example`, port: 3306, user: 'u', password: PASSWORD, tls: 'verify', connectTimeoutMs: 1000 } : null;
+    },
     dataSource: (id) => sources.get(id),
     tab: (id) => tabs.get(id),
     ownerOf: (id) => owners.get(id),
-    primaryKey: async () => over.pk ?? ['id'],
+    primaryKey: async () => {
+      if (over.pkError) throw over.pkError;
+      return over.pk ?? ['id'];
+    },
     kill: over.kill ?? (async (ds, tid) => {
       kills.push({ ds, tid });
       sessions.find((s) => s.threadId === tid)?.interrupt();
@@ -147,6 +154,7 @@ function setup(over: {
     setTableRows: (n: number) => { tableRows = n; },
     setCanKill: (v: boolean) => { canKill = v; },
     gateNextOpen: (p: Promise<void>) => { gate = p; },
+    setResolveThrows: (v: boolean) => { resolveThrows = v; },
   };
 }
 
@@ -627,4 +635,37 @@ test('no emit goes over 1 MB, even for rows of twenty 60 KB cells', async () => 
   assert.ok(rows.length > 1);
   for (const e of rows) assert.ok(Buffer.byteLength(JSON.stringify(e)) <= EMIT_CAP_BYTES, `emit of ${Buffer.byteLength(JSON.stringify(e))} bytes`);
   assert.equal(rows.reduce((n, e) => n + (e.type === 'rows' ? e.rows.length : 0), 0), 30);
+});
+
+test('a primary-key lookup failure is reported with the password redacted', async () => {
+  const h = setup({ pkError: new Error(`Access denied (password ${PASSWORD})`) });
+  const s = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, s), { ok: true });
+  await until(ended(s));
+  assert.equal(s.events.length, 2);
+  const [err, end] = s.events;
+  assert.ok(err.type === 'error' && err.index === 0);
+  assert.ok(err.type === 'error' && !err.message.includes(PASSWORD) && err.message.includes('***'), err.type === 'error' ? err.message : '');
+  assert.deepEqual(end, { runId: 'r1', type: 'end', cancelled: false });
+  assert.equal(h.opened.length, 0);
+});
+
+test('an unreadable Keychain: the fixed Keychain message at index 0, then end', async () => {
+  const h = setup();
+  h.setResolveThrows(true);
+  const s = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n'] }, s), { ok: true });
+  await until(ended(s));
+  assert.deepEqual(s.events, [
+    { runId: 'r1', index: 0, type: 'error', message: MESSAGES.secretUnavailable },
+    { runId: 'r1', type: 'end', cancelled: false },
+  ]);
+  assert.equal(h.opened.length, 0);
+  // A primary-key failure while the Keychain is unreadable still leaks nothing.
+  const t = setup({ pkError: new Error('pool down') });
+  t.setResolveThrows(true);
+  const s2 = sink();
+  await t.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r2' }, s2);
+  await until(ended(s2));
+  assert.deepEqual(s2.events[0], { runId: 'r2', index: 0, type: 'error', message: 'pool down' });
 });
