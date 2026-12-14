@@ -114,6 +114,9 @@ export class DbExportConfirmError extends ApiError {
 }
 
 /** The Databases renderer secret from the Electron preload, when this is the app window. */
+/** The header the Databases secret travels in (server dbRendererGate.ts DB_SECRET_HEADER; pinned by scripts/check-dep-sync.mjs). */
+export const DB_SECRET_HEADER = 'x-argus-db-secret';
+
 export function dbSecret(): string | undefined {
   const s = window.electronDbAuth?.secret;
   return typeof s === 'string' && s.length > 0 ? s : undefined;
@@ -152,7 +155,7 @@ export async function authFetch(
   headers.set('ngrok-skip-browser-warning', 'true');
   // Databases answer only the Argus window: it proves that with the per-launch secret (never on other routes).
   const secret = dbSecret();
-  if (secret && isDatabasesUrl(url)) headers.set('X-Argus-Db-Secret', secret);
+  if (secret && isDatabasesUrl(url)) headers.set(DB_SECRET_HEADER, secret);
   let res: Response;
   try {
     res = await fetch(url, { ...init, headers });

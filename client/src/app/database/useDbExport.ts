@@ -65,6 +65,15 @@ export function rowsTooLarge(rows: readonly DbCell[][], cols: readonly number[],
   return false;
 }
 
+/** The server's words (writers.ts DELIMITER_MESSAGE; pinned by scripts/check-dep-sync.mjs). */
+export const DELIMITER_MESSAGE = 'The delimiter and the quote must each be one character, not a line break, and different from each other.';
+
+/** The server's rule (writers.ts validDelimiters; pinned by scripts/check-dep-sync.mjs): one character each, not CR or LF, not the same. */
+export function validDelimiters(delimiter: string, quote: string): boolean {
+  const one = (c: string) => c.length === 1 && c !== '\r' && c !== '\n';
+  return one(delimiter) && one(quote) && delimiter !== quote;
+}
+
 export interface DbExportHandle {
   active: DbExportStatus | null;
   /** An export is starting (the save dialog is open) or running: another one waits. */

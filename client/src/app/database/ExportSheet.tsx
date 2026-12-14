@@ -7,7 +7,7 @@ import { Segmented } from '../../components/primitives/Segmented.js';
 import { Select, type SelectOption } from '../../components/primitives/Select.js';
 import { Button } from '../../components/primitives/Button.js';
 import { Row, Stack, Text } from '../../components/primitives/Layout.js';
-import type { ExportChoice } from './useDbExport.js';
+import { DELIMITER_MESSAGE, validDelimiters, type ExportChoice } from './useDbExport.js';
 
 export type { ExportChoice } from './useDbExport.js';
 
@@ -37,13 +37,6 @@ const DEFAULT_DELIMITER = ',';
 const DEFAULT_QUOTE = '"';
 const SELECTION_TOO_LARGE = 'This selection is too large to send. Export the whole result instead.';
 const LOADED_TOO_LARGE = 'These rows are too large to send. Export the whole result instead.';
-const DELIMITER_ERROR = 'The delimiter and the quote must each be one character, not a line break, and different.';
-
-/** The server's rule (writers.ts validDelimiters): one character each, not CR or LF, not the same. */
-function validDelimiters(delimiter: string, quote: string): boolean {
-  const one = (c: string) => c.length === 1 && c !== '\r' && c !== '\n';
-  return one(delimiter) && one(quote) && delimiter !== quote;
-}
 
 /** A labelled control that is not a single input (so not a <label>). */
 function Group({ label, children }: { label: string; children: ReactNode }) {
@@ -105,7 +98,7 @@ export function ExportSheet({ isOpen, hasSelection, loadedRows, prod, tooLarge, 
   const scope = picked !== null && offered[picked] ? picked : fallback;
   const csv = format === 'csv';
   const spreadsheetText = csv || format === 'tsv';
-  const delimiterError = csv && !validDelimiters(delimiter, quote) ? DELIMITER_ERROR : undefined;
+  const delimiterError = csv && !validDelimiters(delimiter, quote) ? DELIMITER_MESSAGE : undefined;
 
   const submit = () => {
     if (delimiterError || scope === null) return;

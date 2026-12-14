@@ -11,7 +11,8 @@ export interface CopyInput {
   primaryKey?: readonly string[];
 }
 
-const MAX_IDENT_CHARS = 64;
+/** Most characters in a MySQL identifier (classify.ts MAX_IDENT_CHARS; pinned by scripts/check-dep-sync.mjs). */
+export const MAX_IDENT_CHARS = 64;
 
 /**
  * A MySQL identifier in backticks, with backticks inside doubled. A copy of the server's
@@ -126,7 +127,7 @@ function sqlInsert(input: CopyInput): string {
 
 function sqlUpdate(input: CopyInput): string {
   const plan = canCopyAsUpdate(input.columns, input.columns.map((_, i) => i), input.primaryKey ?? null);
-  if (!plan.ok) throw new Error(`Not copied as SQL UPDATE: ${plan.reason}`);
+  if (!plan.ok) throw new Error(notCopiedAsUpdate(plan.reason));
   const target = tableRef(sourceTable(input.columns)!);
   const key = new Set(input.primaryKey);
   const assign = (row: CopyValue[], keys: boolean, sep: string) =>
@@ -161,6 +162,11 @@ export function formatCopy(format: CopyFormat, input: CopyInput): string {
 export const PRIMARY_KEY_NOT_LOADED = 'The table’s primary key isn’t loaded';
 
 export type UpdatePlan = { ok: true; cols: number[] } | { ok: false; reason: string };
+
+/** "Not copied as SQL UPDATE: …" with the reason (a sentence on its own, in a tooltip) after the colon, lower-cased. */
+export function notCopiedAsUpdate(reason: string): string {
+  return `Not copied as SQL UPDATE: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}`;
+}
 
 const sameSource = (a: DbResultColumn, b: DbResultColumn) =>
   a.table === b.table && a.schema === b.schema && a.tableAlias === b.tableAlias;

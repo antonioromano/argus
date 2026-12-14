@@ -44,6 +44,50 @@ if (missing.length > 0) {
 console.log(`✔ dep-sync: all ${serverDeps.length} server runtime deps present in root package.json`);
 
 // ---------------------------------------------------------------------------
+// Check 1b: every package the packaged server or main process imports is a ROOT dependency.
+// ---------------------------------------------------------------------------
+// Check 1 trusts server/package.json; a dep declared only at the root (exceljs, loaded lazily with
+// `import('exceljs')` for XLSX export) or not declared anywhere (hoisted from another package)
+// slips past it. Scan the shipped sources instead: each static or dynamic bare import that isn't
+// a Node builtin, `electron` or a workspace package must be in root "dependencies", or the
+// packaged app throws ERR_MODULE_NOT_FOUND the first time that code runs.
+
+const { builtinModules } = await import('node:module');
+const BUILTINS = new Set(builtinModules.flatMap((m) => [m, `node:${m}`]));
+/** `import … from 'x'`, `export … from 'x'`, `import 'x'` and `import('x')`; type-only imports erase. */
+const BARE_IMPORT = /(?:^|[;\s])(?:import\s+(?!type\b)(?:[^;'"]*?\sfrom\s*)?|export\s+(?!type\b)[^;'"]*?\sfrom\s*|import\s*\(\s*)['"]([^'"./][^'"]*)['"]/g;
+const packageOf = (spec) => (spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]);
+
+function shippedTsFiles(dir) {
+  const out = [];
+  for (const entry of readdirSync(path.join(repoRoot, dir))) {
+    const rel = path.join(dir, entry);
+    if (statSync(path.join(repoRoot, rel)).isDirectory()) out.push(...shippedTsFiles(rel));
+    else if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.d.ts')) out.push(rel);
+  }
+  return out;
+}
+
+const unbundled = [];
+for (const file of ['server/src', 'electron/src'].flatMap(shippedTsFiles)) {
+  const src = readFileSync(path.join(repoRoot, file), 'utf8');
+  for (const [, spec] of src.matchAll(BARE_IMPORT)) {
+    const pkg = packageOf(spec);
+    if (BUILTINS.has(spec) || BUILTINS.has(pkg) || pkg === 'electron' || pkg.startsWith('@argus/')) continue;
+    if (!rootDeps.has(pkg)) unbundled.push(`${file}: '${spec}'`);
+  }
+}
+
+if (unbundled.length > 0) {
+  console.error('✖ dep-sync: shipped code imports packages missing from ROOT package.json dependencies:');
+  for (const u of unbundled) console.error(`    ${u}`);
+  console.error('\n  electron-builder bundles only root dependencies into app.asar. Add each package there.');
+  process.exit(1);
+}
+
+console.log('✔ dep-sync: every package server/src + electron/src import is a root dependency (exceljs included)');
+
+// ---------------------------------------------------------------------------
 // Check 2: no runtime (value) imports of a workspace package from packaged code.
 // ---------------------------------------------------------------------------
 
@@ -134,6 +178,12 @@ const DUPLICATED_CONSTS = [
   { name: 'RUN_STATEMENTS_MAX_BYTES', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
   // Databases export: the sheet points to Whole result before a rows body would hit the route's limit.
   { name: 'EXPORT_BODY_MAX_BYTES', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/limits.ts' },
+  // The export sheet refuses a delimiter with the server's own words.
+  { name: 'DELIMITER_MESSAGE', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/export/writers.ts' },
+  // Copy quotes identifiers with a copy of the server's quoteIdent.
+  { name: 'MAX_IDENT_CHARS', shared: 'client/src/app/database/copyFormats.ts', server: 'server/src/services/db/classify.ts' },
+  // The renderer-only Databases gate: the header the window sends and the server reads.
+  { name: 'DB_SECRET_HEADER', shared: 'client/src/services/api.ts', server: 'server/src/middleware/dbRendererGate.ts' },
 ];
 
 /** Read `[export ]const NAME = /…/flags;` out of a TS source file, as its literal text. */
@@ -153,13 +203,40 @@ const DUPLICATED_REGEXES = [
   { name: 'NUMBER_LITERAL', shared: 'client/src/app/database/copyFormats.ts', server: 'server/src/services/db/export/writers.ts' },
 ];
 
+/** `[export ]function NAME(…) { … }` out of a TS source file, braces balanced, whitespace collapsed. */
+function functionSource(file, name) {
+  const src = readFileSync(path.join(repoRoot, file), 'utf8');
+  const m = new RegExp(`(?:export )?function ${name}\\s*\\(`).exec(src);
+  if (!m) return null;
+  const open = src.indexOf('{', m.index);
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) {
+      return src.slice(m.index, i + 1).replace(/^export /, '').replace(/\s+/g, ' ');
+    }
+  }
+  return null;
+}
+
+// Functions copied across the boundary: the renderer's check must accept exactly what the server does.
+const DUPLICATED_FUNCTIONS = [
+  { name: 'validDelimiters', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/export/writers.ts' },
+];
+
+const functionDrift = DUPLICATED_FUNCTIONS.filter((f) => {
+  const a = functionSource(f.shared, f.name);
+  const b = functionSource(f.server, f.name);
+  return a === null || b === null || a !== b;
+}).map((f) => `${f.name}: ${f.shared} and ${f.server} differ (or one is missing)`);
+
 const regexDrift = DUPLICATED_REGEXES.filter((r) => {
   const a = regexLiteral(r.shared, r.name);
   const b = regexLiteral(r.server, r.name);
   return a === null || b === null || a !== b;
 }).map((r) => `${r.name}: ${r.shared}=${regexLiteral(r.shared, r.name)} vs ${r.server}=${regexLiteral(r.server, r.name)}`);
 
-const drifted = [...regexDrift, ...DUPLICATED_CONSTS.filter((c) => {
+const drifted = [...functionDrift, ...regexDrift, ...DUPLICATED_CONSTS.filter((c) => {
   const a = constValue(c.shared, c.name);
   const b = constValue(c.server, c.name);
   return a === null || b === null || a !== b;
@@ -172,7 +249,7 @@ if (drifted.length > 0) {
   process.exit(1);
 }
 
-console.log(`✔ dep-sync: ${DUPLICATED_CONSTS.length + DUPLICATED_REGEXES.length} cross-boundary constant(s) in sync`);
+console.log(`✔ dep-sync: ${DUPLICATED_CONSTS.length + DUPLICATED_REGEXES.length + DUPLICATED_FUNCTIONS.length} cross-boundary constant(s) in sync`);
 
 /**
  * Read `export const NAME[: Type] = { … }` out of a TS source file and return

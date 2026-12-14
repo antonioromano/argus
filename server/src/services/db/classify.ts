@@ -236,8 +236,8 @@ export function classifyStatement(sql: string): StatementKind {
   return lexed > 0 ? 'read' : 'write';
 }
 
-/** Most characters in a MySQL identifier. */
-const MAX_IDENT_CHARS = 64;
+/** Most characters in a MySQL identifier (the renderer's copy in copyFormats.ts is pinned by scripts/check-dep-sync.mjs). */
+export const MAX_IDENT_CHARS = 64;
 
 /** A MySQL identifier in backticks, with backticks inside doubled. */
 export function quoteIdent(name: string): string {
