@@ -299,8 +299,16 @@ function DesktopInner() {
   const chainsEnabled = isBetaEnabled(config, 'betaSessionChains');
   const activityEnabled = isBetaEnabled(config, 'betaActivityTimeline');
   const templatesEnabled = isBetaEnabled(config, 'betaSessionTemplates');
+  // Resolved keyboard shortcuts (registry defaults + user overrides from config).
+  const shortcuts = useShortcuts(config?.keyboardShortcuts, config);
   // Beta F14: fetches nothing, renders nothing and registers no command while off.
-  const databases = useDatabasesUi(isBetaEnabled(config, 'betaDatabase'), socket);
+  const databases = useDatabasesUi(isBetaEnabled(config, 'betaDatabase'), socket, {
+    shortcut: formatCombo(shortcuts.resolved['toggle-database']),
+  });
+  // Opening or selecting a session (and a notification click) brings Sessions back.
+  const { showSessions, toggle: toggleDatabase } = databases.surface;
+  const databaseShown = databases.surface.surface === 'database';
+  const databaseAvailable = databases.available;
   const { getOrderedSessions, reorder: reorderSession } = useSessionOrder();
   const { getOrderedSessions: getMosaicOrderedSessions, reorder: reorderMosaic } = useMosaicOrder();
   const groups = useGroups(socket);
@@ -338,12 +346,12 @@ function DesktopInner() {
     action();
   }, [windowsApi]);
   const openSessionGuarded = useCallback(
-    (id: string) => guardForeign(id, () => app.openSession(id)),
-    [guardForeign, app],
+    (id: string) => guardForeign(id, () => { showSessions(); app.openSession(id); }),
+    [guardForeign, app, showSessions],
   );
   const setActiveSessionGuarded = useCallback(
-    (id: string) => guardForeign(id, () => app.setActiveSession(id)),
-    [guardForeign, app],
+    (id: string) => guardForeign(id, () => { showSessions(); app.setActiveSession(id); }),
+    [guardForeign, app, showSessions],
   );
   const onFocusForeign = useCallback(
     (id: string) => { void windowsApi.focusWindow(windowsApi.ownerOf(id)).catch(console.error); },
@@ -389,9 +397,6 @@ function DesktopInner() {
   const [handoffSession, setHandoffSession] = useState<SessionInfo | null>(null);
   // Beta F13: the shell whose Chain to sheet is open.
   const [chainSession, setChainSession] = useState<SessionInfo | null>(null);
-
-  // Resolved keyboard shortcuts (registry defaults + user overrides from config).
-  const shortcuts = useShortcuts(config?.keyboardShortcuts, config);
 
   // Mirror them into the Electron app menu. The menu items are what deliver
   // these shortcuts to a native terminal tile — its overlay is a child
@@ -755,11 +760,12 @@ function DesktopInner() {
 
   // Notification click: highlight the tile in the mosaic (rather than jumping to focus mode).
   const highlightSession = useCallback((id: string) => {
+    showSessions();
     if (app.view === 'focus') app.exitFocus();
     if (notifiedTileTimerRef.current) clearTimeout(notifiedTileTimerRef.current);
     setNotifiedTileId(id);
     notifiedTileTimerRef.current = setTimeout(() => setNotifiedTileId(null), 1200);
-  }, [app]);
+  }, [app, showSessions]);
 
   // Notifications — only from the window that owns (renders) the session.
   const { ownerOf: windowsOwnerOf, myWindowId: thisWindowId } = windowsApi;
@@ -900,6 +906,12 @@ function DesktopInner() {
           e.preventDefault();
           toggleInspector();
           break;
+        case 'toggle-database':
+          // Databases beta: with the flag off or no tab open the key is left alone.
+          if (isTyping || !databaseAvailable) return;
+          e.preventDefault();
+          toggleDatabase();
+          break;
         case 'show-shortcuts':
           // Inside an editor ⌘/ is Monaco's Toggle Line Comment. Anywhere else,
           // the chat composer included, it opens the sheet.
@@ -913,7 +925,7 @@ function DesktopInner() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [app, shortcuts, openTerminalSearch, activeTerminalId, openDiffForFocused, openFilesForFocused, openShellForFocused, openInbox, openSearch, menuEcho, toggleInspector, togglePalette, paletteGate, toggleTheme, themeGate, openShortcuts]);
+  }, [app, shortcuts, openTerminalSearch, activeTerminalId, openDiffForFocused, openFilesForFocused, openShellForFocused, openInbox, openSearch, menuEcho, toggleInspector, databaseAvailable, toggleDatabase, togglePalette, paletteGate, toggleTheme, themeGate, openShortcuts]);
 
   const activeSession: SessionInfo | null =
     app.view === 'focus' && app.activeSessionId
@@ -1092,6 +1104,7 @@ function DesktopInner() {
       onToggleSidebar={() => setSidebarToggleRequest((n) => n + 1)}
       minimized={app.view === 'dashboard' ? { count: minimizedCount, shown: !minRowHidden, onToggle: toggleMinRow } : undefined}
     />
+    {databases.switcher}
     <TopToolbar
       filter={filter}
       onFilter={setFilter}
@@ -1219,10 +1232,9 @@ function DesktopInner() {
     inspectorShown,
     toggleInspector,
     scopedHandler,
-    // Databases beta: wired to the database surface with the app wiring.
-    databaseAvailable: false,
-    databaseShown: false,
-    toggleDatabase: () => {},
+    databaseAvailable,
+    databaseShown,
+    toggleDatabase,
     inspectorSide,
     switchInspectorSide,
     openBroadcast: () => openBroadcast([]),
@@ -1343,118 +1355,128 @@ function DesktopInner() {
         {/* .argus-content is opaque in every material state: it is the
             guaranteed opaque ancestor of the native terminal holes. */}
         <main id="main" className="argus-content">
-          {app.view === 'dashboard' && (
-            <Mosaic
-              sessions={mosaicSessions}
-              onReorder={reorderMosaic}
-              filter={filter}
-              socket={socket}
-              theme={theme}
-              groupFilterIds={groupFilterIds}
-              activeGroupId={activeGroupId}
-              groupColorOf={groupColorOf}
-              toggleMinimize={mosaicVis.toggleMinimize}
-              restoreFromFilter={mosaicVis.restoreFromFilter}
-              restoreAll={mosaicVis.restoreAll}
-              isMinimized={mosaicVis.isMinimized}
-              minRowHidden={minRowHidden}
-              isForeign={windowsApi.isForeign}
-              foreignLabel={foreignLabel}
-              onFocusForeign={onFocusForeign}
-              onOpenSession={openSessionGuarded}
-              onTearOff={(id) => { void windowsApi.moveToNewWindow(id).catch(console.error); }}
-              windowTargets={windowDropTargets}
-              onMoveToWindow={(id, windowId) => { void windowsApi.moveToWindow(id, windowId).catch(console.error); }}
-              onCreate={() => app.openOverlay({ kind: 'create' })}
-              onKill={requestKill}
-              onRestart={setPendingRestart}
-              onResume={resumeSession}
-              onMarkDone={(s) => socket.emit('session:mark-done', s.id)}
-              onMerge={handleMerge}
-              chainCounts={chainsEnabled ? chainCounts : undefined}
-              onClone={(s) => app.openOverlay({ kind: 'clone', folderPath: s.folderPath, agentType: s.agentType, terminalEngine: s.terminalEngine, runMode: s.runMode })}
-              mergingSessionId={mergeFlow?.phase === 'merging' ? mergeFlow.session.id : null}
-              onFocusDiff={(id) => app.openMaximized({ kind: 'diff', sessionId: id })}
-              onFocusExplorer={(id) => app.openMaximized({ kind: 'explorer', sessionId: id })}
-              onFocusTerminal={(id) => guardForeign(id, () => { app.openSession(id); app.openSidePanel({ kind: 'terminal', sessionId: id }); })}
-              onOpenDiff={(id) => app.openMaximized({ kind: 'diff', sessionId: id })}
-              shortcuts={shortcuts.resolved}
-              searchSessionId={searchSessionId}
-              onRequestSearch={openTerminalSearchFor}
-              onCloseSearch={closeTerminalSearch}
-              onActiveTerminalChange={setMosaicFocusedId}
-              notifiedTileId={notifiedTileId}
-              waitingStyle={config?.mosaicWaitingStyle ?? 'breathing'}
-              quickActions={quickActions}
-              showTerminalBadge={config?.showTerminalBadge !== false}
-              runningIndicator={config?.tileRunningIndicator ?? 'hairline'}
-              orientation={config?.mosaicOrientation ?? 'horizontal'}
-              defaultTerminalEngine={config?.defaultTerminalEngine}
-              usageMeter={usageMeter}
-              customAgents={config?.customAgents}
-              loadError={sessionsLoadError}
-              onRetryLoad={retrySessionsLoad}
-              onClearFilter={() => setFilter('')}
-              landingPromo={isMainWindow && templatesPromoVisible(config, disc.discovery) ? {
-                onTry: () => {
-                  void updateConfig({ betaSessionTemplates: true })
-                    .then(() => app.openOverlay({ kind: 'settings', initialTab: 'launchers' }))
-                    .catch(console.error);
-                },
-                onDismiss: () => {
-                  void disc.patch((d) => ({ ...d, betaPromosHidden: [...d.betaPromosHidden, 'betaSessionTemplates'] }));
-                },
-              } : undefined}
-            />
-          )}
+          {/* Databases beta: Sessions stays mounted under the Database surface
+              (hidden + inert, never unmounted or display:none) so terminals keep
+              their size and the Mosaic comes back exactly as it was. */}
+          <div
+            className="argus-surface-sessions"
+            data-hidden={databaseShown || undefined}
+            inert={databaseShown || undefined}
+          >
+            {app.view === 'dashboard' && (
+              <Mosaic
+                sessions={mosaicSessions}
+                onReorder={reorderMosaic}
+                filter={filter}
+                socket={socket}
+                theme={theme}
+                groupFilterIds={groupFilterIds}
+                activeGroupId={activeGroupId}
+                groupColorOf={groupColorOf}
+                toggleMinimize={mosaicVis.toggleMinimize}
+                restoreFromFilter={mosaicVis.restoreFromFilter}
+                restoreAll={mosaicVis.restoreAll}
+                isMinimized={mosaicVis.isMinimized}
+                minRowHidden={minRowHidden}
+                isForeign={windowsApi.isForeign}
+                foreignLabel={foreignLabel}
+                onFocusForeign={onFocusForeign}
+                onOpenSession={openSessionGuarded}
+                onTearOff={(id) => { void windowsApi.moveToNewWindow(id).catch(console.error); }}
+                windowTargets={windowDropTargets}
+                onMoveToWindow={(id, windowId) => { void windowsApi.moveToWindow(id, windowId).catch(console.error); }}
+                onCreate={() => app.openOverlay({ kind: 'create' })}
+                onKill={requestKill}
+                onRestart={setPendingRestart}
+                onResume={resumeSession}
+                onMarkDone={(s) => socket.emit('session:mark-done', s.id)}
+                onMerge={handleMerge}
+                chainCounts={chainsEnabled ? chainCounts : undefined}
+                onClone={(s) => app.openOverlay({ kind: 'clone', folderPath: s.folderPath, agentType: s.agentType, terminalEngine: s.terminalEngine, runMode: s.runMode })}
+                mergingSessionId={mergeFlow?.phase === 'merging' ? mergeFlow.session.id : null}
+                onFocusDiff={(id) => app.openMaximized({ kind: 'diff', sessionId: id })}
+                onFocusExplorer={(id) => app.openMaximized({ kind: 'explorer', sessionId: id })}
+                onFocusTerminal={(id) => guardForeign(id, () => { app.openSession(id); app.openSidePanel({ kind: 'terminal', sessionId: id }); })}
+                onOpenDiff={(id) => app.openMaximized({ kind: 'diff', sessionId: id })}
+                shortcuts={shortcuts.resolved}
+                searchSessionId={searchSessionId}
+                onRequestSearch={openTerminalSearchFor}
+                onCloseSearch={closeTerminalSearch}
+                onActiveTerminalChange={setMosaicFocusedId}
+                notifiedTileId={notifiedTileId}
+                waitingStyle={config?.mosaicWaitingStyle ?? 'breathing'}
+                quickActions={quickActions}
+                showTerminalBadge={config?.showTerminalBadge !== false}
+                runningIndicator={config?.tileRunningIndicator ?? 'hairline'}
+                orientation={config?.mosaicOrientation ?? 'horizontal'}
+                defaultTerminalEngine={config?.defaultTerminalEngine}
+                usageMeter={usageMeter}
+                customAgents={config?.customAgents}
+                loadError={sessionsLoadError}
+                onRetryLoad={retrySessionsLoad}
+                onClearFilter={() => setFilter('')}
+                landingPromo={isMainWindow && templatesPromoVisible(config, disc.discovery) ? {
+                  onTry: () => {
+                    void updateConfig({ betaSessionTemplates: true })
+                      .then(() => app.openOverlay({ kind: 'settings', initialTab: 'launchers' }))
+                      .catch(console.error);
+                  },
+                  onDismiss: () => {
+                    void disc.patch((d) => ({ ...d, betaPromosHidden: [...d.betaPromosHidden, 'betaSessionTemplates'] }));
+                  },
+                } : undefined}
+              />
+            )}
 
-          {app.view === 'focus' && activeSession && (
-            <Focus
-              customAgents={config?.customAgents}
-              runningIndicator={config?.tileRunningIndicator ?? 'hairline'}
-              usageMeter={usageMeter}
-              showTerminalBadge={config?.showTerminalBadge !== false}
-              orientation={config?.mosaicOrientation ?? 'horizontal'}
-              inspectorColumn={inspectorColumn}
-              inspectorShown={inspectorShown}
-              sessions={orderedSessions}
-              active={activeSession}
-              socket={socket}
-              theme={theme}
-              sidePanel={app.sidePanel}
-              filter={filter}
-              onSelect={setActiveSessionGuarded}
-              onReorder={reorderSession}
-              defaultTerminalEngine={config?.defaultTerminalEngine}
-              defaultSessionView={config ? config.defaultSessionView : null}
-              isForeign={windowsApi.isForeign}
-              foreignLabel={foreignLabel}
-              onBack={app.exitFocus}
-              onToggleDiff={() => app.sidePanel?.kind === 'diff'
-                ? app.dismissMaximized()
-                : app.maximizeSidePanel({ kind: 'diff', sessionId: activeSession.id })}
-              onToggleExplorer={() => app.sidePanel?.kind === 'explorer'
-                ? app.dismissMaximized()
-                : app.maximizeSidePanel({ kind: 'explorer', sessionId: activeSession.id })}
-              onToggleTerminal={() => app.toggleSidePanel('terminal', activeSession.id)}
-              activityEnabled={activityEnabled}
-              onToggleActivity={() => app.toggleSidePanel('activity', activeSession.id)}
-              onExpandDiff={(file) => app.maximizeSidePanel({ kind: 'diff', sessionId: activeSession.id, file })}
-              onOpenFileInEditor={(filePath, lineNumber) =>
-                app.openMaximized({ kind: 'explorer', sessionId: activeSession.id, filePath, lineNumber })}
-              onRestore={app.dismissMaximized}
-              onClone={() => app.openOverlay({ kind: 'clone', folderPath: activeSession.folderPath, agentType: activeSession.agentType, terminalEngine: activeSession.terminalEngine, runMode: activeSession.runMode })}
-              onKill={() => requestKill(activeSession)}
-              onRestart={() => setPendingRestart(activeSession)}
-              onResume={canResume(activeSession) ? () => resumeSession(activeSession) : undefined}
-              onDumpDiagnostics={() => void handleDumpDiagnostics(activeSession)}
-              showDiagnostics={config?.debugToolsEnabled ?? false}
-              shortcuts={shortcuts.resolved}
-              searchOpen={searchSessionId === activeSession.id}
-              onOpenSearch={() => openTerminalSearchFor(activeSession.id)}
-              onCloseSearch={closeTerminalSearch}
-            />
-          )}
+            {app.view === 'focus' && activeSession && (
+              <Focus
+                customAgents={config?.customAgents}
+                runningIndicator={config?.tileRunningIndicator ?? 'hairline'}
+                usageMeter={usageMeter}
+                showTerminalBadge={config?.showTerminalBadge !== false}
+                orientation={config?.mosaicOrientation ?? 'horizontal'}
+                inspectorColumn={inspectorColumn}
+                inspectorShown={inspectorShown}
+                sessions={orderedSessions}
+                active={activeSession}
+                socket={socket}
+                theme={theme}
+                sidePanel={app.sidePanel}
+                filter={filter}
+                onSelect={setActiveSessionGuarded}
+                onReorder={reorderSession}
+                defaultTerminalEngine={config?.defaultTerminalEngine}
+                defaultSessionView={config ? config.defaultSessionView : null}
+                isForeign={windowsApi.isForeign}
+                foreignLabel={foreignLabel}
+                onBack={app.exitFocus}
+                onToggleDiff={() => app.sidePanel?.kind === 'diff'
+                  ? app.dismissMaximized()
+                  : app.maximizeSidePanel({ kind: 'diff', sessionId: activeSession.id })}
+                onToggleExplorer={() => app.sidePanel?.kind === 'explorer'
+                  ? app.dismissMaximized()
+                  : app.maximizeSidePanel({ kind: 'explorer', sessionId: activeSession.id })}
+                onToggleTerminal={() => app.toggleSidePanel('terminal', activeSession.id)}
+                activityEnabled={activityEnabled}
+                onToggleActivity={() => app.toggleSidePanel('activity', activeSession.id)}
+                onExpandDiff={(file) => app.maximizeSidePanel({ kind: 'diff', sessionId: activeSession.id, file })}
+                onOpenFileInEditor={(filePath, lineNumber) =>
+                  app.openMaximized({ kind: 'explorer', sessionId: activeSession.id, filePath, lineNumber })}
+                onRestore={app.dismissMaximized}
+                onClone={() => app.openOverlay({ kind: 'clone', folderPath: activeSession.folderPath, agentType: activeSession.agentType, terminalEngine: activeSession.terminalEngine, runMode: activeSession.runMode })}
+                onKill={() => requestKill(activeSession)}
+                onRestart={() => setPendingRestart(activeSession)}
+                onResume={canResume(activeSession) ? () => resumeSession(activeSession) : undefined}
+                onDumpDiagnostics={() => void handleDumpDiagnostics(activeSession)}
+                showDiagnostics={config?.debugToolsEnabled ?? false}
+                shortcuts={shortcuts.resolved}
+                searchOpen={searchSessionId === activeSession.id}
+                onOpenSearch={() => openTerminalSearchFor(activeSession.id)}
+                onCloseSearch={closeTerminalSearch}
+              />
+            )}
+          </div>
+          {databases.databaseView}
         </main>
 
         {inspectorColumn && (

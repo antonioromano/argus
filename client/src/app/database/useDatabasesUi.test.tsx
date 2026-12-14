@@ -1,14 +1,22 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DataSourceView } from '@argus/shared';
+import type { DataSourceView, DbTab, DbWorkspace } from '@argus/shared';
 import { contributedCommands } from '../../commands/registry.js';
 import { useDatabasesUi } from './useDatabasesUi.js';
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), remove: vi.fn(), test: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  list: vi.fn(), remove: vi.fn(), test: vi.fn(), workspace: vi.fn(), open: vi.fn(), close: vi.fn(),
+  connect: vi.fn(), disconnect: vi.fn(), schemas: vi.fn(),
+}));
 vi.mock('../../services/api.js', async (orig) => ({
   ...(await orig<typeof import('../../services/api.js')>()),
-  api: { listDataSources: mocks.list, deleteDataSource: mocks.remove, testDataSourceInput: mocks.test },
+  api: {
+    listDataSources: mocks.list, deleteDataSource: mocks.remove, testDataSourceInput: mocks.test,
+    getDbWorkspace: mocks.workspace, openDbTab: mocks.open, closeDbTab: mocks.close,
+    connectDataSource: mocks.connect, disconnectDataSource: mocks.disconnect,
+    listDbSchemas: mocks.schemas, listDbObjects: vi.fn(), describeDbTable: vi.fn(),
+  },
 }));
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
@@ -17,35 +25,72 @@ const view = (id: string): DataSourceView => ({
   id, name: id, engine: 'mysql', host: 'h', port: 3306, user: 'u', color: 'none', readOnly: false,
   hasPassword: true, hasSshPassphrase: false,
 });
+const tab = (id: string, dataSourceId = 'a'): DbTab => ({ id, dataSourceId, kind: 'console', title: id, createdAt: 1 });
+const ws = (tabs: DbTab[], connected: string[] = []): DbWorkspace => ({
+  tabs, connections: connected.map((dataSourceId) => ({ dataSourceId, serverVersion: '8.0.36' })),
+});
 
-const socket = { on: () => {}, off: () => {} };
+function fakeSocket() {
+  const handlers = new Map<string, Set<() => void>>();
+  return {
+    on: (ev: string, fn: () => void) => { if (!handlers.has(ev)) handlers.set(ev, new Set()); handlers.get(ev)!.add(fn); },
+    off: (ev: string, fn: () => void) => { handlers.get(ev)?.delete(fn); },
+    fire: (ev: string) => { for (const fn of [...(handlers.get(ev) ?? [])]) fn(); },
+  };
+}
+let socket = fakeSocket();
+
+const box = {} as { cur: ReturnType<typeof useDatabasesUi> };
+const ui = () => box.cur;
 function Host({ enabled }: { enabled: boolean }) {
-  const { section, overlays } = useDatabasesUi(enabled, socket as never);
-  return <>{section}{overlays}</>;
+  const v = useDatabasesUi(enabled, socket as never);
+  useEffect(() => { box.cur = v; });
+  return <>{v.switcher}{v.section}{v.databaseView}{v.overlays}</>;
 }
 
 let container: HTMLDivElement; let root: Root;
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  localStorage.clear();
+  socket = fakeSocket();
   mocks.list.mockReset().mockResolvedValue([]);
   mocks.remove.mockReset().mockResolvedValue(undefined);
   mocks.test.mockReset().mockResolvedValue({ ok: true, steps: [], serverVersion: '8.0' });
+  mocks.workspace.mockReset().mockResolvedValue(ws([]));
+  mocks.open.mockReset();
+  mocks.close.mockReset().mockResolvedValue(undefined);
+  mocks.connect.mockReset().mockImplementation(async (id: string) => ({ dataSourceId: id, serverVersion: '8.0.36' }));
+  mocks.disconnect.mockReset().mockResolvedValue(undefined);
+  mocks.schemas.mockReset().mockResolvedValue({ items: [], offset: 0, hasMore: false });
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); document.body.innerHTML = ''; });
 
-const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
+const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
+const mount = async (enabled = true) => { await act(async () => { root.render(<Host enabled={enabled} />); }); await flush(); };
 const ids = () => contributedCommands().filter((c) => c.when !== false).map((c) => c.id);
+const run = async (id: string) => { await act(async () => { contributedCommands().find((c) => c.id === id)!.run(); }); await flush(); };
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+const sourceRow = () => container.querySelector('[data-testid="datasource-row"]') as HTMLElement;
+const clickEl = async (el: Element) => { await act(async () => { (el as HTMLElement).click(); }); await flush(); };
+const menuItem = async (label: string) => {
+  act(() => { sourceRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 1, clientY: 1 })); });
+  await clickEl([...document.querySelectorAll('[role="menuitem"]')].find((e) => e.textContent?.trim() === label)!);
+};
 
 describe('useDatabasesUi', () => {
   it('renders nothing, fetches nothing and registers no command while the flag is off', async () => {
-    await act(async () => { root.render(<Host enabled={false} />); });
-    await flush();
+    localStorage.setItem('argus.dbSurface.main', JSON.stringify({ surface: 'database', activeTabId: 't1' }));
+    await mount(false);
     expect(container.innerHTML).toBe('');
     expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.workspace).not.toHaveBeenCalled();
+    expect(ui().surface.surface).toBe('sessions');
+    expect(ui().switcher).toBeNull();
+    expect(ui().databaseView).toBeNull();
+    expect(ui().available).toBe(false);
     expect(ids().filter((id) => id.startsWith('database:'))).toEqual([]);
   });
 
@@ -103,5 +148,120 @@ describe('useDatabasesUi', () => {
     expect(mocks.test).toHaveBeenCalledTimes(1);
     await testFromMenu();
     expect(mocks.test).toHaveBeenCalledTimes(2);
+  });
+
+  it('closing the active tab moves to the next one; closing the last returns to Sessions', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1'), tab('t2')], ['a']));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    expect(ui().surface.surface).toBe('database');
+    expect(ui().available).toBe(true);
+    const closeActive = async () => {
+      const id = ui().surface.activeTabId!;
+      await clickEl(container.querySelector(`[role="tablist"] [aria-label="Close ${id}"]`)!);
+      expect(mocks.close).toHaveBeenLastCalledWith(id);
+    };
+    await closeActive();
+    expect(ui().surface.surface).toBe('database');
+    expect(ui().surface.activeTabId).toBe('t2');
+    await closeActive();
+    expect(ui().surface.surface).toBe('sessions');
+    expect(ui().databaseView).toBeNull();
+  });
+
+  it('active tab removed falls back to a neighbour, then to Sessions', async () => {
+    mocks.list.mockResolvedValue([view('a'), view('b')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1', 'a'), tab('t2', 'b')], ['a', 'b']));
+    await mount();
+    act(() => ui().surface.showDatabase('t2'));
+    // Data source b deleted in another window: its tabs go with it.
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1', 'a')], ['a']));
+    await act(async () => { socket.fire('db:changed'); });
+    await flush();
+    expect(ui().surface.surface).toBe('database');
+    expect(ui().surface.activeTabId).toBe('t1');
+    mocks.workspace.mockResolvedValue(ws([], ['a']));
+    await act(async () => { socket.fire('db:changed'); });
+    await flush();
+    expect(ui().surface.surface).toBe('sessions');
+  });
+
+  it('New console… with one data source opens a console and shows the Database surface', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([], ['a']));
+    mocks.open.mockResolvedValue(tab('Console 1'));
+    await mount();
+    expect(ids()).toContain('database:new-console');
+    expect(ids()).not.toContain('database:switch');
+    await run('database:new-console');
+    expect(mocks.open).toHaveBeenCalledWith({ dataSourceId: 'a', kind: 'console' });
+    expect(ui().surface.surface).toBe('database');
+    expect(ui().surface.activeTabId).toBe('Console 1');
+    expect(container.textContent).toContain('Consoles aren’t here yet');
+    expect(ids()).toContain('database:switch');
+  });
+
+  it('New Console on a disconnected data source connects first', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.open.mockResolvedValue(tab('Console 1'));
+    await mount();
+    await menuItem('New Console');
+    expect(mocks.connect).toHaveBeenCalledWith('a');
+    expect(mocks.connect.mock.invocationCallOrder[0]).toBeLessThan(mocks.open.mock.invocationCallOrder[0]);
+    expect(ui().surface.surface).toBe('database');
+  });
+
+  it('expanding a disconnected source connects it; a failure shows Retry, which connects again', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.connect.mockRejectedValueOnce(new Error('refused'));
+    await mount();
+    await clickEl(sourceRow());
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Couldn’t connect');
+    await clickEl(button('Retry')!);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    expect(sourceRow().getAttribute('aria-expanded')).toBe('true');
+    expect(container.textContent).not.toContain('Couldn’t connect');
+    expect(container.textContent).toContain('New console');
+  });
+
+  it('an expanded source that gets disconnected collapses instead of showing Connecting…', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([], ['a']));
+    await mount();
+    await clickEl(sourceRow());
+    expect(sourceRow().getAttribute('aria-expanded')).toBe('true');
+    expect(mocks.connect).not.toHaveBeenCalled();
+    mocks.workspace.mockResolvedValue(ws([]));
+    await act(async () => { socket.fire('db:changed'); });
+    await flush();
+    expect(sourceRow().getAttribute('aria-expanded')).toBe('false');
+    expect(container.textContent).not.toContain('Connecting…');
+  });
+
+  it('Disconnect disconnects and collapses the source', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([], ['a']));
+    await mount();
+    await clickEl(sourceRow());
+    await menuItem('Disconnect');
+    expect(mocks.disconnect).toHaveBeenCalledWith('a');
+    expect(sourceRow().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('a disconnected source gets a fresh schema tree next time', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+    expect(mocks.schemas).toHaveBeenCalledTimes(1);
+    mocks.workspace.mockResolvedValue(ws([tab('t1')]));
+    await act(async () => { socket.fire('db:changed'); });
+    await flush();
+    // The old store is thrown away: the new one loads the schemas again.
+    expect(mocks.schemas).toHaveBeenCalledTimes(2);
   });
 });

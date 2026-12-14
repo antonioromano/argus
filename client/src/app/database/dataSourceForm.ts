@@ -40,7 +40,7 @@ export function defaultTlsMode(host: string): TlsMode {
   return isLoopbackHost(host) ? 'off' : 'verify';
 }
 
-function effectiveTls(ds: Pick<DataSource, 'host' | 'options'>): TlsMode {
+export function effectiveTls(ds: Pick<DataSource, 'host' | 'options'>): TlsMode {
   return ds.options?.tls ?? defaultTlsMode(ds.host);
 }
 

@@ -27,8 +27,10 @@ interface DatabasesSectionProps {
   onEdit: (ds: DataSourceView) => void;
   onTest: (ds: DataSourceView) => void;
   onDelete: (ds: DataSourceView) => void;
-  /** Expanding a disconnected source connects it (the caller does it); also Retry after a failed connect. */
+  /** Expanding a disconnected source connects it (the caller does it). */
   onToggleExpand: (ds: DataSourceView) => void;
+  /** Retry after a failed connect; without it Retry goes through onToggleExpand. */
+  onRetryConnect?: (ds: DataSourceView) => void;
   onOpenTab: (tab: DbTab) => void;
   onCloseTab: (tab: DbTab) => void;
   onNewConsole: (ds: DataSourceView) => void;
@@ -49,7 +51,7 @@ const activateOnKey = (run: () => void) => (e: KeyboardEvent) => {
  */
 export function DatabasesSection({
   dataSources, error, onRetry, connections, tabs, activeTabId, expanded, connectErrors,
-  onNew, onEdit, onTest, onDelete, onToggleExpand, onOpenTab, onCloseTab, onNewConsole, onDisconnect,
+  onNew, onEdit, onTest, onDelete, onToggleExpand, onRetryConnect, onOpenTab, onCloseTab, onNewConsole, onDisconnect,
 }: DatabasesSectionProps) {
   const [menu, setMenu] = useState<{ x: number; y: number; ds: DataSourceView } | null>(null);
   const connected = new Set(connections.map((c) => c.dataSourceId));
@@ -68,7 +70,7 @@ export function DatabasesSection({
     if (connectError !== undefined && connectError !== null) {
       return (
         <div className="argus-db-children">
-          <InlineErrorState error={connectError} fallbackTitle="Couldn’t connect" onRetry={() => onToggleExpand(ds)} />
+          <InlineErrorState error={connectError} fallbackTitle="Couldn’t connect" onRetry={() => (onRetryConnect ?? onToggleExpand)(ds)} />
         </div>
       );
     }

@@ -1086,7 +1086,19 @@ body {
   flex-direction: column;
   min-width: 0;
   background: var(--bg-0);
+  /* The Database surface (beta) is laid over the Sessions surface. */
+  position: relative;
 }
+/* Mosaic / Focus. Stays mounted under the Database surface: hidden, never
+   display:none, so terminals keep their size and nothing refits. */
+.argus-surface-sessions {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.argus-surface-sessions[data-hidden] { visibility: hidden; }
 
 /* "OTHERS" chip strip above the focused shell. */
 .argus-chip-strip {
@@ -3696,6 +3708,70 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-leaf:hover { background: transparent; color: var(--fg-2); }
 .argus-db-leaf-icon { display: inline-flex; flex-shrink: 0; width: var(--icon-sm); color: var(--warn); }
 .argus-db-more { color: var(--fg-3); }
+
+/* Database surface (beta): tab strip, breadcrumb, tree + tab body, status row. */
+.argus-db-surface {
+  --db-tree-w: 280px;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-0);
+}
+.argus-db-strip {
+  display: flex;
+  flex-shrink: 0;
+  overflow-x: auto;
+  background: var(--material-toolbar);
+  border-bottom: var(--hairline) solid var(--line-2);
+}
+.argus-db-strip-tab {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-shrink: 0;
+  max-width: 260px;
+  padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
+  border-right: var(--hairline) solid var(--line-2);
+  color: var(--fg-2);
+  font-size: var(--t-sm);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.argus-db-strip-tab:hover { background: var(--bg-2); color: var(--fg-0); }
+.argus-db-strip-tab:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-strip-tab[aria-selected="true"] { background: var(--bg-0); color: var(--fg-0); box-shadow: inset 0 -2px 0 var(--accent); }
+.argus-db-strip-tab[data-prod] { background: var(--danger-bg); }
+.argus-db-strip-tab[data-prod][aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--danger); }
+.argus-db-strip-title { min-width: 0; }
+.argus-db-strip-source { min-width: 0; }
+.argus-db-strip-tab .argus-db-tab-close { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.argus-db-strip-tab:hover .argus-db-tab-close,
+.argus-db-strip-tab:focus-within .argus-db-tab-close,
+.argus-db-strip-tab[aria-selected="true"] .argus-db-tab-close { opacity: 1; }
+.argus-db-crumbs {
+  flex-shrink: 0;
+  padding: var(--s-1-5) var(--s-4);
+  border-bottom: var(--hairline) solid var(--line-2);
+  color: var(--fg-1);
+}
+.argus-db-crumbs[data-prod] { background: var(--danger-bg); color: var(--danger); }
+.argus-db-body { flex: 1; min-height: 0; display: flex; }
+.argus-db-tree-pane {
+  width: var(--db-tree-w);
+  flex-shrink: 0;
+  overflow: auto;
+  padding: var(--s-1);
+  border-right: var(--hairline) solid var(--line-2);
+}
+.argus-db-tab-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.argus-db-statusrow {
+  flex-shrink: 0;
+  padding: var(--s-1) var(--s-4);
+  border-top: var(--hairline) solid var(--line-2);
+  background: var(--material-toolbar);
+}
 /* Error state inside a settings pane or inspector section: left-aligned, not centred in the pane. */
 .argus-inline-surface-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); padding: var(--s-2) 0; }
 .argus-inline-surface-error .argus-error-actions { justify-content: flex-start; }

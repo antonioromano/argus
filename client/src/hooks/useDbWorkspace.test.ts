@@ -4,9 +4,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { DbTab, DbWorkspace } from '@argus/shared';
 import { useDbWorkspace } from './useDbWorkspace.js';
 
-const mocks = vi.hoisted(() => ({ workspace: vi.fn(), open: vi.fn(), close: vi.fn(), connect: vi.fn() }));
+const mocks = vi.hoisted(() => ({ workspace: vi.fn(), open: vi.fn(), close: vi.fn(), connect: vi.fn(), disconnect: vi.fn() }));
 vi.mock('../services/api.js', () => ({
-  api: { getDbWorkspace: mocks.workspace, openDbTab: mocks.open, closeDbTab: mocks.close, connectDataSource: mocks.connect },
+  api: { getDbWorkspace: mocks.workspace, openDbTab: mocks.open, closeDbTab: mocks.close, connectDataSource: mocks.connect, disconnectDataSource: mocks.disconnect },
 }));
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
@@ -44,7 +44,7 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   socket = fakeSocket();
   mocks.workspace.mockReset().mockResolvedValue(ws([tab('t1')], [{ dataSourceId: 'ds', serverVersion: '8.0' }]));
-  mocks.open.mockReset(); mocks.close.mockReset(); mocks.connect.mockReset();
+  mocks.open.mockReset(); mocks.close.mockReset(); mocks.connect.mockReset(); mocks.disconnect.mockReset();
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
@@ -111,6 +111,14 @@ describe('useDbWorkspace', () => {
     mocks.connect.mockResolvedValue({ dataSourceId: 'other', serverVersion: '5.7' });
     await act(async () => { await cur().connect('other'); });
     expect(cur().connections).toEqual([{ dataSourceId: 'ds', serverVersion: '8.4' }, { dataSourceId: 'other', serverVersion: '5.7' }]);
+  });
+
+  it('disconnect drops the connection', async () => {
+    await mount(true);
+    mocks.disconnect.mockResolvedValue(undefined);
+    await act(async () => { await cur().disconnect('ds'); });
+    expect(mocks.disconnect).toHaveBeenCalledWith('ds');
+    expect(cur().connections).toEqual([]);
   });
 
   it('a failed mutation rejects and leaves state alone', async () => {

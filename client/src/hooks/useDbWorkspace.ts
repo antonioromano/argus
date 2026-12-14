@@ -13,10 +13,14 @@ const fetchWorkspace = () => api.getDbWorkspace();
  * Databases beta: the server's open database tabs and live connections.
  * While `enabled` is false nothing is fetched or listened to. Reloads on
  * `db:changed`; stale and disabled loads are dropped (see `useDbLoad`).
- * `openTab` / `closeTab` / `connect` apply their result locally at once (a tab
+ * `openTab` / `closeTab` / `connect` / `disconnect` apply their result locally at once (a tab
  * the server already had is replaced, never duplicated) and reject on failure
  * without touching state. `error` is the raw value of the last failed load;
  * render it through `describeError`.
+ *
+ * `tabs` keeps its identity until the next load or local change: pass it to
+ * `useDbSurface` as is. A copy made per render (`[...tabs]`, `.filter`) makes
+ * useDbSurface see a new list every render and re-render forever.
  */
 export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEvents, ClientToServerEvents>): {
   tabs: DbTab[];
@@ -27,6 +31,7 @@ export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEv
   openTab(r: DbOpenTabRequest): Promise<DbTab>;
   closeTab(tabId: string): Promise<void>;
   connect(id: string): Promise<DbConnectionState>;
+  disconnect(id: string): Promise<void>;
 } {
   const { data, loading, error, reload, update } = useDbLoad(enabled, socket, fetchWorkspace, EMPTY);
 
@@ -56,5 +61,10 @@ export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEv
     return state;
   }, [update]);
 
-  return { tabs: data.tabs, connections: data.connections, loading, error, reload, openTab, closeTab, connect };
+  const disconnect = useCallback(async (id: string) => {
+    await api.disconnectDataSource(id);
+    update((w) => ({ ...w, connections: w.connections.filter((c) => c.dataSourceId !== id) }));
+  }, [update]);
+
+  return { tabs: data.tabs, connections: data.connections, loading, error, reload, openTab, closeTab, connect, disconnect };
 }
