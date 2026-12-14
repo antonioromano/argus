@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
-import type { DataSource, DataSourceInput, DataSourceView, TestConnectionResult } from '@argus/shared';
+import type { DataSource, DataSourceInput, DataSourceView, DbObjectKind, DbTab, TestConnectionResult } from '@argus/shared';
 import { createDatabaseRoutes } from './databases.js';
+import { ConnectionManager } from '../services/db/ConnectionManager.js';
+import { DbTabService } from '../services/db/DbTabService.js';
+import type { DbTabStore } from '../persistence/DbTabStore.js';
+import { connectOptionsFor } from '../services/db/connectOptions.js';
+import type { DbConnectOptions, DbPool } from '../services/db/drivers/types.js';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
@@ -45,6 +50,48 @@ const service = {
   resolveSecrets: (id: string) => ({ password: stored[id] ?? null, sshPassphrase: null }),
 };
 
+// Real ConnectionManager over a fake driver, so redaction and close are the real ones.
+let connectError: ((o: DbConnectOptions) => Error) | null = null;
+let opened: DbConnectOptions[] = [];
+let poolsClosed = 0;
+const fakePool: DbPool = {
+  query: async () => [],
+  serverVersion: () => '8.0.36',
+  close: async () => { poolsClosed++; },
+};
+const resolve = (id: string): DbConnectOptions | null => {
+  const v = service.get(id);
+  if (!v) return null;
+  const { hasPassword: _p, hasSshPassphrase: _s, ...ds } = v;
+  return connectOptionsFor(ds, stored[id] ?? null);
+};
+const newConnections = () => new ConnectionManager({
+  driver: { openPool: async (o) => { opened.push(o); if (connectError) throw connectError(o); return fakePool; } },
+  resolve,
+});
+let connections = newConnections();
+let closedIds: string[] = [];
+
+let tabIds = 0;
+const memStore = (): DbTabStore => {
+  let saved: DbTab[] = [];
+  return { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore;
+};
+const newTabs = () => new DbTabService({ store: memStore(), newId: () => `tab-${++tabIds}` });
+let tabSvc = newTabs();
+let removedFor: string[] = [];
+
+let introspected: Array<{ fn: string; args: unknown[] }> = [];
+let tableDetail: unknown = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
+const introspect = {
+  listSchemas: async (_p: DbPool, offset: number) => { introspected.push({ fn: 'listSchemas', args: [offset] }); return { items: [{ name: 'app', system: false }], offset, hasMore: false }; },
+  listObjects: async (_p: DbPool, schema: string, kind: DbObjectKind, offset: number) => {
+    introspected.push({ fn: 'listObjects', args: [schema, kind, offset] });
+    return { items: [{ name: 't1', kind }], offset, hasMore: false };
+  },
+  describeTable: async (_p: DbPool, schema: string, table: string) => { introspected.push({ fn: 'describeTable', args: [schema, table] }); return tableDetail as never; },
+};
+
 let server: Server;
 let base: string;
 
@@ -58,12 +105,32 @@ before(async () => {
       tested.push({ ds, password: s.password });
       return { ok: true, steps: [], serverVersion: '8.0' };
     },
+    connections: {
+      acquire: (id) => connections.acquire(id),
+      use: (id, fn) => connections.use(id, fn),
+      state: () => connections.state(),
+      close: async (id) => { closedIds.push(id); await connections.close(id); },
+    },
+    tabs: {
+      ready: () => tabSvc.ready(),
+      list: () => tabSvc.list(),
+      open: (r, e) => tabSvc.open(r, e),
+      close: (id) => tabSvc.close(id),
+      removeForDataSource: async (id) => { removedFor.push(id); await tabSvc.removeForDataSource(id); },
+    },
+    introspect,
   }));
   server = await new Promise<Server>((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/databases`;
 });
 after(async () => { await new Promise<void>((r) => server.close(() => r())); });
-beforeEach(() => { enabled = true; items = []; tested = []; stored = {}; });
+beforeEach(async () => {
+  enabled = true; items = []; tested = []; stored = {};
+  await connections.closeAll();
+  connections = newConnections(); connectError = null; opened = []; poolsClosed = 0; closedIds = [];
+  tabSvc = newTabs(); removedFor = []; introspected = [];
+  tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
+});
 
 const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
   fetch(base + path, {
@@ -75,6 +142,9 @@ const call = (method: string, path: string, body?: unknown, headers: Record<stri
 const ROUTES: Array<[string, string, unknown?]> = [
   ['GET', '/'], ['POST', '/', input()], ['PUT', '/abc', input()],
   ['DELETE', '/abc'], ['POST', '/abc/test'], ['POST', '/test', input()],
+  ['GET', '/workspace'], ['POST', '/tabs', { dataSourceId: 'abc', kind: 'console' }], ['DELETE', '/tabs/t1'],
+  ['POST', '/abc/connect'], ['POST', '/abc/disconnect'], ['GET', '/abc/schemas'],
+  ['GET', '/abc/schemas/app/objects?kind=table'], ['GET', '/abc/schemas/app/objects/t1'],
 ];
 
 test('flag off → 404 on every route', async () => {
@@ -122,7 +192,10 @@ test('invalid create input is a 400 from the service', async () => {
   const bad = { ...service, create: async () => ({ ok: false, status: 400, error: 'Host is required.' }) as const };
   const app = express();
   app.use(express.json());
-  app.use('/d', createDatabaseRoutes({ isEnabled: () => true, service: bad, testConnection: async () => ({ ok: true, steps: [] }) }));
+  app.use('/d', createDatabaseRoutes({
+    isEnabled: () => true, service: bad, testConnection: async () => ({ ok: true, steps: [] }),
+    connections, tabs: tabSvc,
+  }));
   const s = await new Promise<Server>((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
   try {
     const res = await fetch(`http://127.0.0.1:${(s.address() as AddressInfo).port}/d`, {
@@ -220,4 +293,182 @@ test('POST /test with a changed TLS mode releases no password', async () => {
 test('POST /test never forwards unknown body fields', async () => {
   await call('POST', '/test', { ...input({ password: 'p' }), extra: 'x', __proto_like: 1, sshPassphrase: 'z' });
   assert.deepEqual(Object.keys(tested[0].ds).sort(), ['color', 'engine', 'host', 'id', 'name', 'port', 'readOnly', 'user']);
+});
+
+// ---- Explorer, tabs and connections (Plan 2 Task 6) ----
+
+const saved = (id = 'abc', over: Partial<DataSourceInput> = {}) => {
+  items = [...items, { ...input(over), id, hasPassword: true, hasSshPassphrase: false } as DataSourceView];
+  stored[id] = PASSWORD;
+};
+
+test('flag off and exposed requests never reach a pool or the tab store', async () => {
+  saved();
+  enabled = false;
+  for (const [m, p, b] of ROUTES) await call(m, p, b);
+  enabled = true;
+  for (const [m, p, b] of ROUTES) await call(m, p, b, { 'x-forwarded-for': '1.2.3.4' });
+  assert.equal(opened.length, 0);
+  assert.equal(tabSvc.list().length, 0);
+});
+
+test('GET /workspace lists tabs and live connections', async () => {
+  saved();
+  assert.deepEqual(await (await call('GET', '/workspace')).json(), { tabs: [], connections: [] });
+  await call('POST', '/abc/connect');
+  await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'app', table: 'users' });
+  const ws = await (await call('GET', '/workspace')).json();
+  assert.deepEqual(ws.connections, [{ dataSourceId: 'abc', serverVersion: '8.0.36' }]);
+  assert.equal(ws.tabs.length, 1);
+});
+
+test('POST /tabs twice for one table → 201 then 200 with the same id', async () => {
+  saved();
+  const req = { dataSourceId: 'abc', kind: 'table', schema: 'app', table: 'users' };
+  const a = await call('POST', '/tabs', req);
+  const b = await call('POST', '/tabs', req);
+  assert.equal(a.status, 201);
+  assert.equal(b.status, 200);
+  assert.equal((await a.json()).id, (await b.json()).id);
+});
+
+test('POST /tabs: unknown data source 404, bad body 400', async () => {
+  assert.equal((await call('POST', '/tabs', { dataSourceId: 'nope', kind: 'console' })).status, 404);
+  saved();
+  assert.equal((await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'weird' })).status, 400);
+  assert.equal((await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'app' })).status, 400);
+  assert.equal((await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'x'.repeat(65), table: 't' })).status, 400);
+});
+
+test('DELETE /tabs/:tabId → 204, then 404', async () => {
+  saved();
+  const tab = await (await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'console' })).json();
+  assert.equal((await call('DELETE', `/tabs/${tab.id}`)).status, 204);
+  assert.equal((await call('DELETE', `/tabs/${tab.id}`)).status, 404);
+  assert.equal((await call('DELETE', '/tabs/bad%20id')).status, 404);
+});
+
+test('POST /:id/connect returns the connection state; unknown id 404', async () => {
+  saved();
+  const res = await call('POST', '/abc/connect');
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { dataSourceId: 'abc', serverVersion: '8.0.36' });
+  assert.equal(opened[0].password, PASSWORD);
+  assert.equal((await call('POST', '/zzz/connect')).status, 404);
+  assert.equal((await call('POST', '/bad%20id/connect')).status, 404);
+});
+
+test('connect failure → 502 with the message and no password in the body', async () => {
+  saved();
+  connectError = (o) => new Error(`Access denied for root (password ${o.password})`);
+  const res = await call('POST', '/abc/connect');
+  assert.equal(res.status, 502);
+  const text = await res.text();
+  assert.ok(!text.includes(PASSWORD), text);
+  assert.deepEqual(JSON.parse(text), { error: 'Access denied for root (password ***)' });
+  // Same mapping on the explorer routes.
+  const s = await call('GET', '/abc/schemas');
+  assert.equal(s.status, 502);
+  assert.ok(!(await s.text()).includes(PASSWORD));
+});
+
+test('POST /:id/disconnect closes the pool → 204', async () => {
+  saved();
+  await call('POST', '/abc/connect');
+  assert.equal((await call('POST', '/abc/disconnect')).status, 204);
+  assert.equal(poolsClosed, 1);
+  assert.deepEqual(connections.state(), []);
+});
+
+test('update closes the pool', async () => {
+  saved();
+  await call('POST', '/abc/connect');
+  const res = await call('PUT', '/abc', input({ host: 'other.local' }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(closedIds, ['abc']);
+  assert.equal(poolsClosed, 1);
+  assert.deepEqual(connections.state(), []);
+});
+
+test('a failed update leaves the pool open', async () => {
+  saved();
+  await call('POST', '/abc/connect');
+  assert.equal((await call('PUT', '/zzz', input())).status, 404);
+  assert.deepEqual(closedIds, []);
+  assert.equal(connections.state().length, 1);
+});
+
+test('delete removes its tabs', async () => {
+  saved();
+  saved('other');
+  await call('POST', '/abc/connect');
+  await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'app', table: 'users' });
+  await call('POST', '/tabs', { dataSourceId: 'other', kind: 'console' });
+  assert.equal((await call('DELETE', '/abc')).status, 204);
+  assert.deepEqual(removedFor, ['abc']);
+  assert.deepEqual(closedIds, ['abc']);
+  assert.equal(poolsClosed, 1);
+  const ws = await (await call('GET', '/workspace')).json();
+  assert.deepEqual(ws.tabs.map((t: DbTab) => t.dataSourceId), ['other']);
+  assert.deepEqual(ws.connections, []);
+});
+
+test('GET /:id/schemas passes the offset; unknown id 404', async () => {
+  saved();
+  const res = await call('GET', '/abc/schemas?offset=500');
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { items: [{ name: 'app', system: false }], offset: 500, hasMore: false });
+  await call('GET', '/abc/schemas');
+  assert.deepEqual(introspected.map((i) => i.args), [[500], [0]]);
+  assert.equal((await call('GET', '/zzz/schemas')).status, 404);
+});
+
+test('bad offset → 400', async () => {
+  saved();
+  for (const o of ['-1', '1.5', 'abc', '', '1e3', '9007199254740993', '0x10']) {
+    assert.equal((await call('GET', `/abc/schemas?offset=${o}`)).status, 400, o);
+    assert.equal((await call('GET', `/abc/schemas/app/objects?kind=table&offset=${o}`)).status, 400, o);
+  }
+  assert.equal((await call('GET', '/abc/schemas?offset=1&offset=2')).status, 400);
+  assert.equal(introspected.length, 0);
+  assert.equal(opened.length, 0);
+});
+
+test('GET objects: kind table|view, else 400', async () => {
+  saved();
+  const res = await call('GET', '/abc/schemas/app/objects?kind=view&offset=2');
+  assert.equal(res.status, 200);
+  assert.deepEqual(introspected[0], { fn: 'listObjects', args: ['app', 'view', 2] });
+  for (const q of ['', '?kind=', '?kind=index', '?kind=table&kind=view']) {
+    assert.equal((await call('GET', `/abc/schemas/app/objects${q}`)).status, 400, q);
+  }
+  assert.equal(introspected.length, 1);
+});
+
+test('schema and table names over 64 characters → 400', async () => {
+  saved();
+  const long = 'x'.repeat(65);
+  assert.equal((await call('GET', `/abc/schemas/${long}/objects?kind=table`)).status, 400);
+  assert.equal((await call('GET', `/abc/schemas/${long}/objects/t1`)).status, 400);
+  assert.equal((await call('GET', `/abc/schemas/app/objects/${long}`)).status, 400);
+  assert.equal((await call('GET', `/abc/schemas/${'x'.repeat(64)}/objects/t1`)).status, 200);
+  assert.equal(introspected.length, 1);
+});
+
+test('encoded table name reaches introspection decoded', async () => {
+  saved('ds1');
+  const res = await call('GET', '/ds1/schemas/a%20b/objects/we%60ird');
+  assert.equal(res.status, 200);
+  assert.deepEqual(introspected, [{ fn: 'describeTable', args: ['a b', 'we`ird'] }]);
+  await call('GET', `/ds1/schemas/${encodeURIComponent('é/%_\'"')}/objects?kind=table`);
+  assert.deepEqual(introspected[1].args, ['é/%_\'"', 'table', 0]);
+});
+
+test('GET table detail: missing table → 404 Table not found.', async () => {
+  saved();
+  tableDetail = null;
+  const res = await call('GET', '/abc/schemas/app/objects/missing');
+  assert.equal(res.status, 404);
+  assert.deepEqual(await res.json(), { error: 'Table not found.' });
+  assert.equal((await call('GET', '/zzz/schemas/app/objects/t1')).status, 404);
 });

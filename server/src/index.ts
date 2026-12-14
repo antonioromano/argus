@@ -35,6 +35,10 @@ import { DataSourceService } from './services/db/DataSourceService.js';
 import { DataSourceStore } from './persistence/DataSourceStore.js';
 import { testConnection } from './services/db/testConnection.js';
 import { mysqlDriver } from './services/db/drivers/mysql.js';
+import { createDbWiring } from './services/db/dbWiring.js';
+import { connectOptionsFor } from './services/db/connectOptions.js';
+import { DbTabStore } from './persistence/DbTabStore.js';
+import { DB_LOCAL_ROOM } from './socket/rooms.js';
 import { createActivityRoutes } from './routes/activity.js';
 import { cleanupOldHandoffs, typeWhenReady } from './services/handoff.js';
 import { BROADCAST_ENTER_DELAY_MS, SessionInputQueue } from './socket/broadcast.js';
@@ -180,6 +184,8 @@ function applyConfig(cfg: AppConfig): void {
   sessionManager.setWorktreeLifecycleEnabled(isBetaEnabled(cfg, 'betaWorktreeLifecycle'));
   sessionManager.setActivityTimelineEnabled(isBetaEnabled(cfg, 'betaActivityTimeline'));
   sessionManager.setUsageMeterConfig({ enabled: cfg.showUsageMeter !== false, plan: isPlanPartOn(cfg) });
+  // Beta Databases switched off: close every pool now, not after the idle timeout.
+  void dbWiring.applyBeta().catch((err) => console.error('[db] closing pools failed:', err));
 }
 
 // Quit-time getters consumed by electron/src/main.ts (in-process, no IPC).
@@ -562,11 +568,29 @@ app.use('/api/chains', createChainRoutes({
   engine: chainEngine,
 }));
 // Beta Databases: /api/databases (404 while the flag is off, 403 off-machine).
+const isDatabaseEnabled = () => isBetaEnabled(currentConfig, 'betaDatabase');
 // The secret store is passed as a getter so a later setSecretBackend takes effect.
+const dataSourceService = new DataSourceService({ store: new DataSourceStore(path.join(dataDir, 'datasources.json')), secrets: getSecretStore });
+// db:changed is payload-less and goes only to the local-only room, never io.emit.
+const dbWiring = createDbWiring({
+  isEnabled: isDatabaseEnabled,
+  emitChanged: () => { io.to(DB_LOCAL_ROOM).emit('db:changed'); },
+  driver: mysqlDriver,
+  // The Keychain is read only here, when a pool opens (may throw → 502 in ConnectionManager).
+  resolve: (id) => {
+    const view = dataSourceService.get(id);
+    if (!view) return null;
+    const { hasPassword: _p, hasSshPassphrase: _s, ...ds } = view;
+    return connectOptionsFor(ds, dataSourceService.resolveSecrets(id).password);
+  },
+  tabStore: new DbTabStore(path.join(dataDir, 'dbtabs.json')),
+});
 app.use('/api/databases', createDatabaseRoutes({
-  isEnabled: () => isBetaEnabled(currentConfig, 'betaDatabase'),
-  service: new DataSourceService({ store: new DataSourceStore(path.join(dataDir, 'datasources.json')), secrets: getSecretStore }),
+  isEnabled: isDatabaseEnabled,
+  service: dataSourceService,
   testConnection: (ds, s) => testConnection(ds, s, mysqlDriver),
+  connections: dbWiring.connections,
+  tabs: dbWiring.tabs,
 }));
 // Pass the mutable options object directly so the filesystem route reads the current
 // pickFolder fn at request time — Electron sets it via setPickFolderFn() before the
@@ -716,6 +740,7 @@ export async function startServer(): Promise<void> {
 
 export async function shutdownServer(): Promise<void> {
   updateService.stop();
+  await dbWiring.connections.closeAll();
   await sessionManager.shutdown();
   await ngrokService.stop();
 }
@@ -725,6 +750,7 @@ export async function shutdownServer(): Promise<void> {
 // menu item.
 export async function shutdownServerStoppingAll(): Promise<void> {
   updateService.stop();
+  await dbWiring.connections.closeAll();
   await sessionManager.stopAllAndShutdown();
   await ngrokService.stop();
 }

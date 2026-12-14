@@ -1,7 +1,7 @@
 import type { Server, Socket } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '@argus/shared';
 import type { SessionManager } from '../services/SessionManager.js';
-import { chatRoom } from './rooms.js';
+import { chatRoom, DB_LOCAL_ROOM } from './rooms.js';
 import { authVerdict, type AuthService } from '../services/AuthService.js';
 import { isExposedRequest } from '../middleware/exposure.js';
 import type { UpdateService } from '../services/UpdateService.js';
@@ -173,6 +173,11 @@ export function setupSocketHandler(
     console.log(`Client connected: ${socket.id}`);
     if (socket.handshake.query?.client === 'mobile') {
       mobileSocketIds.add(socket.id);
+    }
+    // Beta Databases: only sockets known to be on this Mac hear `db:changed`.
+    // Missing handshake data counts as exposed (fail closed).
+    if ((socket.data as SocketAuthData | undefined)?.exposedRequest === false) {
+      void socket.join(DB_LOCAL_ROOM);
     }
     // Re-emit cached update status so late-joining clients see the button,
     // then trigger a fresh check (cooldown-guarded to avoid hammering GitHub)

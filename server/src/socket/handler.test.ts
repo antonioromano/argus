@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setupSocketHandler, dropUnauthorizedSockets } from './handler.js';
+import { DB_LOCAL_ROOM } from './rooms.js';
 import { AuthService } from '../services/AuthService.js';
 import type { Server, Socket } from 'socket.io';
 import type { SessionManager } from '../services/SessionManager.js';
@@ -191,4 +192,39 @@ test('setupSocketHandler re-checks live sockets the moment a password is set', (
   assert.equal(s.disconnected, false);
   auth.setPassword('pw');
   assert.equal(s.disconnected, true, 'a socket admitted before enforcement must not keep its session');
+});
+
+/** Drive the real connection handler with a socket carrying the given handshake data. */
+function connectWith(data: Record<string, unknown> | undefined): Set<string> {
+  const joined = new Set<string>();
+  let connection: ((socket: Socket) => void) | undefined;
+  const io = {
+    use: () => io,
+    on: (ev: string, fn: (socket: Socket) => void) => { if (ev === 'connection') connection ??= fn; return io; },
+  };
+  setupSocketHandler(
+    io as unknown as Server,
+    {} as SessionManager,
+    new AuthService(),
+    { broadcastToSocket: () => {}, checkForUpdate: async () => {} } as unknown as UpdateService,
+  );
+  const socket = {
+    id: 's1',
+    handshake: { auth: {}, query: {} },
+    data,
+    on: () => {},
+    emit: () => {},
+    join: (room: string) => { joined.add(room); },
+    leave: (room: string) => { joined.delete(room); },
+  } as unknown as Socket;
+  connection!(socket);
+  return joined;
+}
+
+test('exposed sockets never join db:local', () => {
+  assert.equal(DB_LOCAL_ROOM, 'db:local');
+  assert.equal(connectWith({ exposedRequest: false }).has(DB_LOCAL_ROOM), true, 'a local socket joins');
+  assert.equal(connectWith({ exposedRequest: true }).has(DB_LOCAL_ROOM), false, 'an exposed socket does not');
+  assert.equal(connectWith({}).has(DB_LOCAL_ROOM), false, 'no recorded exposure → treated as exposed');
+  assert.equal(connectWith(undefined).has(DB_LOCAL_ROOM), false, 'no socket.data → treated as exposed');
 });
