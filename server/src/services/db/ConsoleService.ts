@@ -1,0 +1,534 @@
+import type { DataSource, DbFetchMoreRequest, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTab } from '@argus/shared';
+import type { DbConnectOptions, DbDriver, DbRowSink, DbRunOutcome, DbSession } from './drivers/types.js';
+import { classifyStatement, quoteIdent } from './classify.js';
+import { describeDbError } from './connectOptions.js';
+import { withDeadline } from './deadline.js';
+import { ChunkBuffer, encodeCell } from './resultEncoding.js';
+import {
+  CONSOLE_TIMEOUT_MS, EMIT_CAP_BYTES, KILL_TIMEOUT_MS, MAX_STATEMENTS_PER_RUN, RESULT_PAGE, SESSION_IDLE_MS,
+} from './limits.js';
+
+/** Where a run's `db:result` events go (the issuing socket). */
+export interface DbResultSink { emit(e: DbResultEvent): void }
+
+export const MESSAGES = {
+  tabNotFound: 'Tab not found.',
+  otherWindow: 'This console is open in another window.',
+  busy: 'A statement is already running in this console.',
+  nothingToRun: 'There is no statement to run.',
+  tooMany: `A run can hold at most ${MAX_STATEMENTS_PER_RUN} statements.`,
+  readOnly: 'This data source is read-only, so only statements that read data can run.',
+  outOfDate: 'This result is out of date. Run it again.',
+  dataSourceNotFound: 'Data source not found.',
+  secretUnavailable: "Couldn't read this data source's password from the Keychain.",
+  closed: 'Connection closed.',
+  cancelled: 'Cancelled.',
+} as const;
+
+/** MySQL ER_QUERY_TIMEOUT: the session's max_execution_time fired (same cap as the client timer). */
+const ER_QUERY_TIMEOUT = 3024;
+/** Rows JSON per emit, leaving room for the event envelope under the 1 MB cap. */
+const CHUNK_CAP_BYTES = EMIT_CAP_BYTES - 1024;
+
+export function timeoutMessage(timeoutMs: number): string {
+  const s = timeoutMs / 1000;
+  return `Stopped after ${Number.isInteger(s) ? s : Number(s.toFixed(3))} s (console timeout).`;
+}
+
+export interface ConsoleServiceDeps {
+  driver: Pick<DbDriver, 'openSession'>;
+  /** Same fn ConnectionManager gets: null → unknown data source. May throw (Keychain). */
+  resolve: (dataSourceId: string) => DbConnectOptions | null;
+  dataSource: (id: string) => Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'> | undefined;
+  tab: (tabId: string) => DbTab | undefined;
+  /** Id of the window that owns a console tab, if any. */
+  ownerOf: (tabId: string) => string | undefined;
+  /** Table tab ORDER BY: the PK columns, [] when none. Runs on the metadata pool. */
+  primaryKey: (dataSourceId: string, schema: string, table: string) => Promise<string[]>;
+  /** KILL QUERY <threadId> on the data source's side connection (the metadata pool). */
+  kill: (dataSourceId: string, threadId: number) => Promise<void>;
+  timeoutMs?: number;
+  idleMs?: number;
+  /** Bounds a whole kill, pool acquire included (F10). Defaults to KILL_TIMEOUT_MS; tests shorten it. */
+  killTimeoutMs?: number;
+}
+
+type DataSourceLike = Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'>;
+
+/** One statement as the session runs it. */
+interface Planned {
+  sql: string;
+  params: unknown[];
+  /** Table tab: `sql` pages with `LIMIT 501 OFFSET ?`; `base` is the unpaged form. */
+  table?: { base: string };
+}
+
+/** A finished row result of the tab's last run: what Load more and export can serve. */
+interface Paged extends Planned {
+  rowCount: number;
+  hasMore: boolean;
+}
+
+interface LastRun {
+  runId: string;
+  dataSourceId: string;
+  results: Map<number, Paged>;
+}
+
+type StopReason = 'cancel' | 'timeout';
+
+/** A run or a Load more in progress on a tab (at most one per tab). */
+interface Active {
+  tabId: string;
+  runId: string;
+  dataSourceId: string;
+  sink: DbResultSink;
+  /** The sink's socket went away: emit nothing more. */
+  sinkGone: boolean;
+  stop: StopReason | null;
+  /** The session running the current statement, if one is. */
+  running: DbSession | null;
+  /** The kill in flight; the run waits for it so a late KILL never reaches the next statement. */
+  killing: Promise<void>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+interface SessionEntry {
+  /** Identifies this open; a close replaces or removes the entry, so a late session can tell it lost (F8). */
+  gen: number;
+  dataSourceId: string;
+  /** The READ ONLY backstop the session was opened with. */
+  readOnly: boolean;
+  password: string | null;
+  session: DbSession | null;
+  idle: ReturnType<typeof setTimeout> | null;
+}
+
+/** A user-safe message as an Error (session open failures). */
+class OpenError extends Error {}
+
+/**
+ * Runs console and table-tab statements on one dedicated session per tab (never the metadata
+ * pool), streaming results to the issuing sink. Enforces read-only and the prod confirmation
+ * with the conservative classifier, stops a result at 501 rows, cancels and times out with
+ * KILL QUERY on the side connection (or by destroying a session that can't be killed by id),
+ * and pages with Load more (reads only, F6).
+ */
+export class ConsoleService {
+  private readonly sessions = new Map<string, SessionEntry>();
+  private readonly active = new Map<string, Active>();
+  private readonly last = new Map<string, LastRun>();
+  private nextGen = 1;
+  private readonly timeoutMs: number;
+  private readonly idleMs: number;
+  private readonly killTimeoutMs: number;
+
+  constructor(private readonly deps: ConsoleServiceDeps) {
+    this.timeoutMs = deps.timeoutMs ?? CONSOLE_TIMEOUT_MS;
+    this.idleMs = deps.idleMs ?? SESSION_IDLE_MS;
+    this.killTimeoutMs = deps.killTimeoutMs ?? KILL_TIMEOUT_MS;
+  }
+
+  /** Resolves once the run is accepted or refused; streaming continues through `sink`. */
+  async run(req: DbRunRequest, sink: DbResultSink): Promise<DbRunAck> {
+    const tab = this.deps.tab(req.tabId);
+    if (!tab) return { ok: false, error: MESSAGES.tabNotFound };
+    if (tab.kind === 'console') {
+      const owner = this.deps.ownerOf(tab.id);
+      if (owner !== undefined && owner !== req.windowId) return { ok: false, error: MESSAGES.otherWindow };
+    }
+    if (this.active.has(tab.id)) return { ok: false, error: MESSAGES.busy };
+    const ds = this.deps.dataSource(tab.dataSourceId);
+    if (!ds) return { ok: false, error: MESSAGES.dataSourceNotFound };
+
+    let planned: Planned[] | null = null;
+    let tableRef: { schema: string; table: string } | null = null;
+    if (tab.kind === 'console') {
+      const list = req.statements;
+      if (!Array.isArray(list) || list.length === 0 || list.some((s) => typeof s !== 'string' || s.trim() === '')) {
+        return { ok: false, error: MESSAGES.nothingToRun };
+      }
+      if (list.length > MAX_STATEMENTS_PER_RUN) return { ok: false, error: MESSAGES.tooMany };
+      const writes = list.filter((s) => classifyStatement(s) === 'write');
+      if (writes.length > 0 && ds.readOnly) return { ok: false, error: MESSAGES.readOnly };
+      if (writes.length > 0 && ds.color === 'prod' && req.confirmed !== true) {
+        return { ok: false, confirm: { target: ds.name, statements: writes } };
+      }
+      planned = list.map((sql) => ({ sql, params: [] }));
+    } else {
+      if (!tab.schema || !tab.table) return { ok: false, error: MESSAGES.tabNotFound };
+      try {
+        quoteIdent(tab.schema);
+        quoteIdent(tab.table);
+      } catch (err) {
+        return { ok: false, error: (err as Error).message };
+      }
+      tableRef = { schema: tab.schema, table: tab.table };
+    }
+
+    const active = this.begin(tab, req.runId, sink);
+    this.last.set(tab.id, { runId: req.runId, dataSourceId: ds.id, results: new Map() });
+    // Start after the ack is on its way: events never overtake it.
+    setImmediate(() => { void this.execute(active, ds, planned, tableRef); });
+    return { ok: true };
+  }
+
+  /** Re-runs a finished read of the tab's last run for its next page (F6, F7). */
+  async fetchMore(req: DbFetchMoreRequest, sink: DbResultSink): Promise<DbSimpleAck> {
+    const tab = this.deps.tab(req.tabId);
+    if (!tab) return { ok: false, error: MESSAGES.tabNotFound };
+    if (this.active.has(tab.id)) return { ok: false, error: MESSAGES.busy };
+    const last = this.last.get(tab.id);
+    const paged = last?.runId === req.runId ? last.results.get(req.index) : undefined;
+    if (!last || !paged || !paged.hasMore || last.dataSourceId !== tab.dataSourceId) return { ok: false, error: MESSAGES.outOfDate };
+    const ds = this.deps.dataSource(tab.dataSourceId);
+    if (!ds) return { ok: false, error: MESSAGES.dataSourceNotFound };
+    if (!this.servable(paged)) return { ok: false, error: MESSAGES.outOfDate };
+
+    const active = this.begin(tab, req.runId, sink);
+    setImmediate(() => { void this.executeMore(active, ds, req.index, paged, last); });
+    return { ok: true };
+  }
+
+  async cancel(tabId: string, runId: string): Promise<void> {
+    const active = this.active.get(tabId);
+    if (!active || active.runId !== runId) return;
+    await this.stop(active, 'cancel');
+  }
+
+  /** The sink's socket went away: cancel its runs. */
+  dropSink(sink: DbResultSink): void {
+    for (const active of this.active.values()) {
+      if (active.sink !== sink) continue;
+      active.sinkGone = true;
+      void this.stop(active, 'cancel');
+    }
+  }
+
+  /** For export (Plan 3b): the SQL of a finished read of the tab's last run. Table tabs: unpaged (F15). */
+  statementOf(tabId: string, runId: string, index: number): { dataSourceId: string; sql: string; params: unknown[] } | null {
+    const last = this.last.get(tabId);
+    const paged = last?.runId === runId ? last.results.get(index) : undefined;
+    if (!last || !paged) return null;
+    const ds = this.deps.dataSource(last.dataSourceId);
+    if (!ds || !this.servable(paged)) return null;
+    return { dataSourceId: last.dataSourceId, sql: paged.table ? paged.table.base : paged.sql, params: paged.table ? [] : [...paged.params] };
+  }
+
+  async closeTab(tabId: string): Promise<void> {
+    this.last.delete(tabId);
+    await this.closeSession(tabId);
+  }
+
+  async closeForDataSource(dataSourceId: string): Promise<void> {
+    const tabs = new Set<string>();
+    for (const [tabId, e] of this.sessions) if (e.dataSourceId === dataSourceId) tabs.add(tabId);
+    for (const [tabId, a] of this.active) if (a.dataSourceId === dataSourceId) tabs.add(tabId);
+    await Promise.all([...tabs].map((t) => this.closeSession(t)));
+  }
+
+  async closeAll(): Promise<void> {
+    const tabs = new Set([...this.sessions.keys(), ...this.active.keys()]);
+    this.last.clear();
+    await Promise.all([...tabs].map((t) => this.closeSession(t)));
+  }
+
+  // ---- internals ----
+
+  /**
+   * Only reads are re-run or exported: a write (even a confirmed prod one that returned rows)
+   * never runs again without its own confirmation, and so neither read-only nor the prod
+   * confirmation can be bypassed here (F6). Table tabs are Argus-built SELECTs.
+   */
+  private servable(paged: Paged): boolean {
+    if (paged.table) return true;
+    // Classified again at serve time. A read is the one kind that a read-only source and a prod
+    // source (as they are now, after any edit since the run) both allow without asking.
+    return classifyStatement(paged.sql) === 'read';
+  }
+
+  private begin(tab: DbTab, runId: string, sink: DbResultSink): Active {
+    const active: Active = {
+      tabId: tab.id, runId, dataSourceId: tab.dataSourceId, sink, sinkGone: false,
+      stop: null, running: null, killing: Promise.resolve(), timer: null,
+    };
+    this.active.set(tab.id, active);
+    const entry = this.sessions.get(tab.id);
+    if (entry) this.disarm(entry);
+    return active;
+  }
+
+  private finish(active: Active): void {
+    if (active.timer) clearTimeout(active.timer);
+    if (this.active.get(active.tabId) === active) this.active.delete(active.tabId);
+    const entry = this.sessions.get(active.tabId);
+    if (entry) this.arm(active.tabId, entry);
+  }
+
+  private emit(active: Active, e: DbResultEvent): void {
+    if (active.sinkGone) return;
+    try {
+      active.sink.emit(e);
+    } catch {
+      // A broken sink must not break the run's bookkeeping.
+    }
+  }
+
+  private async execute(active: Active, ds: DataSourceLike, planned: Planned[] | null, tableRef: { schema: string; table: string } | null): Promise<void> {
+    let index = 0;
+    try {
+      if (!planned) {
+        const ref = tableRef!;
+        let pk: string[];
+        try {
+          pk = await this.deps.primaryKey(ds.id, ref.schema, ref.table);
+        } catch (err) {
+          const message = active.stop ? this.stopMessage(active.stop) : describeDbError(err, null);
+          this.emit(active, { runId: active.runId, index: 0, type: 'error', message });
+          return;
+        }
+        let base = `SELECT * FROM ${quoteIdent(ref.schema)}.${quoteIdent(ref.table)}`;
+        if (pk.length > 0) base += ` ORDER BY ${pk.map(quoteIdent).join(', ')}`;
+        planned = [{ sql: `${base} LIMIT ${RESULT_PAGE + 1} OFFSET ?`, params: [0], table: { base } }];
+      }
+      for (index = 0; index < planned.length; index++) {
+        const p = planned[index];
+        const outcome = await this.statement(active, ds, index, p, 0);
+        if (!outcome) return;
+        if (outcome.kind === 'rows') this.record(active, index, { ...p, rowCount: outcome.rowCount, hasMore: outcome.hasMore });
+        if (active.stop) {
+          // The last statement finished before the stop took effect: nothing left to cancel.
+          if (index + 1 < planned.length) this.emit(active, { runId: active.runId, index: index + 1, type: 'error', message: this.stopMessage(active.stop) });
+          return;
+        }
+      }
+    } catch (err) {
+      this.emit(active, { runId: active.runId, index, type: 'error', message: describeDbError(err, null) });
+    } finally {
+      this.emit(active, { runId: active.runId, type: 'end', cancelled: active.stop === 'cancel' });
+      this.finish(active);
+    }
+  }
+
+  private async executeMore(active: Active, ds: DataSourceLike, index: number, paged: Paged, last: LastRun): Promise<void> {
+    try {
+      const p: Planned = paged.table ? { sql: paged.sql, params: [paged.rowCount], table: paged.table } : paged;
+      const outcome = await this.statement(active, ds, index, p, paged.rowCount);
+      if (outcome?.kind === 'rows' && this.last.get(active.tabId) === last) {
+        last.results.set(index, { ...paged, rowCount: outcome.rowCount, hasMore: outcome.hasMore });
+      }
+    } catch (err) {
+      this.emit(active, { runId: active.runId, index, type: 'error', message: describeDbError(err, null) });
+    } finally {
+      this.finish(active);
+    }
+  }
+
+  private record(active: Active, index: number, paged: Paged): void {
+    const last = this.last.get(active.tabId);
+    if (last?.runId === active.runId) last.results.set(index, paged);
+  }
+
+  private stopMessage(reason: StopReason): string {
+    return reason === 'cancel' ? MESSAGES.cancelled : timeoutMessage(this.timeoutMs);
+  }
+
+  /**
+   * One statement: columns (not on Load more), rows in ≤ 1 MB chunks, then done / ok, or one
+   * error. `loaded` rows were sent already: a console re-run skips them, a table page starts
+   * at that OFFSET. Returns null when the script must stop (error, cancel, timeout).
+   */
+  private async statement(
+    active: Active, ds: DataSourceLike, index: number, p: Planned, loaded: number,
+  ): Promise<{ kind: 'rows'; rowCount: number; hasMore: boolean } | { kind: 'ok' } | null> {
+    const { runId } = active;
+    const paging = loaded > 0;
+    if (active.stop) {
+      this.emit(active, { runId, index, type: 'error', message: this.stopMessage(active.stop) });
+      return null;
+    }
+    let session: DbSession;
+    let password: string | null;
+    try {
+      ({ session, password } = await this.sessionFor(active.tabId, ds));
+    } catch (err) {
+      this.emit(active, { runId, index, type: 'error', message: active.stop ? this.stopMessage(active.stop) : (err as Error).message });
+      return null;
+    }
+    if (active.stop) {
+      this.emit(active, { runId, index, type: 'error', message: this.stopMessage(active.stop) });
+      return null;
+    }
+
+    const t0 = Date.now();
+    const skip = p.table ? 0 : loaded;
+    let seen = 0;
+    let sent = 0;
+    let hasMore = false;
+    const chunks = new ChunkBuffer((rows, offset) => this.emit(active, { runId, index, type: 'rows', offset, rows }), loaded, CHUNK_CAP_BYTES);
+    const sink: DbRowSink = {
+      columns: (columns) => {
+        if (!paging) this.emit(active, { runId, index, type: 'columns', sql: p.sql, columns });
+      },
+      row: (values) => {
+        if (seen < skip) {
+          seen++;
+          return true;
+        }
+        if (sent >= RESULT_PAGE) {
+          hasMore = true;
+          // A table page is bounded by LIMIT 501: drop the extra row rather than KILL (which
+          // destroys a session behind RDS Proxy). A console statement is stopped here.
+          return !!p.table;
+        }
+        chunks.push(values.map(encodeCell));
+        sent++;
+        return true;
+      },
+    };
+
+    active.running = session;
+    active.timer = setTimeout(() => { void this.stop(active, 'timeout'); }, this.timeoutMs);
+    active.timer.unref?.();
+    let outcome: DbRunOutcome | null = null;
+    let failure: unknown;
+    try {
+      outcome = await session.run(p.sql, p.params, sink, (threadId) => this.killQuery(ds.id, threadId));
+    } catch (err) {
+      failure = err;
+    }
+    clearTimeout(active.timer);
+    active.timer = null;
+    active.running = null;
+    await active.killing;
+    if (!session.isOpen()) this.dropSession(active.tabId, session);
+
+    if (failure !== undefined || !outcome) {
+      const errno = (failure as { errno?: unknown } | null)?.errno;
+      const message = active.stop
+        ? this.stopMessage(active.stop)
+        : errno === ER_QUERY_TIMEOUT
+          ? timeoutMessage(this.timeoutMs)
+          : describeDbError(failure, password);
+      this.emit(active, { runId, index, type: 'error', message });
+      return null;
+    }
+    if (outcome.kind === 'ok') {
+      // It ran (a stop that came too late does not undo a write): report it.
+      this.emit(active, { runId, index, type: 'ok', affectedRows: outcome.affectedRows, info: outcome.info, elapsedMs: Date.now() - t0 });
+      return { kind: 'ok' };
+    }
+    if (active.stop) {
+      // A stopped statement's rows are partial (an interrupted SLEEP even returns normally).
+      this.emit(active, { runId, index, type: 'error', message: this.stopMessage(active.stop) });
+      return null;
+    }
+    chunks.end();
+    const rowCount = loaded + sent;
+    this.emit(active, { runId, index, type: 'done', rowCount, hasMore, elapsedMs: Date.now() - t0 });
+    return { kind: 'rows', rowCount, hasMore };
+  }
+
+  /** KILL QUERY on the side connection, bounded as a whole (pool acquire included, F10). */
+  private killQuery(dataSourceId: string, threadId: number): Promise<void> {
+    return withDeadline(Promise.resolve().then(() => this.deps.kill(dataSourceId, threadId)), this.killTimeoutMs, 'KILL QUERY timed out');
+  }
+
+  /**
+   * Stops the active statement: KILL QUERY when the session can be killed by id, else (RDS
+   * Proxy) or when the kill fails or stalls, destroy the session; the next run opens a new one.
+   * A stop before a statement starts is seen by the run loop.
+   */
+  private stop(active: Active, reason: StopReason): Promise<void> {
+    if (active.stop) return active.killing;
+    active.stop = reason;
+    if (active.timer) clearTimeout(active.timer);
+    active.timer = null;
+    const session = active.running;
+    if (!session) return active.killing;
+    if (!session.canKill || !session.isOpen()) {
+      this.dropSession(active.tabId, session);
+      return active.killing;
+    }
+    active.killing = this.killQuery(active.dataSourceId, session.threadId).catch(() => {
+      this.dropSession(active.tabId, session);
+    });
+    return active.killing;
+  }
+
+  /** The tab's open session, or a new one. Throws OpenError with a user-safe message. */
+  private async sessionFor(tabId: string, ds: DataSourceLike): Promise<{ session: DbSession; password: string | null }> {
+    const existing = this.sessions.get(tabId);
+    if (existing?.session) {
+      if (existing.session.isOpen() && existing.dataSourceId === ds.id && existing.readOnly === ds.readOnly) {
+        return { session: existing.session, password: existing.password };
+      }
+      this.sessions.delete(tabId);
+      this.disarm(existing);
+      void existing.session.close();
+    }
+
+    let opts: DbConnectOptions | null;
+    try {
+      opts = this.deps.resolve(ds.id);
+    } catch {
+      throw new OpenError(MESSAGES.secretUnavailable);
+    }
+    if (!opts) throw new OpenError(MESSAGES.dataSourceNotFound);
+    const entry: SessionEntry = { gen: this.nextGen++, dataSourceId: ds.id, readOnly: ds.readOnly, password: opts.password, session: null, idle: null };
+    this.sessions.set(tabId, entry);
+    let session: DbSession;
+    try {
+      session = await this.deps.driver.openSession(opts, { maxExecutionMs: this.timeoutMs, readOnly: ds.readOnly });
+    } catch (err) {
+      if (this.sessions.get(tabId) === entry) this.sessions.delete(tabId);
+      throw new OpenError(describeDbError(err, opts.password));
+    }
+    if (this.sessions.get(tabId)?.gen !== entry.gen) {
+      // Closed while opening (closeTab / closeForDataSource / closeAll): never cached (F8).
+      void session.close();
+      throw new OpenError(MESSAGES.closed);
+    }
+    entry.session = session;
+    return { session, password: entry.password };
+  }
+
+  /** Forgets and destroys a session that is gone or can no longer be trusted. */
+  private dropSession(tabId: string, session: DbSession): void {
+    const entry = this.sessions.get(tabId);
+    if (entry?.session === session) {
+      this.sessions.delete(tabId);
+      this.disarm(entry);
+    }
+    session.destroy();
+  }
+
+  /** Stops what runs on the tab, then closes its session (or abandons its pending open). */
+  private async closeSession(tabId: string): Promise<void> {
+    const entry = this.sessions.get(tabId);
+    if (entry) {
+      this.sessions.delete(tabId);
+      this.disarm(entry);
+    }
+    const active = this.active.get(tabId);
+    if (active) await this.stop(active, 'cancel');
+    if (entry?.session) await entry.session.close();
+  }
+
+  private arm(tabId: string, entry: SessionEntry): void {
+    this.disarm(entry);
+    if (!entry.session || this.active.has(tabId)) return;
+    const timer = setTimeout(() => {
+      if (this.sessions.get(tabId) !== entry || this.active.has(tabId)) return;
+      this.sessions.delete(tabId);
+      void entry.session?.close();
+    }, this.idleMs);
+    timer.unref?.();
+    entry.idle = timer;
+  }
+
+  private disarm(entry: SessionEntry): void {
+    if (entry.idle) clearTimeout(entry.idle);
+    entry.idle = null;
+  }
+}

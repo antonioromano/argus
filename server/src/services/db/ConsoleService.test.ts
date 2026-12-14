@@ -1,0 +1,630 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { DbResultColumn, DbResultEvent, DbTab } from '@argus/shared';
+import type { DbConnectOptions, DbRowSink, DbRunOutcome, DbSession, DbSessionInit } from './drivers/types.js';
+import { ConsoleService, MESSAGES, type DbResultSink } from './ConsoleService.js';
+import { EMIT_CAP_BYTES, MAX_STATEMENTS_PER_RUN } from './limits.js';
+
+const PASSWORD = 'pw-secret-123';
+const COL: DbResultColumn = { name: 'n', type: 'LONG', schema: '', table: '', orgName: 'n', primaryKey: false, numeric: true };
+
+function fatal(message: string): Error {
+  return Object.assign(new Error(message), { fatal: true });
+}
+
+interface FakeSession extends DbSession {
+  runs: { sql: string; params: unknown[] }[];
+  closed: number;
+  destroyed: number;
+  /** The sink returned false (the session would KILL the rest). */
+  sawFalse: boolean;
+  /** A KILL QUERY landed: the running statement fails with 1317. */
+  interrupt(): void;
+}
+
+/** What a statement does, by its text. */
+async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRowSink, tableRows: number): Promise<DbRunOutcome> {
+  const rows = (from: number, to: number): DbRunOutcome => {
+    sink.columns([COL]);
+    for (let i = from; i < to; i++) {
+      if (!sink.row([i + 1])) {
+        s.sawFalse = true;
+        return { kind: 'rows', stopped: true };
+      }
+    }
+    return { kind: 'rows', stopped: false };
+  };
+  if (/SLEEP/.test(sql)) return new Promise<DbRunOutcome>(() => {});
+  if (/^(UPDATE|INSERT|DELETE)/i.test(sql)) return { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3' };
+  if (/FAIL/.test(sql)) throw Object.assign(new Error(`You have an error near '${PASSWORD}'`), { errno: 1064 });
+  if (/T3024/.test(sql)) throw Object.assign(new Error('Query execution was interrupted, maximum statement execution time exceeded'), { errno: 3024 });
+  if (/LOST/.test(sql)) {
+    s.destroy();
+    throw fatal('The connection to the server was lost.');
+  }
+  if (/WIDE/.test(sql)) {
+    sink.columns(Array.from({ length: 20 }, () => COL));
+    for (let i = 0; i < 30; i++) sink.row(Array.from({ length: 20 }, (_, c) => `${c}`.repeat(60000)));
+    return { kind: 'rows', stopped: false };
+  }
+  if (/^SELECT \* FROM/.test(sql)) {
+    const offset = Number(params[0]);
+    return rows(offset, Math.min(offset + 501, tableRows));
+  }
+  if (/BIG/.test(sql)) return rows(0, 2000);
+  return rows(0, 3);
+}
+
+function makeSession(threadId: number, canKill: boolean, tableRows: () => number): FakeSession {
+  let open = true;
+  let abort: ((e: Error) => void) | null = null;
+  let interrupt: (() => void) | null = null;
+  const s: FakeSession = {
+    threadId,
+    canKill,
+    runs: [],
+    closed: 0,
+    destroyed: 0,
+    sawFalse: false,
+    serverVersion: () => '8.4.0',
+    isOpen: () => open,
+    run(sql, params, sink) {
+      if (!open) return Promise.reject(fatal('The session is closed.'));
+      s.runs.push({ sql, params });
+      return new Promise<DbRunOutcome>((resolve, reject) => {
+        abort = reject;
+        interrupt = () => reject(Object.assign(new Error('Query execution was interrupted'), { errno: 1317 }));
+        script(s, sql, params, sink, tableRows()).then(resolve, reject);
+      }).finally(() => { abort = null; interrupt = null; });
+    },
+    interrupt() { interrupt?.(); },
+    async close() { open = false; s.closed++; abort?.(fatal('The session was closed.')); },
+    destroy() { open = false; s.destroyed++; abort?.(fatal('The session was closed.')); },
+  };
+  return s;
+}
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+interface Src { id: string; name: string; color: 'none' | 'test' | 'prod'; readOnly: boolean }
+
+function setup(over: {
+  timeoutMs?: number; idleMs?: number; killTimeoutMs?: number; canKill?: boolean; pk?: string[];
+  kill?: (ds: string, tid: number) => Promise<void>;
+} = {}) {
+  const tabs = new Map<string, DbTab>([
+    ['c1', { id: 'c1', dataSourceId: 'ds1', kind: 'console', title: 'Console 1', createdAt: 0 }],
+    ['c2', { id: 'c2', dataSourceId: 'ds2', kind: 'console', title: 'Console 2', createdAt: 0 }],
+    ['t1', { id: 't1', dataSourceId: 'ds1', kind: 'table', title: 't', schema: 'we`ird', table: 't', createdAt: 0 }],
+  ]);
+  const sources = new Map<string, Src>([
+    ['ds1', { id: 'ds1', name: 'Dev', color: 'none', readOnly: false }],
+    ['ds2', { id: 'ds2', name: 'Other', color: 'test', readOnly: false }],
+  ]);
+  const owners = new Map<string, string>();
+  const kills: { ds: string; tid: number }[] = [];
+  const sessions: FakeSession[] = [];
+  const inits: DbSessionInit[] = [];
+  const opened: DbConnectOptions[] = [];
+  let tableRows = 1200;
+  let canKill = over.canKill ?? true;
+  /** When set, the next openSession waits on it (or fails with what it rejects with). */
+  let gate: Promise<void> | null = null;
+  const driver = {
+    async openSession(o: DbConnectOptions, init: DbSessionInit): Promise<DbSession> {
+      opened.push(o);
+      inits.push(init);
+      const g = gate;
+      gate = null;
+      if (g) await g;
+      const s = makeSession(100 + sessions.length, canKill, () => tableRows);
+      sessions.push(s);
+      return s;
+    },
+  };
+  const svc = new ConsoleService({
+    driver,
+    resolve: (id) => (sources.has(id) ? { host: `${id}.example`, port: 3306, user: 'u', password: PASSWORD, tls: 'verify', connectTimeoutMs: 1000 } : null),
+    dataSource: (id) => sources.get(id),
+    tab: (id) => tabs.get(id),
+    ownerOf: (id) => owners.get(id),
+    primaryKey: async () => over.pk ?? ['id'],
+    kill: over.kill ?? (async (ds, tid) => {
+      kills.push({ ds, tid });
+      sessions.find((s) => s.threadId === tid)?.interrupt();
+    }),
+    timeoutMs: over.timeoutMs,
+    idleMs: over.idleMs,
+    killTimeoutMs: over.killTimeoutMs,
+  });
+  return {
+    svc, tabs, sources, owners, kills, sessions, inits, opened,
+    setTableRows: (n: number) => { tableRows = n; },
+    setCanKill: (v: boolean) => { canKill = v; },
+    gateNextOpen: (p: Promise<void>) => { gate = p; },
+  };
+}
+
+interface Rec extends DbResultSink { events: DbResultEvent[] }
+function sink(): Rec {
+  const events: DbResultEvent[] = [];
+  return { events, emit(e) { events.push(e); } };
+}
+
+async function until(pred: () => boolean, ms = 2000): Promise<void> {
+  const t0 = Date.now();
+  while (!pred()) {
+    if (Date.now() - t0 > ms) throw new Error('timed out waiting');
+    await new Promise((r) => setTimeout(r, 2));
+  }
+}
+const ended = (s: Rec) => () => s.events.some((e) => e.type === 'end');
+const doneAt = (s: Rec, n: number) => () => s.events.filter((e) => e.type === 'done' || e.type === 'error').length >= n;
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function rowsOf(events: DbResultEvent[]): { offset: number; values: unknown[] }[] {
+  const out: { offset: number; values: unknown[] }[] = [];
+  for (const e of events) if (e.type === 'rows') out.push({ offset: e.offset, values: e.rows.map((r) => r[0]) });
+  return out;
+}
+
+test('event order for a read then a write: columns, rows, done, ok, end; elapsedMs present', async () => {
+  const h = setup();
+  const s = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n', 'UPDATE t SET a = 1'] }, s), { ok: true });
+  await until(ended(s));
+  assert.deepEqual(s.events.map((e) => e.type), ['columns', 'rows', 'done', 'ok', 'end']);
+  const [cols, rows, done, ok, end] = s.events;
+  assert.equal(cols.type === 'columns' && cols.sql, 'SELECT n');
+  assert.deepEqual(rows.type === 'rows' && rows.rows, [[1], [2], [3]]);
+  assert.ok(done.type === 'done' && typeof done.elapsedMs === 'number' && done.rowCount === 3 && done.hasMore === false);
+  assert.ok(ok.type === 'ok' && ok.affectedRows === 3 && typeof ok.elapsedMs === 'number' && ok.index === 1);
+  assert.deepEqual(end, { runId: 'r1', type: 'end', cancelled: false });
+  assert.deepEqual(h.inits, [{ maxExecutionMs: 60000, readOnly: false }]);
+});
+
+test('stops at 501: 500 rows sent, hasMore, the session saw the sink refuse', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG'] }, s);
+  await until(ended(s));
+  const values = rowsOf(s.events).flatMap((r) => r.values);
+  assert.equal(values.length, 500);
+  assert.deepEqual(values.slice(0, 2), [1, 2]);
+  assert.equal(values[499], 500);
+  const done = s.events.find((e) => e.type === 'done');
+  assert.ok(done?.type === 'done' && done.hasMore === true && done.rowCount === 500);
+  assert.equal(h.sessions[0].sawFalse, true);
+});
+
+test('fetchMore skips loaded rows: offset 500, rows 501–1000, cumulative done, no columns or end', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG'] }, s);
+  await until(ended(s));
+  const more = sink();
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, more), { ok: true });
+  await until(doneAt(more, 1));
+  assert.deepEqual([...new Set(more.events.map((e) => e.type))], ['rows', 'done']);
+  const chunks = rowsOf(more.events);
+  assert.equal(chunks[0].offset, 500);
+  const values = chunks.flatMap((c) => c.values);
+  assert.equal(values.length, 500);
+  assert.equal(values[0], 501);
+  assert.equal(values[499], 1000);
+  const done = more.events.find((e) => e.type === 'done');
+  assert.ok(done?.type === 'done' && done.rowCount === 1000 && done.hasMore === true);
+  assert.equal(h.sessions[0].runs[1].sql, 'SELECT BIG');
+  assert.equal(h.sessions.length, 1);
+
+  // A third page continues from 1000.
+  const third = sink();
+  await h.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, third);
+  await until(doneAt(third, 1));
+  assert.equal(rowsOf(third.events)[0].offset, 1000);
+  assert.equal(rowsOf(third.events)[0].values[0], 1001);
+
+  // A new run discards the old paging state.
+  const s2 = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  await until(ended(s2));
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, sink()), { ok: false, error: MESSAGES.outOfDate });
+  // r2's only result has no more rows; an index past the run is out of date too.
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r2', index: 0 }, sink()), { ok: false, error: MESSAGES.outOfDate });
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r2', index: 5 }, sink()), { ok: false, error: MESSAGES.outOfDate });
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'nope', runId: 'r2', index: 0 }, sink()), { ok: false, error: MESSAGES.tabNotFound });
+});
+
+test('fetchMore and statementOf never re-run a write, even one that returned rows (F6)', async () => {
+  const h = setup();
+  h.sources.get('ds1')!.color = 'prod';
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['CALL BIG()'], confirmed: true }, s);
+  await until(ended(s));
+  assert.ok(s.events.some((e) => e.type === 'done' && e.hasMore));
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, sink()), { ok: false, error: MESSAGES.outOfDate });
+  assert.equal(h.svc.statementOf('c1', 'r1', 0), null);
+  assert.equal(h.sessions[0].runs.length, 1);
+});
+
+test('fetchMore refuses while the tab is busy', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG', 'SELECT SLEEP(5)'] }, s);
+  await until(() => h.sessions[0]?.runs.length === 2);
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, sink()), { ok: false, error: MESSAGES.busy });
+  await h.svc.cancel('c1', 'r1');
+  await until(ended(s));
+});
+
+test('table tab SQL: quoted names, PK order, LIMIT 501 OFFSET ?, then OFFSET 500 on fetchMore', async () => {
+  const h = setup();
+  const s = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, s), { ok: true });
+  await until(ended(s));
+  assert.equal(h.sessions[0].runs[0].sql, 'SELECT * FROM `we``ird`.`t` ORDER BY `id` LIMIT 501 OFFSET ?');
+  assert.deepEqual(h.sessions[0].runs[0].params, [0]);
+  const done = s.events.find((e) => e.type === 'done');
+  assert.ok(done?.type === 'done' && done.hasMore && done.rowCount === 500);
+  // LIMIT bounds a table page: the 501st row is dropped, not killed (a proxy session would be destroyed).
+  assert.equal(h.sessions[0].sawFalse, false);
+
+  const more = sink();
+  await h.svc.fetchMore({ tabId: 't1', runId: 'r1', index: 0 }, more);
+  await until(doneAt(more, 1));
+  assert.deepEqual(h.sessions[0].runs[1].params, [500]);
+  assert.equal(rowsOf(more.events)[0].offset, 500);
+  assert.equal(rowsOf(more.events)[0].values[0], 501);
+  const done2 = more.events.find((e) => e.type === 'done');
+  assert.ok(done2?.type === 'done' && done2.rowCount === 1000 && done2.hasMore === true);
+
+  // Export gets the unpaged form (F15).
+  assert.deepEqual(h.svc.statementOf('t1', 'r1', 0), { dataSourceId: 'ds1', sql: 'SELECT * FROM `we``ird`.`t` ORDER BY `id`', params: [] });
+});
+
+test('table tab without a primary key has no ORDER BY', async () => {
+  const h = setup({ pk: [] });
+  const s = sink();
+  await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, s);
+  await until(ended(s));
+  assert.equal(h.sessions[0].runs[0].sql, 'SELECT * FROM `we``ird`.`t` LIMIT 501 OFFSET ?');
+});
+
+test('refusals: unknown tab, statement counts, read-only write, prod confirm, other owner', async () => {
+  const h = setup();
+  const run = (statements: string[] | undefined, extra: Record<string, unknown> = {}) =>
+    h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r', statements, ...extra }, sink());
+  assert.deepEqual(await h.svc.run({ tabId: 'nope', windowId: 'w1', runId: 'r', statements: ['SELECT 1'] }, sink()), { ok: false, error: 'Tab not found.' });
+  assert.deepEqual(await run([]), { ok: false, error: MESSAGES.nothingToRun });
+  assert.deepEqual(await run(undefined), { ok: false, error: MESSAGES.nothingToRun });
+  assert.deepEqual(await run(['SELECT 1', '  ']), { ok: false, error: MESSAGES.nothingToRun });
+  assert.deepEqual(await run(Array.from({ length: MAX_STATEMENTS_PER_RUN + 1 }, () => 'SELECT 1')), { ok: false, error: MESSAGES.tooMany });
+
+  h.sources.get('ds1')!.readOnly = true;
+  assert.deepEqual(await run(['SELECT 1', 'UPDATE t SET a = 1']), { ok: false, error: 'This data source is read-only, so only statements that read data can run.' });
+  // Even `confirmed` does not get a write past read-only.
+  assert.deepEqual(await run(['DELETE FROM t'], { confirmed: true }), { ok: false, error: 'This data source is read-only, so only statements that read data can run.' });
+  assert.equal(h.opened.length, 0, 'no session opened');
+
+  h.sources.get('ds1')!.readOnly = false;
+  h.sources.get('ds1')!.color = 'prod';
+  assert.deepEqual(await run(['SELECT 1', 'UPDATE t SET a = 1', 'DELETE FROM t']), {
+    ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1', 'DELETE FROM t'] },
+  });
+  assert.equal(h.opened.length, 0);
+  // Reads alone need no confirmation on prod.
+  const reads = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r0', statements: ['SELECT 1'] }, reads), { ok: true });
+  await until(ended(reads));
+  const s = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['UPDATE t SET a = 1'], confirmed: true }, s), { ok: true });
+  await until(ended(s));
+  assert.ok(s.events.some((e) => e.type === 'ok'));
+
+  h.owners.set('c1', 'w2');
+  assert.deepEqual(await run(['SELECT 1']), { ok: false, error: 'This console is open in another window.' });
+  const mine = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 'c1', windowId: 'w2', runId: 'r2', statements: ['SELECT 1'] }, mine), { ok: true });
+  await until(ended(mine));
+});
+
+test('busy: a second run on the same tab is refused; another tab is not', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(5)'] }, s);
+  assert.deepEqual(await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT 1'] }, sink()), { ok: false, error: 'A statement is already running in this console.' });
+  const other = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 'c2', windowId: 'w1', runId: 'r3', statements: ['SELECT 1'] }, other), { ok: true });
+  await until(ended(other));
+  await until(() => h.sessions.some((x) => x.runs.some((r) => /SLEEP/.test(r.sql))));
+  await h.svc.cancel('c1', 'r1');
+  await until(ended(s));
+});
+
+test('cancel kills the running statement: Cancelled., end cancelled, rest not run, session reused', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(5)', 'SELECT n'] }, s);
+  await until(() => h.sessions[0]?.runs.length === 1);
+  await h.svc.cancel('c1', 'other-run'); // wrong run id: nothing happens
+  assert.equal(h.kills.length, 0);
+  await h.svc.cancel('c1', 'r1');
+  await until(ended(s));
+  assert.deepEqual(h.kills, [{ ds: 'ds1', tid: 100 }]);
+  assert.deepEqual(s.events, [
+    { runId: 'r1', index: 0, type: 'error', message: 'Cancelled.' },
+    { runId: 'r1', type: 'end', cancelled: true },
+  ]);
+  assert.equal(h.sessions[0].runs.length, 1);
+
+  const s2 = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  await until(ended(s2));
+  assert.equal(h.sessions.length, 1);
+  assert.equal(h.sessions[0].runs.length, 2);
+});
+
+test('cancel on a session that cannot be killed by id (RDS Proxy) destroys it; the next run reopens', async () => {
+  const h = setup({ canKill: false });
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(5)'] }, s);
+  await until(() => h.sessions[0]?.runs.length === 1);
+  await h.svc.cancel('c1', 'r1');
+  await until(ended(s));
+  assert.equal(h.kills.length, 0);
+  assert.ok(h.sessions[0].destroyed >= 1);
+  assert.deepEqual(s.events.map((e) => e.type === 'error' ? e.message : e.type), ['Cancelled.', 'end']);
+  const s2 = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  await until(ended(s2));
+  assert.equal(h.sessions.length, 2);
+});
+
+test('a failed or stalled kill destroys the session and is bounded (F10)', async () => {
+  for (const kill of [async () => { throw new Error('pool down'); }, () => new Promise<void>(() => {})]) {
+    const h = setup({ kill, killTimeoutMs: 30 });
+    const s = sink();
+    await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(5)'] }, s);
+    await until(() => h.sessions[0]?.runs.length === 1);
+    const t0 = Date.now();
+    await h.svc.cancel('c1', 'r1');
+    await until(ended(s));
+    assert.ok(Date.now() - t0 < 1000);
+    assert.ok(h.sessions[0].destroyed >= 1);
+    const s2 = sink();
+    await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+    await until(ended(s2));
+    assert.equal(h.sessions.length, 2, 'a fresh session for the next run');
+  }
+});
+
+test('timeout stops the statement: kill, configured seconds in the message, end not cancelled', async () => {
+  const h = setup({ timeoutMs: 20 });
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(5)', 'SELECT n'] }, s);
+  await until(ended(s));
+  assert.equal(h.kills.length, 1);
+  assert.deepEqual(s.events, [
+    { runId: 'r1', index: 0, type: 'error', message: 'Stopped after 0.02 s (console timeout).' },
+    { runId: 'r1', type: 'end', cancelled: false },
+  ]);
+  assert.deepEqual(h.inits, [{ maxExecutionMs: 20, readOnly: false }]);
+});
+
+test('server timeout 3024 reads as the console timeout (F11)', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT T3024'] }, s);
+  await until(ended(s));
+  assert.deepEqual(s.events, [
+    { runId: 'r1', index: 0, type: 'error', message: 'Stopped after 60 s (console timeout).' },
+    { runId: 'r1', type: 'end', cancelled: false },
+  ]);
+});
+
+test('dropSink cancels its runs and emits nothing more to it', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n', 'SELECT SLEEP(5)', 'SELECT n'] }, s);
+  await until(() => h.sessions[0]?.runs.length === 2);
+  const seen = s.events.length;
+  h.svc.dropSink(s);
+  await until(() => h.kills.length === 1);
+  // The run winds down; then the tab is free again.
+  const s2 = sink();
+  const t0 = Date.now();
+  let ack = await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  while (!ack.ok && Date.now() - t0 < 2000) {
+    await pause(2);
+    ack = await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  }
+  assert.deepEqual(ack, { ok: true });
+  await until(ended(s2));
+  assert.equal(s.events.length, seen, 'nothing emitted after the drop');
+  assert.equal(h.sessions[0].runs.length, 3, 'third statement not run; next run reused the session');
+});
+
+test('a server error mid-script stops it; its message is redacted', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n', 'SELECT FAIL', 'SELECT n'] }, s);
+  await until(ended(s));
+  assert.deepEqual(s.events.map((e) => e.type), ['columns', 'rows', 'done', 'error', 'end']);
+  const err = s.events[3];
+  assert.ok(err.type === 'error' && err.index === 1);
+  assert.ok(err.type === 'error' && !err.message.includes(PASSWORD) && err.message.includes('***'));
+  assert.equal(h.sessions[0].runs.length, 2);
+});
+
+test('a session-open failure: error at index 0 without the password, then end', async () => {
+  const h = setup();
+  const d = deferred<void>();
+  d.promise.catch(() => {});
+  h.gateNextOpen(d.promise);
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n'] }, s);
+  d.reject(new Error(`Access denied for user 'u' (using password: ${PASSWORD})`));
+  await until(ended(s));
+  assert.equal(s.events.length, 2);
+  const [err, end] = s.events;
+  assert.ok(err.type === 'error' && err.index === 0 && !err.message.includes(PASSWORD) && err.message.startsWith('Access denied'));
+  assert.deepEqual(end, { runId: 'r1', type: 'end', cancelled: false });
+
+  // Unknown data source and an unreadable Keychain are reported the same way.
+  h.sources.delete('ds2');
+  assert.deepEqual(await h.svc.run({ tabId: 'c2', windowId: 'w1', runId: 'r2', statements: ['SELECT 1'] }, sink()), { ok: false, error: MESSAGES.dataSourceNotFound });
+});
+
+test('a fatal run drops the session; the next run opens a fresh one', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT LOST', 'SELECT n'] }, s);
+  await until(ended(s));
+  assert.deepEqual(s.events.map((e) => e.type), ['error', 'end']);
+  const s2 = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  await until(ended(s2));
+  assert.equal(h.sessions.length, 2);
+  assert.equal(h.sessions[1].runs.length, 1);
+});
+
+test('a session that cannot be killed by id is reopened after the 501 stop destroys it mid-script', async () => {
+  const h = setup({ canKill: false });
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n', 'SELECT n'] }, s);
+  await until(ended(s));
+  h.sessions[0].destroy(); // what the driver does on a proxy stop
+  const s2 = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  await until(ended(s2));
+  assert.equal(h.sessions.length, 2);
+  assert.deepEqual(s2.events.map((e) => e.type), ['columns', 'rows', 'done', 'end']);
+});
+
+test('a source switched to read-only gets a new READ ONLY session', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n'] }, s);
+  await until(ended(s));
+  h.sources.get('ds1')!.readOnly = true;
+  const s2 = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  await until(ended(s2));
+  assert.equal(h.sessions.length, 2);
+  assert.equal(h.sessions[0].closed, 1);
+  assert.deepEqual(h.inits.map((i) => i.readOnly), [false, true]);
+});
+
+test('closeForDataSource closes only that source\'s sessions', async () => {
+  const h = setup();
+  const a = sink();
+  const b = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n'] }, a);
+  await h.svc.run({ tabId: 'c2', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, b);
+  await until(() => ended(a)() && ended(b)());
+  const byDs = (ds: string) => h.sessions[h.opened.findIndex((o) => o.host === `${ds}.example`)];
+  await h.svc.closeForDataSource('ds1');
+  assert.equal(byDs('ds1').closed, 1);
+  assert.equal(byDs('ds2').closed, 0);
+});
+
+test('closeForDataSource cancels a running statement there', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT SLEEP(5)'] }, s);
+  await until(() => h.sessions[0]?.runs.length === 1);
+  await h.svc.closeForDataSource('ds1');
+  await until(ended(s));
+  assert.equal(h.sessions[0].closed, 1);
+  assert.ok(s.events.some((e) => e.type === 'end'));
+});
+
+test('closeTab closes the session and forgets paging', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG'] }, s);
+  await until(ended(s));
+  await h.svc.closeTab('c1');
+  assert.equal(h.sessions[0].closed, 1);
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, sink()), { ok: false, error: MESSAGES.outOfDate });
+  assert.equal(h.svc.statementOf('c1', 'r1', 0), null);
+});
+
+test('a session that arrives after closeTab is closed, never cached (F8)', async () => {
+  const h = setup();
+  const d = deferred<void>();
+  h.gateNextOpen(d.promise);
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n'] }, s);
+  await until(() => h.opened.length === 1);
+  await h.svc.closeTab('c1');
+  d.resolve();
+  await until(ended(s));
+  assert.equal(h.sessions[0].closed, 1);
+  assert.equal(h.sessions[0].runs.length, 0);
+  assert.deepEqual(s.events.map((e) => e.type), ['error', 'end']);
+  const s2 = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, s2);
+  await until(ended(s2));
+  assert.equal(h.sessions.length, 2);
+});
+
+test('closeAll closes every session, including ones still opening', async () => {
+  const h = setup();
+  const a = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n'] }, a);
+  await until(ended(a));
+  const d = deferred<void>();
+  h.gateNextOpen(d.promise);
+  const b = sink();
+  await h.svc.run({ tabId: 'c2', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, b);
+  await until(() => h.opened.length === 2);
+  await h.svc.closeAll();
+  d.resolve();
+  await until(ended(b));
+  assert.deepEqual(h.sessions.map((x) => x.closed), [1, 1]);
+});
+
+test('idle close after idleMs, never while a run is active', async () => {
+  const h = setup({ idleMs: 30 });
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n'] }, s);
+  await until(ended(s));
+  await until(() => h.sessions[0].closed === 1, 1000);
+
+  const s2 = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT SLEEP(5)'] }, s2);
+  await until(() => h.sessions[1]?.runs.length === 1);
+  await pause(90);
+  assert.equal(h.sessions[1].closed, 0, 'not closed while running');
+  await h.svc.cancel('c1', 'r2');
+  await until(ended(s2));
+  await until(() => h.sessions[1].closed === 1, 1000);
+});
+
+test('statementOf: a finished read of the last run; null otherwise', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n', 'UPDATE t SET a = 1'] }, s);
+  await until(ended(s));
+  assert.deepEqual(h.svc.statementOf('c1', 'r1', 0), { dataSourceId: 'ds1', sql: 'SELECT n', params: [] });
+  assert.equal(h.svc.statementOf('c1', 'r1', 1), null);
+  assert.equal(h.svc.statementOf('c1', 'old', 0), null);
+  assert.equal(h.svc.statementOf('nope', 'r1', 0), null);
+});
+
+test('no emit goes over 1 MB, even for rows of twenty 60 KB cells', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT WIDE'] }, s);
+  await until(ended(s));
+  const rows = s.events.filter((e) => e.type === 'rows');
+  assert.ok(rows.length > 1);
+  for (const e of rows) assert.ok(Buffer.byteLength(JSON.stringify(e)) <= EMIT_CAP_BYTES, `emit of ${Buffer.byteLength(JSON.stringify(e))} bytes`);
+  assert.equal(rows.reduce((n, e) => n + (e.type === 'rows' ? e.rows.length : 0), 0), 30);
+});
