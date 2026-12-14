@@ -6,16 +6,22 @@
 
 **Architecture:** A new `AgentDbService` (server) does the work. It checks access on every call, classifies with the existing fail-closed `classifyStatement`, and opens **one dedicated `DbSession` per call** (never a console's session, never pooled). Read calls always open that session `READ ONLY`. Rows stream into a capped collector (200 rows, 1 KB cells, 64 KB of text), and every statement goes to a new per-data-source history store. The MCP tools in `services/mcp/dbTools.ts` are thin adapters, listed only while `betaDatabase` is on. A prod write asks Electron main through `setMcpDbWriteHook`, the same way `start_session` reaches the launch gate. `electron/src/dbWriteGate.ts` holds the pending cards. The renderer shows them in the existing `LaunchCardStack` and approves over IPC, which only a focused Argus window can use.
 
+**Out of scope (Plan 7, polish; ruling G17):** Manual transaction mode (Commit / Rollback and the close prompts), SQL completion from the schema cache, and console history with its searchable UI (this plan's history store is what that UI will read).
+
 **Tech Stack:** Express + the hand-rolled MCP protocol (`services/mcp/protocol.ts`), mysql2 sessions from Plan 3a, node:test (+tsx), Electron IPC, React + Vitest.
 
-**Spec:** `docs/superpowers/specs/2026-12-14-database-viewer-design.md` — "Agent access (Argus MCP server)", "Large-result protection" (items 1–3 apply to `db_query`), "Server shape" (the MCP bullet), "Testing" (agent access levels, READ ONLY backstop, prod approval wait), "Anti-goals". Plans 1–3b are on `feat/database-viewer-3`. The **branch code is the authority** for existing names. This plan does **not** depend on Plans 4 (CRUD) or 5 (SSH): agents reach a data source through `resolve` → `connectOptionsFor`, which an SSH plan extends without touching this code.
+**Spec:** `docs/superpowers/specs/2026-12-14-database-viewer-design.md` — "Agent access (Argus MCP server)", "Large-result protection" (items 1–3 apply to `db_query`), "Server shape" (the MCP bullet), "Testing" (agent access levels, READ ONLY backstop, prod approval wait), "Anti-goals". Plans 1–5 are on `feat/database-viewer-3` (order 3b → 4 → 5 → 6). The **branch code is the authority** for existing names. Cross-plan rulings G1–G18 (`.superpowers/sdd/xplan/preflight-3b-4-5-6.md`) are binding; this plan carries G1, G2 (by relying on 3b Task 0), G5, G13, G15, G17 and G18. **It depends on Plan 5 (ruling G1):** on an SSH source the per-call agent sessions must go through the tunnel, so `AgentDbService` gets the wiring's single tunnel-wrapped driver and Plan 5's `each service is tunneled` test gains an `agent` row. **It relies on 3b Task 0 (ruling G2)** for the renderer-only gate on `/api/databases*` and `db:*`; it adds no gate of its own.
 
 ## Global Constraints
 
-- Everything from Plans 1–3a Global Constraints holds. Root deps only (this plan adds none). Server and electron code only ever `import type` from `@argus/shared`. No secret in any response, tool result, tool error, socket payload or log. Exposure 403 comes before the beta 404 on every `/api/databases/*` route. `betaDatabase` off → no route, no tool listed, no UI. `npm run verify` is green before every code commit.
+- Everything from Plans 1–5 Global Constraints holds. Root deps only (this plan adds none). Server and electron code only ever `import type` from `@argus/shared`. No secret in any response, tool result, tool error, socket payload or log. Exposure 403 comes before the beta 404 on every `/api/databases/*` route. `betaDatabase` off → no route, no tool listed, no UI. `npm run verify` is green before every code commit.
 - Every error text that may hold driver output passes `describeDbError(err, password)`, with the password from the same `resolve` call that opened the session.
 - `multipleStatements` stays false. The user's or agent's SQL is never rewritten (no LIMIT added).
 - The MCP gate stays as it is: loopback socket + Host, no Origin, no `X-Forwarded-For`, a per-session HMAC token, `mcpServerEnabled` (off → 404). Tools see only `McpCaller { sessionId, name, signal }`.
+- **Renderer-only gate (3b Task 0, ruling G2):** an agent can't reach `/api/databases*` or `db:*` around the MCP tools: without the per-launch renderer secret (never in a session's env) `PUT /:id` (raising `agentAccess`, turning off `readOnly`, changing `color`), `POST /:id/changes` with `confirmed: true`, `db:run` and `GET /:id/history` all answer 403 / refuse. This is what makes stricter-wins and the prod card hold. `/mcp` keeps its own HMAC token and is not behind that gate. This plan relies on Task 0 and does not add the gate again.
+- **One driver (ruling G1):** `AgentDbService` is built in `createDbWiring` from the wiring's single tunnel-wrapped `driver` (Plan 5), never from `mysqlDriver` in `index.ts`.
+- **Close order (ruling G5):** beta off and shutdown close consoles, connections, exports, changes, then `agent.closeAll()`, then `tunnels.closeAll()` last.
+- Agent SQL runs with `params: []` (ruling G4: no `?` substitution on text Argus didn't compose).
 - New constants in `server/src/services/db/limits.ts`: `AGENT_ROW_CAP = 200`, `AGENT_CELL_CAP_BYTES = 1024`, `AGENT_MIN_CELL_BYTES = 64`, `AGENT_RESULT_CAP_BYTES = 65536`, `AGENT_MAX_SQL_CHARS = 50000`, `AGENT_MAX_CONCURRENT_PER_SOURCE = 4`, `AGENT_TIMEOUT_MS = CONSOLE_TIMEOUT_MS` (60000), `DB_HISTORY_MAX_PER_SOURCE = 500`, `DB_HISTORY_SQL_MAX_CHARS = 10000`. Electron: `DB_WRITE_LIMITS = { maxPending: 3, expiryMs: 600_000 }`.
 - UI copy follows `docs/design/writing-guide.md` (noun "data source", "session"; sentence case). DB writes are irreversible: the card is the only confirmation, with no Undo and never `window.confirm`.
 
@@ -24,11 +30,11 @@
 - **Effective access = the stricter of the two settings.** `effectiveAgentAccess(ds)` returns `'off'` when `agentAccess` is missing or `'off'`, returns `'read'` when `ds.readOnly` (even if Read and write is chosen), and otherwise returns `agentAccess`. It is checked on every call, and again after an approval wait. The spec says read-only "overrides Agent access".
 - **Off hides the source completely.** `db_list` omits it. The other tools answer an Off source with the same message as an unknown id, so an agent can't probe which sources exist.
 - **Read-only enforcement is two layers.** `db_query` refuses anything `classifyStatement` doesn't call `read`, and its session always opens with `SET SESSION TRANSACTION READ ONLY`, whatever the access level. `db_execute` opens a writable session only when effective access is `readwrite` and the statement classifies as `write`. A `read` sent to `db_execute` also runs READ ONLY.
-- **Prod writes wait for a card in Electron main, not a REST approve route.** A local agent can call Argus's local HTTP API, and a REST approve route would let it approve its own write. The launch gate's IPC path accepts only a focused Argus window's main frame. The DB write gate is a sibling of `launchGate.ts` with the same shape: a 10 min expiry, the caller's abort withdraws the card, at most 3 pending. It has no "don't ask again": every prod write is approved on its own. Without an attached gate (`dev:web`, no window), a prod write is refused. Non-prod writes run directly, as the spec says.
-- **One session per call.** It opens, runs one statement and closes. That costs a handshake per call. In return no state is shared with consoles (the spec says "never a user console's pinned transaction"), nothing goes stale when settings change, and there is no idle bookkeeping. A data source runs at most 4 agent statements at once, so a runaway agent can't flood the shared prod reader.
+- **Prod writes wait for a card in Electron main, not a REST approve route.** A local agent can reach Argus's local HTTP port, and a REST approve route would let it approve its own write; 3b Task 0's renderer secret closes the DB routes to it, and an approve route would still be one more surface to get wrong. The launch gate's IPC path accepts only a focused Argus window's main frame. The DB write gate is a sibling of `launchGate.ts` with the same shape: a 10 min expiry, the caller's abort withdraws the card, at most 3 pending. It has no "don't ask again": every prod write is approved on its own. Without an attached gate (`dev:web`, no window), a prod write is refused. Non-prod writes run directly, as the spec says.
+- **One session per call.** It opens, runs one statement and closes. That costs a MySQL handshake per call (the SSH tunnel stays warm for 30 s after release, Plan 5 `TUNNEL_IDLE_MS`, ruling G18, so an SSH source doesn't pay an SSH handshake per call too). In return no state is shared with consoles (the spec says "never a user console's pinned transaction"), nothing goes stale when settings change, and there is no idle bookkeeping. A data source runs at most 4 agent statements at once, so a runaway agent can't flood the shared prod reader.
 - **Agent result caps are separate from the UI's.** The spec sets 200 rows. Cells are cut at 1 KB (the grid cuts at 64 KB). The whole text answer is cut at 64 KB: per-cell cap = `min(1024, max(64, floor(65536 / columns)))`, and rows stop being read once the budget is spent. Reading stops at the cap, and the driver kills the rest, as at 501 for consoles. The answer is tab-separated text with a header row, and says what was cut.
 - **Timeout is 60 s**, the spec's console timeout. It is set as the session's `max_execution_time` and backed by a client timer. The approval wait is not part of it. The timer starts when the statement starts.
-- **History is a new store.** No history exists yet: Plan 3a deferred it. `server/data/dbhistory.json` keeps the last 500 entries per data source, each tagged `source: 'agent'` with the session id and name. It is served at `GET /api/databases/:id/history`, so the later history UI (polish phase) reads the same store and adds `'console'` entries. Refusals that never reach the DB are not recorded. Denied approvals are.
+- **History is a new store.** No history exists yet: Plan 3a deferred it. `server/data/dbhistory.json` keeps the last 500 entries per data source, each tagged `source: 'agent'` with the session id and name. It is served at `GET /api/databases/:id/history`, so the later history UI (polish phase) reads the same store and adds `'console'` entries. Refusals that never reach the DB are not recorded. Denied approvals are. The SQL is stored verbatim (user data, which the spec's history mandates; ruling G15) **except** that `IDENTIFIED BY '…'` / `IDENTIFIED BY "…"` and `PASSWORD('…')` literals are replaced with `'***'`, best effort, before the entry is written.
 - **Visibility.** An agent write that ran shows a toast in every local window: `<session> changed N rows in <data source>`. It goes out as a payload-light `db:agent-activity` event to the local-only DB room. Reads are not toasted (too noisy). They go to history only.
 - **`db_describe` uses the metadata pool** (`connections.use`, which only runs Argus-built `information_schema` SELECTs) and the existing `introspect.ts` functions, first page only (500 items), with a "more exist" note.
 
@@ -39,6 +45,8 @@
 3. **A huge or wide result**: `SELECT *` on a 10M-row table, 600 columns, 1 MB JSON cells. Reading stops at 200 rows or at the 64 KB budget, memory stays bounded, and the footer says what was cut. (Task 2 tests `stops at 200 rows`, `wide rows shrink the per-cell cap`, `budget stops reading`.)
 4. **A write disguised as a read** sent to `db_query` on a source that is not read-only (`SELECT … INTO OUTFILE`, `/*! DELETE … */`, a stored function with side effects, which the classifier accepts as read per F19). The classifier refuses what it can see, and the READ ONLY session refuses the rest. (Task 4 tests `db_query refuses non-reads` and `db_query sessions always open READ ONLY`; the opt-in integration test `READ ONLY backstop`.)
 5. **A driver error that echoes the password**, from a session open or a statement. The tool error shows `***`, never the value. (Task 4 test `errors are redacted on every path`.)
+6. **An agent going around the tools**: `curl` from its session to `PUT /api/databases/:id` with `agentAccess: 'readwrite'` / `readOnly: false`, or `db:run` with `confirmed: true`. Refused by 3b Task 0's renderer gate before anything runs. (3b Task 0 tests; Task 3 `GET /:id/history` joins `ROUTES`.)
+7. **An agent call on an SSH data source** goes through the tunnel, and beta off destroys an agent session that is still running before the tunnel closes. (Task 4 tests `agent is tunneled`, `closeAll destroys running agent sessions`, `beta off closes agent before tunnels`.)
 
 ---
 
@@ -49,7 +57,7 @@
 - Modify: `server/src/persistence/DataSourceStore.ts` (`validateDataSource`, `strip`)
 - Create: `server/src/services/db/agentAccess.ts`
 - Modify: `server/src/services/db/limits.ts`
-- Test: `server/src/persistence/DataSourceStore.test.ts`, `server/src/services/db/agentAccess.test.ts`
+- Test: `server/src/persistence/DataSourceStore.test.ts`, `server/src/services/db/agentAccess.test.ts`, `server/src/routes/databases.test.ts`
 
 **Interfaces:**
 - Produces (shared, exact):
@@ -85,6 +93,8 @@ export interface DbAgentActivity { dataSourceName: string; sessionName: string; 
 - [ ] **Step 1: Write the failing tests**
 
 `agentAccess.test.ts`: `effective access is the stricter setting` — table of `{agentAccess, readOnly} → result`: `undefined,false → 'off'`; `'off',false → 'off'`; `'read',false → 'read'`; `'readwrite',false → 'readwrite'`; `'readwrite',true → 'read'`; `'read',true → 'read'`; `'off',true → 'off'`.
+
+`databases.test.ts`: `changing agent access keeps sessions open` (ruling G13, 3b's `needsReconnect`) — a `PUT /:id` changing only `agentAccess` calls neither `connections.close`, `consoles.closeForDataSource` nor `exports.closeForDataSource`, and emits `db:changed`.
 
 `DataSourceStore.test.ts`: `agentAccess round-trips and is validated`. Saving and loading `{ …valid, agentAccess: 'readwrite' }` keeps it. `validateDataSource({ …valid, agentAccess: 'admin' })` returns `'Invalid agent access.'`. A file entry without `agentAccess` loads without the key (no migration, missing = Off).
 
@@ -180,12 +190,12 @@ export class DbHistoryService {
 - [ ] **Step 1: Write the failing tests**
 
 - Store: `invalid entries are dropped and the file is backed up`, the same pattern as `DbTabStore.test.ts`.
-- Service: `append caps per data source`. With 502 appends to A and 1 to B, `list(A)` has 500 entries, newest first, and `list(B)` has 1. `append truncates sql and error` cuts sql to 10000 chars and error to 1000. `appends are serialized`: 20 concurrent appends all persist. `removeForDataSource` drops only that source.
-- Route: `GET /:id/history` → 200 `{ entries }` for a known source, 404 for an unknown one, 403 when exposed (exposure before beta), and 404 with the beta off. `DELETE /:id` calls `history.removeForDataSource(id)`. The existing exposure policy test enumerates the new route without edits. If it lists routes by hand, add the route there.
+- Service: `append caps per data source`. With 502 appends to A and 1 to B, `list(A)` has 500 entries, newest first, and `list(B)` has 1. `append truncates sql and error` cuts sql to 10000 chars and error to 1000. `append redacts password literals` (G15): `CREATE USER u IDENTIFIED BY 'p4ss'`, `ALTER USER u IDENTIFIED BY "p4ss"` and `SET PASSWORD = PASSWORD('p4ss')` are stored with `'***'`, the file never contains `p4ss`, and other quoted strings are untouched. `appends are serialized`: 20 concurrent appends all persist. `removeForDataSource` drops only that source.
+- Route: `GET /:id/history` → 200 `{ entries }` for a known source, 404 for an unknown one, 403 when exposed (exposure before beta), 403 without the renderer secret (3b Task 0), and 404 with the beta off; it joins `ROUTES` so the shared tests enumerate it. `DELETE /:id` calls `history.removeForDataSource(id)`. The existing exposure policy test enumerates the new route without edits. If it lists routes by hand, add the route there.
 
 - [ ] **Step 2: Run the tests and see them fail.**
 
-- [ ] **Step 3: Implement.** The service writes through a promise chain (like `DataSourceService.locked`). Each append rewrites the file with `atomicWrite`. `list` default limit: 200.
+- [ ] **Step 3: Implement.** The service writes through a promise chain (like `DataSourceService.locked`). Each append redacts (`redactSqlSecrets(sql)`: `/IDENTIFIED\s+(WITH\s+\S+\s+)?BY\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/gi` and `/PASSWORD\s*\(\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*\)/gi` → the literal becomes `'***'`), then truncates, then rewrites the file with `atomicWrite`. `list` default limit: 200.
 
 - [ ] **Step 4: Run `npm run verify`** — green.
 
@@ -197,8 +207,8 @@ export class DbHistoryService {
 
 **Files:**
 - Create: `server/src/services/db/AgentDbService.ts`
-- Modify: `server/src/services/db/dbWiring.ts` (build it; hoist the existing inline `kill` lambda to one const shared by `ConsoleService` and `AgentDbService`), `server/src/index.ts` (`setMcpDbWriteHook` export, wiring deps)
-- Test: `server/src/services/db/AgentDbService.test.ts`, `server/src/services/db/AgentDbService.integration.test.ts` (opt-in, `ARGUS_TEST_MYSQL_URL`)
+- Modify: `server/src/services/db/dbWiring.ts` (build it from the wiring's single tunnel-wrapped `driver`, G1; reuse the one `kill` const 3b hoisted, shared by `ConsoleService`, `ExportService` and `AgentDbService`; `agent.closeAll()` in `applyBeta`), `server/src/index.ts` (`setMcpDbWriteHook` export, wiring deps, `agent.closeAll()` in `closeDbConnections` before the tunnels)
+- Test: `server/src/services/db/AgentDbService.test.ts`, `server/src/services/db/dbWiring.test.ts`, `server/src/services/db/AgentDbService.integration.test.ts` (opt-in, `ARGUS_TEST_MYSQL_URL`)
 
 **Interfaces:**
 - Consumes: Task 1 (`effectiveAgentAccess`, shared types, limits), Task 2 (`AgentResultCollector`, `AgentRows`), Task 3 (`DbHistoryService.append`), `classifyStatement`, `describeDbError`, `withDeadline`, `introspect.listSchemas/listObjects/describeTable`, `DbDriver.openSession`, `ConnectionManager.use`.
@@ -235,7 +245,8 @@ export const AGENT_MESSAGES: {
 export interface AgentDbDeps {
   isEnabled: () => boolean;
   dataSources: () => DataSource[];
-  resolve: (id: string) => DbConnectOptions | null;      // may throw (Keychain)
+  resolve: (id: string) => DbConnectOptions | null;      // may throw (Keychain); carries `ssh` for an SSH source
+  /** The wiring's single tunnel-wrapped driver (G1), never mysqlDriver directly. */
   driver: Pick<DbDriver, 'openSession'>;
   connections: Pick<ConnectionManager, 'use'>;
   kill: (dataSourceId: string, threadId: number) => Promise<void>;
@@ -252,9 +263,13 @@ export class AgentDbService {
   describe(caller: AgentCaller, dataSourceId: string, schema?: string, table?: string): Promise<AgentDescribe>;
   query(caller: AgentCaller, dataSourceId: string, sql: string): Promise<AgentRunResult>;
   execute(caller: AgentCaller, dataSourceId: string, sql: string): Promise<AgentRunResult>;
+  /** Beta off and shutdown (G5): destroys every in-flight agent session (the server rolls back), withdraws
+   *  waiting approvals through their abort, and resolves when all are closed. Calls keep refusing with
+   *  `disabled` while the beta is off. */
+  closeAll(): Promise<void>;
 }
 ```
-- `index.ts` exports `setMcpDbWriteHook(fn: (req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>): void`, stored in a module `let` like `mcpLaunchHook`. `createDbWiring` deps gain `requestWrite`, `onAgentWrite` and `dataSources: () => DataSource[]`. Index wires `onAgentWrite` to `io.to(DB_LOCAL_ROOM).emit('db:agent-activity', a)`, emitted only while the beta is on. The wiring result gains `agent: AgentDbService`.
+- `index.ts` exports `setMcpDbWriteHook(fn: (req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>): void`, stored in a module `let` like `mcpLaunchHook`. `createDbWiring` deps gain `requestWrite`, `onAgentWrite` and `dataSources: () => DataSource[]`. Index wires `onAgentWrite` to `io.to(DB_LOCAL_ROOM).emit('db:agent-activity', a)`, emitted only while the beta is on. The wiring result gains `agent: AgentDbService`. `applyBeta` (beta off) and `closeDbConnections` close consoles, connections, exports, changes, then `agent.closeAll()`, then `tunnels.closeAll()` last (G5).
 
 Behaviour the tests pin (fake driver: `openSession` records `init` and returns a scripted session; fake gate; fake history):
 
@@ -275,14 +290,20 @@ Behaviour the tests pin (fake driver: `openSession` records `init` and returns a
 - `abort during a run stops and closes the session` — aborting `caller.signal` mid-run → `cancelled`. The session gets `close()` or `destroy()`, and history records `outcome: 'error', error: 'Cancelled.'`.
 - `at most 4 statements per data source` — with 4 runs held open, a 5th rejects with `busy`. Another source is unaffected. After one finishes, the next call runs.
 - `the session is always closed` — after success, error and stop, each opened session ends closed or destroyed.
+- `closeAll destroys running agent sessions` (G5) — with one statement running and one call waiting for approval, `closeAll()` destroys the running session (its call rejects `cancelled`), aborts the wait (the gate's signal fires, nothing runs), and resolves after both; history records no `ok`.
+- `sql goes with no params` (G4) — `session.run` gets `params: []` for `SELECT '?'`.
 - `describe levels` — no schema → `listSchemas(pool, 0)`. A schema → `listObjects` for `'table'` and `'view'`. Schema + table → `describeTable`, and `null` → `AgentDbError('No table "s"."t".')`. Names over 64 chars → `badName`. `table` without `schema` → `tableNeedsSchema`. All go through `connections.use(id, …)`.
 - `bad sql input` — empty or whitespace → `sqlRequired`. 50001 chars → `sqlTooLong`. A non-string → `sqlRequired`.
 
-- [ ] **Step 2: Run them and see them fail** — `npm test -w server -- --test-name-pattern="AgentDb|agent"` → FAIL.
+- Wiring (`dbWiring.test.ts`):
+  - `agent is tunneled` (G1) — add the `agent` row to Plan 5's `each service is tunneled` table: an agent `query` on an SSH source reaches the base `openSession` with a `stream` and the real DB host.
+  - `beta off closes agent before tunnels` (G5) — extend Plan 5's order test: consoles, connections, exports, changes, agent, tunnels.
+
+- [ ] **Step 2: Run them and see them fail** — `npm test -w server -- --test-name-pattern="AgentDb|agent|wiring"` → FAIL.
 
 - [ ] **Step 3: Implement `AgentDbService`.**
 
-Order inside `query`/`execute`: enabled → source lookup + effective access → sql shape → classify → access-vs-kind → (prod write) approval → re-check access on a fresh `dataSources()` read → concurrency slot → `resolve` → `openSession(opts, { maxExecutionMs: timeoutMs, readOnly })` → `run` → close → history → `onWrite`. The concurrency count is a `Map<dataSourceId, number>` released in `finally`. The stop logic copies `ConsoleService.stop`'s rule (KILL QUERY via `deps.kill` under `withDeadline(killTimeoutMs)` when `session.canKill && session.isOpen()`, else `destroy()`, and a failed kill → `destroy()`), without its tab bookkeeping. Remove the abort listener in `finally`. `target` = `` `${name} (${host}${database ? '/' + database : ''})` ``.
+Order inside `query`/`execute` (each in-flight call registers its session and abort controller so `closeAll` can reach it): enabled → source lookup + effective access → sql shape → classify → access-vs-kind → (prod write) approval → re-check access on a fresh `dataSources()` read → concurrency slot → `resolve` → `openSession(opts, { maxExecutionMs: timeoutMs, readOnly })` → `run` → close → history → `onWrite`. The concurrency count is a `Map<dataSourceId, number>` released in `finally`. The stop logic copies `ConsoleService.stop`'s rule (KILL QUERY via `deps.kill` under `withDeadline(killTimeoutMs)` when `session.canKill && session.isOpen()`, else `destroy()`, and a failed kill → `destroy()`), without its tab bookkeeping. Remove the abort listener in `finally`. `target` = `` `${name} (${host}${database ? '/' + database : ''})` ``.
 
 - [ ] **Step 4: Write the opt-in integration test** (`{ skip: !process.env.ARGUS_TEST_MYSQL_URL }`, same URL parsing as `ConsoleService.integration.test.ts`)
 
@@ -449,11 +470,11 @@ Copy (exact). Group label `Agent access`. Options `Off` / `Read only` / `Read an
 
 - Form: `agentAccess defaults to off, round-trips through formFromView/toInput`, and `a view without agentAccess reads as off`.
 - `agentAccessNote` table: Off → `[]`. `read` → `[line1]`. `readwrite` + readOnly → `[line1, line2]`. `readwrite` + prod → `[line1, line3]`. Any non-Off with MCP off adds `line4` last.
-- Sheet: `the Agent access control saves the choice` (pick Read and write → `create` is called with `agentAccess: 'readwrite'`), and `notes follow the settings` (toggling Read only shows line 2).
+- Sheet: `Agent access sits between Read only and SSH tunnel` (G13, DOM order of the group labels); `the Agent access control saves the choice` (pick Read and write → `create` is called with `agentAccess: 'readwrite'`), and `notes follow the settings` (toggling Read only shows line 2).
 
 - [ ] **Step 2: Run and see them fail.**
 
-- [ ] **Step 3: Implement.** The control sits under the `Read only` toggle, and the notes render as caption text below it (tone muted; line 4 tone warn). Docs: add an "Agent access" section to `site/beta/database.md` covering the three levels, read-only winning, prod approval cards, the 200-row / 60 s limits, history, and the note that agents only reach Argus sessions started while the MCP server setting is on.
+- [ ] **Step 3: Implement.** Dialog order (ruling G13): General (… Read only), then Agent access, then SSH tunnel (Plan 5), then Test connection — the control sits under the `Read only` toggle and above the SSH tunnel group, and the notes render as caption text below it (tone muted; line 4 tone warn). Docs: add an "Agent access" section to `site/beta/database.md` covering the three levels, read-only winning, prod approval cards, the 200-row / 60 s limits, history, and the note that agents only reach Argus sessions started while the MCP server setting is on.
 
 - [ ] **Step 4: Run `npm run verify`** — green (`check:deps` includes `check-docs-links`).
 
