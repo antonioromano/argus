@@ -92,7 +92,7 @@ User picked 1, with the native Keychain module.
   other stores). No secrets in it.
 - Fields: `id`, `name`, `engine` (`mysql`), `host`, `port`, `user`, `database?`,
   `color` (`none` | `test` green | `prod` red), `readOnly`, `ssh?` { `host`, `port`, `user`,
-  `keyPath`, `hostKeyFingerprint?` }, `options?` (TLS on/off, connect timeout).
+  `keyPath`, `hostKeyFingerprint?` }, `options?` (TLS mode, connect timeout; see TLS below).
 - Secrets in Keychain, service `Argus Database`, account `<id>:password` and
   `<id>:ssh-passphrase`. Deleting a data source deletes its Keychain items.
 - The renderer sees `hasPassword: boolean`, never the value. Editing a password sends the new
@@ -151,6 +151,28 @@ User picked 1, with the native Keychain module.
 - The status bar of the DB panel shows the hop (`SSH bastion → 127.0.0.1:port`) and engine
   version.
 
+### TLS (added 2026-12-14 at the user's request)
+
+- **On by default** for every data source whose DB host is not loopback (`localhost`,
+  `127.0.0.1`, `::1`). The dialog shows a **TLS** setting: **Verify** (default) / **Encrypt
+  only** (TLS without certificate checks, for self-signed dev servers; shown with a warning) /
+  **Off** (only offered freely for loopback hosts; choosing it for a remote host shows an
+  inline warning).
+- **Verify** checks the certificate chain and host name (`rejectUnauthorized: true`). Hosts
+  ending in `.rds.amazonaws.com` use mysql2's built-in `Amazon RDS` CA profile, since Node's
+  default trust store doesn't include the RDS CA; other hosts use the system/Node trust store.
+- Through an SSH tunnel the driver connects to `127.0.0.1:<forward>` but TLS still verifies
+  against the **real** DB host name (`servername`), so a tunnel never silently downgrades
+  checks.
+- **No cleartext password paths without TLS:** never register mysql2's `mysql_clear_password`
+  plugin, and when TLS is Off do not allow the `caching_sha2_password` full-auth step to fetch
+  the server's RSA public key — except for loopback hosts (local dev MySQL). A remote server
+  asking for either over a non-TLS connection fails the `login` step with a clear message
+  ("This server wants the password sent without TLS. Turn TLS on for this data source.").
+- Data model: `options.tls` becomes `'verify' | 'encrypt' | 'off'`; a missing value means the
+  default above (computed from the host), so existing `datasources.json` entries keep working
+  (`true` → `'verify'`, `false` → `'off'`).
+
 ### Explorer tree
 
 - Data source → schema → tables / views → columns (name, type, PK marker), indexes, foreign
@@ -172,6 +194,22 @@ User picked 1, with the native Keychain module.
   the statement for the next page (LIMIT/OFFSET, like DataGrip). No paused server-side stream:
   MySQL drops it after `net_write_timeout` and it blocks the connection. Running a new statement
   discards the previous result's paging state.
+- **Large-result protection** (added 2026-12-14 at the user's request; applies to every query
+  path — console, table tab, load more, and agent `db_query`):
+  1. **Stream, never buffer.** The driver reads rows one at a time (mysql2 streaming) and stops
+     at page size + 1 (501; the extra row only says "more exist"), then cancels the rest
+     (`KILL QUERY` on a side connection) instead of draining it. A `SELECT *` on a 10M-row table
+     never holds more than one page in memory. The user's SQL is never rewritten to add a LIMIT
+     (rewriting breaks on some statements).
+  2. **Server-side execution cap.** Every console / agent connection runs
+     `SET SESSION max_execution_time = <console timeout in ms>` (default 60000), so MySQL itself
+     stops a runaway SELECT even if Argus loses track of it — important on the shared prod reader.
+  3. **Cell size cap.** TEXT / BLOB / JSON values longer than **64 KB** are truncated in the page
+     sent to the client and marked truncated; the cell viewer's "Show full value" fetches the
+     whole value on demand by primary key (read-only tables without a PK: not fetchable, say so).
+  4. **Payload cap.** Each chunk emitted to the client is bounded by rows **and** bytes (at most
+     **1 MB** per emit); a page larger than that goes out in several chunks. Agent results keep
+     their own 200-row cap and truncate values the same way.
 - ⎋ cancels: server issues `KILL QUERY <thread id>` on a side connection. Per-console timeout,
   default 60 s.
 - Transaction mode per console: **Auto** (default) or **Manual** with Commit / Rollback buttons.
