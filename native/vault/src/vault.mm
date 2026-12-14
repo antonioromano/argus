@@ -80,10 +80,10 @@ Napi::Value Get(const Napi::CallbackInfo& info) {
 }
 
 // Presence check that never reads the secret: attributes only, no
-// kSecReturnData, so the item's ACL is never consulted and no "allow access"
-// prompt can appear (a prompt per item froze the Electron main thread).
-// Authentication UI is set to fail, so anything that would need interaction
-// returns an error instead of prompting. A locked login keychain can still
+// kSecReturnData, so the item's ACL is never consulted: it never reads the
+// secret (no per-item ACL prompt; a prompt per item froze the Electron main
+// thread). Authentication UI is set to fail for anything else that would need
+// interaction. A locked login keychain can still
 // show the macOS unlock dialog: the legacy file keychain ignores
 // kSecUseAuthenticationUIFail.
 Napi::Value Has(const Napi::CallbackInfo& info) {

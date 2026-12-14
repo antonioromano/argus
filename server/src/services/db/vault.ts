@@ -17,7 +17,7 @@ export class SecretStoreUnavailableError extends Error {
 export interface SecretStore {
   readonly available: boolean;
   get(account: string): string | null;
-  /** Whether a secret exists, without reading it (never reads the secret: no per-item ACL prompt). */
+  /** Whether a secret exists, never reads the secret (no per-item ACL prompt). */
   has(account: string): boolean;
   set(account: string, value: string): void;
   remove(account: string): void;

@@ -32,7 +32,7 @@ export class DataSourceService {
   }
 
   /**
-   * Presence only (never reads the secret: no per-item ACL prompt). A lookup
+   * Presence only: never reads the secret (no per-item ACL prompt). A lookup
    * error (locked Keychain, denied access) reads as "not set": it must not fail
    * the whole list, or a save that already reached disk.
    */
