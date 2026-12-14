@@ -6,7 +6,7 @@ import { ConsoleService, MESSAGES, type DbResultSink } from './ConsoleService.js
 import { EMIT_CAP_BYTES, MAX_STATEMENTS_PER_RUN } from './limits.js';
 
 const PASSWORD = 'pw-secret-123';
-const COL: DbResultColumn = { name: 'n', type: 'LONG', schema: '', table: '', orgName: 'n', primaryKey: false, numeric: true };
+const COL: DbResultColumn = { name: 'n', type: 'LONG', schema: '', table: '', tableAlias: '', orgName: 'n', primaryKey: false, numeric: true };
 
 function fatal(message: string): Error {
   return Object.assign(new Error(message), { fatal: true });

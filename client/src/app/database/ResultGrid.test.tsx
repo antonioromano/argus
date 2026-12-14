@@ -7,7 +7,7 @@ import { ResultGrid } from './ResultGrid.js';
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
 const colDef = (name: string, over: Partial<DbResultColumn> = {}): DbResultColumn => ({
-  name, type: 'VARCHAR', schema: 's', table: 't', orgName: name, primaryKey: false, numeric: false, ...over,
+  name, type: 'VARCHAR', schema: 's', table: 't', tableAlias: 't', orgName: name, primaryKey: false, numeric: false, ...over,
 });
 
 // jsdom has no layout; the virtualizer sizes its viewport from offsetWidth/Height.

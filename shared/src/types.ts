@@ -2246,7 +2246,11 @@ export interface DbTableDetail { columns: DbColumnInfo[]; indexes: DbIndexInfo[]
 /** A cell the server didn't send as a plain value: text over 64 KB, or any binary value (hex preview). */
 export interface DbCellLong { kind: 'text' | 'binary'; preview: string; bytes: number; truncated: boolean }
 export type DbCell = string | number | null | DbCellLong;
-export interface DbResultColumn { name: string; type: string; schema: string; table: string; orgName: string; primaryKey: boolean; numeric: boolean }
+/**
+ * `table` is the column's origin table (empty for an expression), `tableAlias` the name the
+ * statement gave it (`FROM t a` → `a`): a self-join has two aliases of one table.
+ */
+export interface DbResultColumn { name: string; type: string; schema: string; table: string; tableAlias: string; orgName: string; primaryKey: boolean; numeric: boolean }
 export interface DbRunRequest { tabId: string; windowId: string; runId: string; statements?: string[]; confirmed?: boolean }
 export type DbRunAck =
   | { ok: true }

@@ -8,7 +8,7 @@ import { prettyJson } from './prettyJson.js';
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
 const colDef = (over: Partial<DbResultColumn> = {}): DbResultColumn => ({
-  name: 'doc', type: 'VARCHAR', schema: 's', table: 't', orgName: 'doc', primaryKey: false, numeric: false, ...over,
+  name: 'doc', type: 'VARCHAR', schema: 's', table: 't', tableAlias: 't', orgName: 'doc', primaryKey: false, numeric: false, ...over,
 });
 
 let container: HTMLDivElement; let root: Root;

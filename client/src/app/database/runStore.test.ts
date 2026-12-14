@@ -4,7 +4,7 @@ import { applyResultEvent, DbRunRegistry, EMPTY_RUN, type RunState } from './run
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-const col = (name: string): DbResultColumn => ({ name, type: 'INT', schema: 's', table: 't', orgName: name, primaryKey: false, numeric: true });
+const col = (name: string): DbResultColumn => ({ name, type: 'INT', schema: 's', table: 't', tableAlias: 't', orgName: name, primaryKey: false, numeric: true });
 const rowsOf = (from: number, n: number): DbCell[][] => Array.from({ length: n }, (_, i) => [from + i]);
 
 function running(runId = 'r1'): RunState {

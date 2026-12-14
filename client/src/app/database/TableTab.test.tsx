@@ -31,7 +31,7 @@ const ack = (a: DbRunAck) => act(() => { lastRun()[2]!(a); });
 const stream = () => {
   const { runId } = lastRun()[1] as { runId: string };
   act(() => {
-    store.apply({ runId, type: 'columns', index: 0, sql: 'SELECT * FROM `app`.`users`', columns: [{ name: 'id', type: 'INT', primaryKey: true, schema: 'app', table: 'users', orgName: 'id' }] } as never);
+    store.apply({ runId, type: 'columns', index: 0, sql: 'SELECT * FROM `app`.`users`', columns: [{ name: 'id', type: 'INT', primaryKey: true, schema: 'app', table: 'users', tableAlias: 'users', orgName: 'id' }] } as never);
     store.apply({ runId, type: 'rows', index: 0, offset: 0, rows: [[1]] } as never);
     store.apply({ runId, type: 'done', index: 0, hasMore: true, elapsedMs: 3 } as never);
     store.apply({ runId, type: 'end', cancelled: false } as never);

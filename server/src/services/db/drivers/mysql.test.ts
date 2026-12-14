@@ -659,9 +659,9 @@ test('close ends the connection; a stalled end falls back to destroy', async () 
   assert.equal(b.state.destroyed, 1);
 });
 
-test('toResultColumn: type name, primary key flag, numeric, origin table and schema', () => {
+test('toResultColumn: type name, primary key flag, numeric, origin table, its alias and schema', () => {
   assert.deepEqual(toResultColumn(field('id', { table: 'a', orgTable: 'users', db: 'app', columnType: 3, flags: 2 | 1 }) as never), {
-    name: 'id', type: 'LONG', schema: 'app', table: 'users', orgName: 'id', primaryKey: true, numeric: true,
+    name: 'id', type: 'LONG', schema: 'app', table: 'users', tableAlias: 'a', orgName: 'id', primaryKey: true, numeric: true,
   });
   const c = toResultColumn(field('x', { orgName: '', orgTable: '', db: '', columnType: 0xfd, flags: 0 }) as never);
   assert.deepEqual([c.type, c.primaryKey, c.numeric, c.table, c.schema], ['VAR_STRING', false, false, '', '']);

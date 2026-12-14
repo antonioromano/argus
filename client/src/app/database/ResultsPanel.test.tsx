@@ -16,7 +16,7 @@ vi.mock('../../errors/toastError.js', () => ({ toastError: mocks.toastError }));
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
 const colDef = (name: string, over: Partial<DbResultColumn> = {}): DbResultColumn => ({
-  name, type: 'VARCHAR', schema: 's', table: 't', orgName: name, primaryKey: false, numeric: false, ...over,
+  name, type: 'VARCHAR', schema: 's', table: 't', tableAlias: 't', orgName: name, primaryKey: false, numeric: false, ...over,
 });
 
 /** A store double: a snapshot the test sets, and a spy for Load more. */
@@ -180,6 +180,27 @@ describe('fullValueRequest', () => {
     expect(fullValueRequest(cols, row, 3)).toBeNull();
     expect(fullValueRequest(cols, row, 2)).toBeNull();
     expect(fullValueRequest([colDef('a'), colDef('b')], ['1', '2'], 1)).toBeNull();
+  });
+
+  it('a self-join keys each cell on its own alias’s primary key', () => {
+    // SELECT a.id, a.doc, b.id, b.doc FROM t a JOIN t b …
+    const self = [
+      colDef('id', { primaryKey: true, type: 'INT', tableAlias: 'a' }),
+      colDef('doc', { tableAlias: 'a' }),
+      colDef('id', { primaryKey: true, type: 'INT', tableAlias: 'b' }),
+      colDef('doc', { tableAlias: 'b' }),
+    ];
+    const r: DbCell[] = [1, 'first', 2, 'second'];
+    expect(fullValueRequest(self, r, 1)?.key).toEqual({ id: 1 });
+    expect(fullValueRequest(self, r, 3)?.key).toEqual({ id: 2 });
+    // SELECT a.id, b.doc FROM t a JOIN t b …: b's key is not in the result.
+    const other = [colDef('id', { primaryKey: true, type: 'INT', tableAlias: 'a' }), colDef('doc', { tableAlias: 'b' })];
+    expect(fullValueRequest(other, [1, 'second'], 1)).toBeNull();
+  });
+
+  it('is null when one key column shows up twice for the cell’s table', () => {
+    const twice = [colDef('id', { primaryKey: true, type: 'INT' }), colDef('id', { primaryKey: true, type: 'INT' }), colDef('doc')];
+    expect(fullValueRequest(twice, [1, 2, 'x'], 2)).toBeNull();
   });
 
   it('is null when the key is binary', () => {

@@ -141,6 +141,7 @@ export function toResultColumn(field: FieldPacket): DbResultColumn {
     type,
     schema: field.db ?? '',
     table: field.orgTable ?? '',
+    tableAlias: field.table ?? '',
     orgName: field.orgName ?? '',
     primaryKey: typeof field.flags === 'number' && (field.flags & PRI_KEY_FLAG) !== 0,
     numeric: NUMERIC_TYPES.has(type),

@@ -12,7 +12,7 @@ const { CellViewer } = await import('./CellViewer.js');
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
-const column: DbResultColumn = { name: 'doc', type: 'JSON', schema: 's', table: 't', orgName: 'doc', primaryKey: false, numeric: false };
+const column: DbResultColumn = { name: 'doc', type: 'JSON', schema: 's', table: 't', tableAlias: 't', orgName: 'doc', primaryKey: false, numeric: false };
 
 let container: HTMLDivElement; let root: Root;
 beforeEach(() => {
