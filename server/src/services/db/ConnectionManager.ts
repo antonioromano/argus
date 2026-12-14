@@ -54,20 +54,28 @@ export class ConnectionManager {
 
   /** Connects if needed (concurrent callers share one attempt), resets the idle timer. Rejects with DbConnectError. */
   acquire(id: string): Promise<DbPool> {
+    return this.open(id).pool;
+  }
+
+  /**
+   * acquire, plus the password the pool was opened with: `use` redacts with it,
+   * since by the time a callback fails the entry may be closed or replaced.
+   */
+  private open(id: string): { pool: Promise<DbPool>; password: string | null } {
     const existing = this.entries.get(id);
     if (existing?.pool) {
       this.arm(id, existing);
-      return Promise.resolve(existing.pool);
+      return { pool: Promise.resolve(existing.pool), password: existing.password };
     }
-    if (existing?.pending) return existing.pending;
+    if (existing?.pending) return { pool: existing.pending, password: existing.password };
 
     let opts: DbConnectOptions | null;
     try {
       opts = this.deps.resolve(id);
     } catch {
-      return Promise.reject(new DbConnectError(502, SECRET_UNAVAILABLE_MESSAGE));
+      return { pool: Promise.reject(new DbConnectError(502, SECRET_UNAVAILABLE_MESSAGE)), password: null };
     }
-    if (!opts) return Promise.reject(new DbConnectError(404, NOT_FOUND_MESSAGE));
+    if (!opts) return { pool: Promise.reject(new DbConnectError(404, NOT_FOUND_MESSAGE)), password: null };
 
     const entry: Entry = { gen: this.nextGen++, password: opts.password, pending: null, pool: null, busy: 0, timer: null };
     this.entries.set(id, entry);
@@ -90,12 +98,13 @@ export class ConnectionManager {
       this.notify();
       return pool;
     })();
-    return entry.pending;
+    return { pool: entry.pending, password: entry.password };
   }
 
   /** Wraps acquire + a callback; resets the idle timer again when the callback settles. */
   async use<T>(id: string, fn: (pool: DbPool) => Promise<T>): Promise<T> {
-    const pool = await this.acquire(id);
+    const opened = this.open(id);
+    const pool = await opened.pool;
     const entry = this.entries.get(id);
     const tracked = entry?.pool === pool ? entry : null;
     if (tracked) {
@@ -106,7 +115,7 @@ export class ConnectionManager {
       return await fn(pool);
     } catch (err) {
       if (err instanceof DbConnectError) throw err;
-      throw new DbConnectError(502, describeDbError(err, entry?.password ?? null));
+      throw new DbConnectError(502, describeDbError(err, opened.password));
     } finally {
       if (tracked) {
         tracked.busy--;

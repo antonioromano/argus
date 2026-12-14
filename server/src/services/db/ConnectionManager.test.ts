@@ -269,6 +269,21 @@ test('use: a failing callback is a 502 with redacted text and still restarts the
   assert.equal(pool.closed, 1);
 });
 
+test('use: a close between acquire and the callback error still redacts with the connect-time password', async () => {
+  const { cm, calls } = setup();
+  const p = cm.acquire('ds1');
+  await flush();
+  calls[0].d.resolve(fakePool());
+  await p;
+
+  const used = cm.use('ds1', async () => { throw new Error(`lost ${PASSWORD}`); });
+  // Runs before use's continuation: the entry is gone when the callback fails.
+  void cm.close('ds1');
+  const err = await rejection(used);
+  assert.equal(err.status, 502);
+  assert.ok(!err.message.includes(PASSWORD), err.message);
+});
+
 test('use passes a DbConnectError from acquire through unchanged', async () => {
   const { cm } = setup();
   const err = await rejection(cm.use('missing', async () => 1));

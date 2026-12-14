@@ -739,10 +739,13 @@ export async function startServer(): Promise<void> {
     });
 }
 
+const closeDbConnections = (): Promise<void> =>
+  dbWiring.connections.closeAll().catch((err) => { console.error('Failed to close database connections:', err); });
+
 export async function shutdownServer(): Promise<void> {
   updateService.stop();
-  await dbWiring.connections.closeAll();
-  await sessionManager.shutdown();
+  // Database pools close alongside the sessions, not before them; a failing close never holds up the sessions.
+  await Promise.all([closeDbConnections(), sessionManager.shutdown()]);
   await ngrokService.stop();
 }
 
@@ -751,8 +754,8 @@ export async function shutdownServer(): Promise<void> {
 // menu item.
 export async function shutdownServerStoppingAll(): Promise<void> {
   updateService.stop();
-  await dbWiring.connections.closeAll();
-  await sessionManager.stopAllAndShutdown();
+  // Database pools close alongside the sessions, not before them; a failing close never holds up the sessions.
+  await Promise.all([closeDbConnections(), sessionManager.stopAllAndShutdown()]);
   await ngrokService.stop();
 }
 
