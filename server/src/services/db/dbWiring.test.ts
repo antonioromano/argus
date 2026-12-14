@@ -194,3 +194,73 @@ test('a user cancel still sends KILL QUERY over the open metadata pool', async (
   await h.w.connections.closeAll();
   await h.w.consoles.closeAll();
 });
+
+test('beta off closes consoles, connections, then exports', async () => {
+  const h = harness();
+  const order: string[] = [];
+  const step = (name: string) => async () => {
+    order.push(`${name}:start`);
+    await new Promise((r) => setTimeout(r, 5));
+    order.push(`${name}:end`);
+  };
+  h.w.consoles.closeAll = step('consoles');
+  h.w.connections.closeAll = step('connections');
+  h.w.exports.closeAll = step('exports');
+  h.setEnabled(false);
+  await h.w.applyBeta();
+  assert.deepEqual(order, ['consoles:start', 'consoles:end', 'connections:start', 'connections:end', 'exports:start', 'exports:end']);
+  order.length = 0;
+  await h.w.closeAll(); // quit uses the same order
+  assert.deepEqual(order, ['consoles:start', 'consoles:end', 'connections:start', 'connections:end', 'exports:start', 'exports:end']);
+});
+
+test('a failing close step does not stop the later ones', async () => {
+  const h = harness();
+  const order: string[] = [];
+  h.w.consoles.closeAll = async () => { order.push('consoles'); throw new Error('boom'); };
+  h.w.connections.closeAll = async () => { order.push('connections'); };
+  h.w.exports.closeAll = async () => { order.push('exports'); };
+  await h.w.closeAll();
+  assert.deepEqual(order, ['consoles', 'connections', 'exports']);
+});
+
+test("exports uses the wiring's driver", async () => {
+  const sessionInits: unknown[] = [];
+  let saved: DbTab[] = [];
+  const statement = { dataSourceId: 'ds1', sql: 'SELECT 1', params: [] as unknown[] };
+  const driver = {
+    openPool: async (): Promise<DbPool> => ({ query: async () => [], serverVersion: () => '8.0', close: async () => {} }),
+    openSession: async (_o: DbConnectOptions, init: unknown): Promise<DbSession> => {
+      sessionInits.push(init);
+      return {
+        threadId: 1, canKill: true, serverVersion: () => '8.0', isOpen: () => true,
+        run: async (_sql, _params, sink) => { sink.columns([]); return { kind: 'rows', stopped: false }; },
+        close: async () => {}, destroy: () => {},
+      };
+    },
+  };
+  const written: string[] = [];
+  const w = createDbWiring({
+    isEnabled: () => true,
+    emitChanged: () => {},
+    driver,
+    resolve: (id) => (id === 'ds1' ? opts : null),
+    dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
+    tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
+    consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    exportHost: () => ({ pickSavePath: async (o) => `/tmp/never-written/${o.defaultName}`, reveal: () => {} }),
+    openWriter: (p) => ({
+      begin: async () => { written.push(p); }, row: async () => {}, end: async () => {}, abort: async () => {}, cutCells: () => 0,
+    }),
+  });
+  w.consoles.statementOf = () => statement;
+  const r = await w.exports.start('ds1', {
+    options: { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs' },
+    scope: 'whole', name: 'r', source: { tabId: 't1', runId: 'r1', index: 0 },
+  });
+  assert.ok(!('canceled' in r));
+  for (let i = 0; i < 50 && w.exports.status(r.id)?.state === 'running'; i++) await new Promise((res) => setTimeout(res, 2));
+  assert.equal(w.exports.status(r.id)?.state, 'done');
+  assert.deepEqual(sessionInits, [{ maxExecutionMs: 600000, readOnly: true }]);
+  assert.deepEqual(written, ['/tmp/never-written/r.csv']);
+});

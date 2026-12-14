@@ -206,6 +206,9 @@ export async function openMysqlSession(
   const destroy = () => {
     open = false;
     conn.destroy();
+    // mysql2's destroy() only ends the stream (a half-close): it keeps reading, so the server
+    // would stream the statement to its end. Drop the socket so the server sees it gone.
+    (conn as unknown as { stream?: { destroy?: () => void } }).stream?.destroy?.();
     abortRun?.(connectionGone('The session was closed.'));
   };
 
@@ -325,11 +328,50 @@ function runStatement(conn: CoreConn, a: RunArgs): Promise<DbRunOutcome> {
       }
     };
 
+    /*
+     * Rows go to the sink one at a time. A sink that answers with a Promise pauses the socket
+     * until it settles; rows mysql2 had already parsed keep arriving meanwhile and wait in
+     * `queue`, and the statement's end waits for them (`afterRows`).
+     */
+    const queue: unknown[][] = [];
+    let waiting = false;
+    let afterRows: (() => void) | null = null;
+    const pump = () => {
+      while (!waiting && !stopped && !settled && queue.length > 0) {
+        const row = queue.shift()!;
+        let answer: boolean | Promise<boolean>;
+        try {
+          answer = a.sink.row(row);
+        } catch (err) {
+          sinkError ??= err;
+          stop();
+          break;
+        }
+        if (answer instanceof Promise) {
+          waiting = true;
+          conn.pause();
+          answer.then(
+            (ok) => { waiting = false; if (ok === false) stop(); else if (!stopped && !settled) conn.resume(); pump(); },
+            (err: unknown) => { waiting = false; sinkError ??= err; stop(); pump(); },
+          );
+          return;
+        }
+        if (answer === false) stop();
+      }
+      if (stopped || settled) queue.length = 0;
+      if (!waiting && queue.length === 0 && afterRows) {
+        const then = afterRows;
+        afterRows = null;
+        then();
+      }
+    };
+
     let fieldsSeen = 0;
     let rowSet = -1; // index of the result set that reaches the sink
     let header: { affectedRows?: number; info?: string } | null = null;
 
     const stop = () => {
+      if (stopped) return;
       stopped = true;
       if (!a.canKill) {
         a.destroy(); // settles this run as stopped through the abort handle
@@ -356,7 +398,8 @@ function runStatement(conn: CoreConn, a: RunArgs): Promise<DbRunOutcome> {
         return;
       }
       if (stopped || (index ?? 0) !== rowSet) return;
-      if (!toSink(() => a.sink.row(row))) stop();
+      queue.push(row);
+      pump();
     });
     q.on('error', (err: DriverError) => {
       if (err?.fatal) a.onFatal();
@@ -364,9 +407,12 @@ function runStatement(conn: CoreConn, a: RunArgs): Promise<DbRunOutcome> {
       else settle(() => reject(redacted(err, a.password)));
     });
     q.on('end', () => {
-      if (stopped) void killing.then(stoppedOutcome);
-      else if (rowSet >= 0) settle(() => resolve({ kind: 'rows', stopped: false }));
-      else settle(() => resolve({ kind: 'ok', affectedRows: header?.affectedRows ?? 0, info: header?.info ?? '' }));
+      afterRows = () => {
+        if (stopped) void killing.then(stoppedOutcome);
+        else if (rowSet >= 0) settle(() => resolve({ kind: 'rows', stopped: false }));
+        else settle(() => resolve({ kind: 'ok', affectedRows: header?.affectedRows ?? 0, info: header?.info ?? '' }));
+      };
+      pump();
     });
   });
 }

@@ -36,8 +36,13 @@ export interface DbPool {
 /** Where one statement's rows go, in order: `columns` once (result sets only), then each row. */
 export interface DbRowSink {
   columns(cols: DbResultColumn[]): void;
-  /** Return false to stop reading; the session then kills the rest of the statement. */
-  row(values: unknown[]): boolean;
+  /**
+   * Return false to stop reading; the session then kills the rest of the statement. A Promise
+   * (an export waiting for the disk) pauses the connection until it settles: true resumes,
+   * false stops, a rejection stops and the run rejects with it. Rows already read meanwhile
+   * wait their turn, in order.
+   */
+  row(values: unknown[]): boolean | Promise<boolean>;
 }
 
 export type DbRunOutcome = { kind: 'rows'; stopped: boolean } | { kind: 'ok'; affectedRows: number; info: string };

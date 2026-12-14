@@ -293,6 +293,7 @@ function fakeCore(o: FakeCoreOpts = {}) {
     resume() { state.calls.push('resume'); },
     end(cb?: (err: Error | null) => void) { state.ended++; cb?.(null); },
     destroy() { state.destroyed++; state.calls.push('destroy'); },
+    stream: { destroy() { state.calls.push('stream.destroy'); } },
   });
   const create = (cfg: ConnectionOptions) => { state.cfg = cfg; return conn as unknown as Connection; };
   return { create, state, conn };
@@ -453,6 +454,71 @@ test('stop at the sink\'s false, then kill', async () => {
   assert.equal(s.isOpen(), true);
 });
 
+test('a sink returning a pending Promise pauses the connection and resumes once it resolves', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const seen: unknown[][] = [];
+  const gates = [deferred(), deferred()];
+  const sink: DbRowSink = {
+    columns() {},
+    row(values) { seen.push(values); const g = gates[seen.length - 1]; return g ? g.promise.then(() => true) : true; },
+  };
+  const p = s.run('SELECT n FROM big', [], sink, async () => assert.fail('no kill'));
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  q.emit('result', [1], 0);
+  assert.deepEqual(state.calls, ['pause']);
+  // Rows already parsed still arrive while paused: they wait their turn, in order.
+  q.emit('result', [2], 0);
+  q.emit('result', [3], 0);
+  q.emit('end');
+  await tick();
+  assert.deepEqual(seen, [[1]]);
+  gates[0].resolve();
+  await tick();
+  assert.deepEqual(seen, [[1], [2]]);
+  gates[1].resolve();
+  assert.deepEqual(await p, { kind: 'rows', stopped: false });
+  assert.deepEqual(seen, [[1], [2], [3]]);
+  assert.deepEqual(state.calls, ['pause', 'resume', 'pause', 'resume']);
+});
+
+test('a pending sink that settles false stops the statement with a kill', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const gate = deferred();
+  const seen: unknown[][] = [];
+  const sink: DbRowSink = { columns() {}, row(v) { seen.push(v); return gate.promise.then(() => false); } };
+  const kills: number[] = [];
+  const p = s.run('SELECT n FROM big', [], sink, async (id) => { kills.push(id); });
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  q.emit('result', [1], 0);
+  q.emit('result', [2], 0);
+  gate.resolve();
+  await tick();
+  await tick();
+  assert.deepEqual(kills, [42]);
+  q.emit('error', sqlErr(1317, 'ER_QUERY_INTERRUPTED'));
+  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.deepEqual(seen, [[1]], 'rows queued behind the stop are dropped');
+});
+
+test('a pending sink that rejects stops the statement and the run rejects with its error', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const disk = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  const sink: DbRowSink = { columns() {}, row: () => Promise.reject(disk) };
+  const p = s.run('SELECT n FROM big', [], sink, async () => {});
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  q.emit('result', [1], 0);
+  await tick();
+  await tick();
+  q.emit('error', sqlErr(1317, 'ER_QUERY_INTERRUPTED'));
+  await assert.rejects(p, (e: Error) => e === disk);
+});
+
 test('a stop whose statement ends normally (no 1317) resolves stopped, and the next statement is not killed', async () => {
   const { create, state } = fakeCore();
   const s = await openMysqlSession(opts(), init, create);
@@ -603,6 +669,15 @@ test('destroy() or close() mid-run rejects the run in flight', async () => {
     if (how === 'destroy') s.destroy(); else void s.close();
     await assert.rejects(p, (e: Error & { fatal?: boolean }) => e.fatal === true, how);
   }
+});
+
+test('destroy() drops the socket for real: mysql2\'s own destroy only half-closes it', async () => {
+  const { create, state } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  s.destroy();
+  // stream.end() alone keeps reading, so the server would run the statement to its end.
+  assert.deepEqual(state.calls.filter((c) => /destroy/.test(c)), ['destroy', 'stream.destroy']);
+  assert.equal(s.isOpen(), false);
 });
 
 test('run() after close rejects at once without sending the statement', async () => {

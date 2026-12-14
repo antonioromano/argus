@@ -217,15 +217,7 @@ export class ConsoleService {
     if (!last || !paged || !paged.hasMore || last.dataSourceId !== tab.dataSourceId) return { ok: false, error: MESSAGES.outOfDate };
     const ds = this.deps.dataSource(tab.dataSourceId);
     if (!ds) return { ok: false, error: MESSAGES.dataSourceNotFound };
-    if (!this.servable(paged)) return { ok: false, error: MESSAGES.outOfDate };
-    if (paged.ranOn) {
-      // A console statement re-runs in the session's current schema and settings: only the
-      // session it ran on, unchanged since (no reopen, no USE / SET), gives the same rows.
-      const entry = this.sessions.get(tab.id);
-      if (!entry?.session?.isOpen() || entry.gen !== paged.ranOn.gen || entry.epoch !== paged.ranOn.epoch) {
-        return { ok: false, error: MESSAGES.outOfDate };
-      }
-    }
+    if (!this.servable(paged) || !this.sameSession(tab.id, paged)) return { ok: false, error: MESSAGES.outOfDate };
 
     const active = this.begin(tab, req.runId, sink);
     setImmediate(() => { void this.executeMore(active, ds, req.index, paged, last); });
@@ -247,13 +239,17 @@ export class ConsoleService {
     }
   }
 
-  /** For export (Plan 3b): the SQL of a finished read of the tab's last run. Table tabs: unpaged (F15). */
+  /**
+   * For export (Plan 3b): the SQL of a finished read of the tab's last run. Table tabs: unpaged
+   * (F15). A console result only while its session is the one it ran on, unchanged since, the
+   * same rule as Load more.
+   */
   statementOf(tabId: string, runId: string, index: number): { dataSourceId: string; sql: string; params: unknown[] } | null {
     const last = this.last.get(tabId);
     const paged = last?.runId === runId ? last.results.get(index) : undefined;
     if (!last || !paged) return null;
     const ds = this.deps.dataSource(last.dataSourceId);
-    if (!ds || !this.servable(paged)) return null;
+    if (!ds || !this.servable(paged) || !this.sameSession(tabId, paged)) return null;
     return { dataSourceId: last.dataSourceId, sql: paged.table ? paged.table.base : paged.sql, params: paged.table ? [] : [...paged.params] };
   }
 
@@ -287,6 +283,17 @@ export class ConsoleService {
     // Classified again at serve time. A read is the one kind that a read-only source and a prod
     // source (as they are now, after any edit since the run) both allow without asking.
     return classifyStatement(paged.sql) === 'read';
+  }
+
+  /**
+   * A console statement re-runs in the session's current schema and settings: only the session
+   * it ran on, unchanged since (no reopen, no USE / SET), gives the same rows. A table tab's
+   * SELECT names its schema, so any session serves it.
+   */
+  private sameSession(tabId: string, paged: Paged): boolean {
+    if (!paged.ranOn) return true;
+    const entry = this.sessions.get(tabId);
+    return !!entry?.session?.isOpen() && entry.gen === paged.ranOn.gen && entry.epoch === paged.ranOn.epoch;
   }
 
   private begin(tab: DbTab, runId: string, sink: DbResultSink): Active {

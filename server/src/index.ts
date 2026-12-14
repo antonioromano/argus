@@ -37,6 +37,7 @@ import { DataSourceStore } from './persistence/DataSourceStore.js';
 import { testConnection } from './services/db/testConnection.js';
 import { mysqlDriver } from './services/db/drivers/mysql.js';
 import { createDbWiring } from './services/db/dbWiring.js';
+import type { DbExportHost } from './services/db/export/ExportService.js';
 import { connectOptionsFor } from './services/db/connectOptions.js';
 import { DbTabStore } from './persistence/DbTabStore.js';
 import { DbConsoleStore } from './persistence/DbConsoleStore.js';
@@ -116,6 +117,13 @@ export function setPickFolderFn(fn: () => Promise<string | null>): void {
   _filesystemOptions.pickFolder = fn;
 }
 
+// Databases export: the save dialog and Reveal in Finder, injected by Electron main (same
+// pattern as setPickFolderFn). The only source of an export path; without it exports are 501.
+let _dbExportHost: DbExportHost | undefined;
+export function setDbExportHost(host: DbExportHost): void {
+  _dbExportHost = host;
+}
+
 // Before anything spawns: an Argus started from a Claude Code terminal must not
 // pass that session's markers to its own agents (see scrubParentAgentEnv).
 const scrubbedEnv = scrubParentAgentEnv();
@@ -186,7 +194,7 @@ function applyConfig(cfg: AppConfig): void {
   sessionManager.setWorktreeLifecycleEnabled(isBetaEnabled(cfg, 'betaWorktreeLifecycle'));
   sessionManager.setActivityTimelineEnabled(isBetaEnabled(cfg, 'betaActivityTimeline'));
   sessionManager.setUsageMeterConfig({ enabled: cfg.showUsageMeter !== false, plan: isPlanPartOn(cfg) });
-  // Beta Databases switched off: close every pool and console session now, not after the idle timeout.
+  // Beta Databases switched off: close every console session, pool and export now, not after the idle timeout.
   void dbWiring.applyBeta().catch((err) => console.error('[db] closing pools failed:', err));
 }
 
@@ -598,6 +606,7 @@ const dbWiring = createDbWiring({
   dataSource: (id) => dataSourceService.get(id),
   tabStore: new DbTabStore(path.join(dataDir, 'dbtabs.json')),
   consoleStore: new DbConsoleStore(path.join(dataDir, 'dbconsoles.json')),
+  exportHost: () => _dbExportHost,
 });
 app.use('/api/databases', createDatabaseRoutes({
   isEnabled: isDatabaseEnabled,
@@ -608,6 +617,7 @@ app.use('/api/databases', createDatabaseRoutes({
   tabs: dbWiring.tabs,
   consoleText: dbWiring.consoleText,
   consoles: dbWiring.consoles,
+  exports: dbWiring.exports,
   onDataSourcesChanged: dbWiring.notifyChanged,
 }));
 // Pass the mutable options object directly so the filesystem route reads the current
@@ -758,13 +768,9 @@ export async function startServer(): Promise<void> {
     });
 }
 
-// Pools and console sessions close concurrently; each catches its own failure so neither holds up quit.
-const closeDbConnections = async (): Promise<void> => {
-  await Promise.all([
-    dbWiring.connections.closeAll().catch((err) => { console.error('Failed to close database connections:', err); }),
-    dbWiring.consoles.closeAll().catch((err) => { console.error('Failed to close database consoles:', err); }),
-  ]);
-};
+// Consoles, then pools, then exports (ruling G5; see createDbWiring's closeAll). Each step
+// logs its own failure, so none holds up quit.
+const closeDbConnections = (): Promise<void> => dbWiring.closeAll();
 
 export async function shutdownServer(): Promise<void> {
   updateService.stop();

@@ -6,7 +6,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import ExcelJS from 'exceljs';
 import type { DbExportOptions, DbResultColumn } from '@argus/shared';
-import { openWriter, XLSX_MAX_ROWS, type ExportValue } from './writers.js';
+import { openWriter, XLSX_MAX_ROWS, XLSX_MAX_CELL_CHARS, type ExportValue } from './writers.js';
 
 /*
  * The fixture pins Copy (client/src/app/database/copyFormats.ts) and these writers to the same
@@ -123,6 +123,39 @@ describe('xlsx', () => {
     await wb.xlsx.readFile(file);
     assert.equal(wb.worksheets[0]!.getRow(1).getCell(1).value, 'NULL');
     assert.equal(wb.worksheets[0]!.rowCount, 1);
+  });
+
+  it('cuts values longer than Excel\'s 32,767-character cell limit and counts them', async () => {
+    assert.equal(XLSX_MAX_CELL_CHARS, 32767);
+    const file = path.join(dir, 'cut.xlsx');
+    const w = openWriter(file, opts({ format: 'xlsx' }));
+    const long = 'x'.repeat(40000);
+    // A surrogate pair straddling the limit is dropped whole, never split.
+    const emoji = 'y'.repeat(32766) + '\u{1F600}';
+    await w.begin([col('a'), col('b')]);
+    await w.row([long, 'short']);
+    await w.row([emoji, Buffer.alloc(20000)]);
+    await w.row(['x'.repeat(32767), null]);
+    await w.end();
+    assert.equal(w.cutCells(), 3);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(file);
+    const sheet = wb.worksheets[0]!;
+    assert.equal(sheet.getRow(2).getCell(1).value, 'x'.repeat(32767));
+    assert.equal(sheet.getRow(2).getCell(2).value, 'short');
+    assert.equal(sheet.getRow(3).getCell(1).value, 'y'.repeat(32766));
+    assert.equal(String(sheet.getRow(3).getCell(2).value).length, 32767);
+    assert.equal(sheet.getRow(4).getCell(1).value, 'x'.repeat(32767));
+  });
+
+  it('text formats never cut', async () => {
+    const file = path.join(dir, 'nocut.csv');
+    const w = openWriter(file, opts());
+    await w.begin([col('a')]);
+    await w.row(['x'.repeat(40000)]);
+    await w.end();
+    assert.equal(w.cutCells(), 0);
+    assert.equal((await readFile(file, 'utf8')).length, 'a\n'.length + 40000 + 1);
   });
 
   it('the row cap rejects the row past it', async () => {

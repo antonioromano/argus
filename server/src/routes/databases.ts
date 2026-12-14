@@ -1,4 +1,4 @@
-import { Router, type Response } from 'express';
+import express, { Router, type Response } from 'express';
 import type {
   DataSource, DataSourceInput, DataSourceListResponse, DbCellRequest, DbConnectionState, DbObjectKind, DbOpenTabRequest,
   DbWorkspace, TestConnectionResult,
@@ -15,6 +15,7 @@ import * as realIntrospect from '../services/db/introspect.js';
 import type { ConsoleTextService } from '../services/db/ConsoleTextService.js';
 import type { ConsoleService } from '../services/db/ConsoleService.js';
 import { fetchCellValue, type CellLookup } from '../services/db/cellValue.js';
+import { ExportError, type ExportService } from '../services/db/export/ExportService.js';
 
 /** Beta Databases wiring. `isEnabled` false → every route 404s. */
 export interface DatabaseRouteDeps {
@@ -28,6 +29,8 @@ export interface DatabaseRouteDeps {
   consoleText: Pick<ConsoleTextService, 'ready' | 'get' | 'save' | 'claim' | 'owners' | 'remove' | 'sweep'>;
   /** Console / table-tab sessions: closed with their tab, and when their data source changes or goes. */
   consoles: Pick<ConsoleService, 'closeTab' | 'closeForDataSource'>;
+  /** Exports to a file: stopped (file removed) when their data source changes or goes. */
+  exports: Pick<ExportService, 'start' | 'status' | 'cancel' | 'reveal' | 'closeForDataSource'>;
   /** Defaults to `services/db/introspect`; tests pass fakes. */
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   /** After a successful create / update / delete; production wires the gated `db:changed`. */
@@ -74,6 +77,36 @@ function parseOffset(raw: unknown): number | null {
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
+/** `POST /:id/exports` carries the rows it writes; the app-wide parser skips it (bodyParsers SELF_PARSED). */
+export const EXPORT_BODY_LIMIT = '32mb';
+const EXPORT_NOT_FOUND = 'Export not found.';
+
+/** Canonical JSON: keys sorted, undefined dropped, so two equal objects compare equal as text. */
+function canonical(v: unknown): string {
+  const sort = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(sort);
+    if (x && typeof x === 'object') {
+      return Object.fromEntries(Object.entries(x as Record<string, unknown>)
+        .filter(([, val]) => val !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => [k, sort(val)]));
+    }
+    return x;
+  };
+  return JSON.stringify(sort(v) ?? null);
+}
+
+/**
+ * Does an update change what the open pool, console sessions and exports were made for (ruling
+ * G13)? The target and its options, the SSH hop, read-only, or a password / passphrase in the
+ * body (any value, '' included). Name and color never close anything.
+ */
+export function needsReconnect(before: DataSource, after: DataSource, body: DataSourceInput): boolean {
+  const carries = (k: 'password' | 'sshPassphrase') => !!body && typeof body === 'object' && Object.hasOwn(body, k);
+  return before.engine !== after.engine || before.host !== after.host || before.port !== after.port
+    || before.user !== after.user || (before.database ?? null) !== (after.database ?? null)
+    || canonical(before.options) !== canonical(after.options) || canonical(before.ssh) !== canonical(after.ssh)
+    || before.readOnly !== after.readOnly || carries('password') || carries('sshPassphrase');
+}
+
 /** A `DbConnectError` → its status and safe message; anything else is rethrown (generic 500). */
 function sendDbError(res: Response, err: unknown): void {
   if (!(err instanceof DbConnectError)) throw err;
@@ -102,7 +135,7 @@ function sameTarget(a: DataSource, b: DataSource): boolean {
  */
 export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   const router = Router();
-  const { service, connections, tabs, consoleText, consoles } = deps;
+  const { service, connections, tabs, consoleText, consoles, exports } = deps;
   const introspect = deps.introspect ?? realIntrospect;
   const dataSourcesChanged = () => deps.onDataSourcesChanged?.();
   /** The saved data source for a route id, or a 404 already sent. */
@@ -240,6 +273,32 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     res.status(204).end();
   });
 
+  // Exports, by id: progress is polled; Reveal goes by id, so no path ever reaches the renderer.
+  router.get('/exports/:exportId', (req, res) => {
+    const status = ID_RE.test(req.params.exportId) ? exports.status(req.params.exportId) : null;
+    if (!status) {
+      res.status(404).json({ error: EXPORT_NOT_FOUND });
+      return;
+    }
+    res.json(status);
+  });
+
+  router.delete('/exports/:exportId', asyncHandler(async (req, res) => {
+    if (!ID_RE.test(req.params.exportId) || !(await exports.cancel(req.params.exportId))) {
+      res.status(404).json({ error: EXPORT_NOT_FOUND });
+      return;
+    }
+    res.status(204).end();
+  }));
+
+  router.post('/exports/:exportId/reveal', (req, res) => {
+    if (!ID_RE.test(req.params.exportId) || !exports.reveal(req.params.exportId)) {
+      res.status(404).json({ error: EXPORT_NOT_FOUND });
+      return;
+    }
+    res.status(204).end();
+  });
+
   router.post('/test', asyncHandler(async (req, res) => {
     const body = (req.body ?? {}) as Partial<DataSourceInput> & { id?: unknown };
     // Explicit field list: unknown body fields never reach the driver.
@@ -275,14 +334,18 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(404).json({ error: 'Data source not found.' });
       return;
     }
+    const before = service.get(req.params.id);
     const r = await service.update(req.params.id, req.body);
     if (!r.ok) {
       res.status(r.status).json({ error: r.error });
       return;
     }
-    // The open pool and sessions were made for the old target, password and
-    // read-only setting: a session must never outlive a readOnly turned on.
-    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id)]);
+    // The open pool, sessions and exports were made for the old target, password and read-only
+    // setting: a session must never outlive a readOnly turned on. A rename or recolor keeps them.
+    if (!before || needsReconnect(before, r.dataSource, req.body as DataSourceInput)) {
+      const id = req.params.id;
+      await Promise.all([connections.close(id), consoles.closeForDataSource(id), exports.closeForDataSource(id)]);
+    }
     dataSourcesChanged();
     res.json(r.dataSource);
   }));
@@ -292,7 +355,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(404).json({ error: 'Data source not found.' });
       return;
     }
-    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id)]);
+    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id), exports.closeForDataSource(req.params.id)]);
     await removeTabsOf(req.params.id);
     dataSourcesChanged();
     res.status(204).end();
@@ -324,8 +387,22 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       res.status(404).json({ error: NOT_FOUND });
       return;
     }
-    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id)]);
+    await Promise.all([connections.close(req.params.id), consoles.closeForDataSource(req.params.id), exports.closeForDataSource(req.params.id)]);
     res.status(204).end();
+  }));
+
+  // Export to a file chosen in the save dialog (Electron main). Its own body limit: the rows
+  // scope carries the loaded rows. Answers 201 with the status as soon as writing begins.
+  router.post('/:id/exports', express.json({ limit: EXPORT_BODY_LIMIT }), asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!known(res, id)) return;
+    try {
+      const r = await exports.start(id, req.body);
+      res.status('canceled' in r ? 200 : 201).json(r);
+    } catch (err) {
+      if (!(err instanceof ExportError)) throw err;
+      res.status(err.status).json(err.confirm ? { error: err.message, confirm: true } : { error: err.message });
+    }
   }));
 
   // Explorer reads. All go through connections.use (never acquire) so the idle

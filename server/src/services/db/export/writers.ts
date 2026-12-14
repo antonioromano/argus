@@ -9,6 +9,8 @@ import { quoteIdent } from '../classify.js';
 /** Excel's 1,048,576 rows, less the header row. */
 export const XLSX_MAX_ROWS = 1048575;
 export const XLSX_TOO_MANY_ROWS = 'XLSX holds at most 1,048,575 rows. Export as CSV instead.';
+/** Excel's cell limit; a longer value makes Excel report the file as damaged, so it is cut. */
+export const XLSX_MAX_CELL_CHARS = 32767;
 
 /** A full cell value as the export gets it: binary as a Buffer, never a 64 KB preview. */
 export type ExportValue = string | number | null | Buffer;
@@ -19,6 +21,8 @@ export interface ExportWriter {
   end(): Promise<void>;
   /** Stops writing and removes the file, finished or not. */
   abort(): Promise<void>;
+  /** Values cut to fit the format's cell limit so far (XLSX only; 0 for the text formats). */
+  cutCells(): number;
 }
 
 /*
@@ -209,6 +213,10 @@ class TextWriter implements ExportWriter {
     await discard(this.stream, this.path);
   }
 
+  cutCells(): number {
+    return 0;
+  }
+
   private async write(chunk: string): Promise<void> {
     this.throwIfFailed();
     if (chunk === '') return;
@@ -230,6 +238,7 @@ class XlsxWriter implements ExportWriter {
   private readonly internals: WorkbookInternals;
   private sheet: ExcelJS.Worksheet | null = null;
   private rows = 0;
+  private cut = 0;
   private failure: Error | null = null;
   private map: ((v: ExportValue) => ExportValue)[] = [];
 
@@ -259,7 +268,12 @@ class XlsxWriter implements ExportWriter {
     this.sheet.addRow(cells.map((v, i) => {
       const value = this.map[i] ? this.map[i](v) : v;
       if (value === null) return nullValue;
-      return Buffer.isBuffer(value) ? binaryText(value) : value;
+      const cell = Buffer.isBuffer(value) ? binaryText(value) : value;
+      if (typeof cell !== 'string' || cell.length <= XLSX_MAX_CELL_CHARS) return cell;
+      this.cut++;
+      // Back off a high surrogate so a character is never split in half.
+      const end = /[\uD800-\uDBFF]/.test(cell[XLSX_MAX_CELL_CHARS - 1]) ? XLSX_MAX_CELL_CHARS - 1 : XLSX_MAX_CELL_CHARS;
+      return cell.slice(0, end);
     })).commit();
     const { stream } = this.internals;
     if (stream.writableNeedDrain) await once(stream, 'drain');
@@ -275,6 +289,10 @@ class XlsxWriter implements ExportWriter {
   async abort(): Promise<void> {
     try { this.internals.zip.abort(); } catch { /* already finished */ }
     await discard(this.internals.stream, this.path);
+  }
+
+  cutCells(): number {
+    return this.cut;
   }
 
   private throwIfFailed(): void {

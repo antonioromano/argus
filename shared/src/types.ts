@@ -2277,3 +2277,22 @@ export type DbExportFormat = 'csv' | 'tsv' | 'json' | 'jsonl' | 'sql' | 'markdow
  * as `YYYY-MM-DDTHH:MM:SS[.fff]` (no zone added).
  */
 export interface DbExportOptions { format: DbExportFormat; delimiter: string; quote: string; headers: boolean; nullAs: 'empty' | 'NULL'; dates: 'asIs' | 'iso' }
+/** 'rows' = the selection or the loaded rows, sent in the body; 'whole' = the statement run again on the server. */
+export type DbExportScope = 'rows' | 'whole';
+export interface DbExportRequest {
+  options: DbExportOptions; scope: DbExportScope; confirmed?: boolean;
+  /** Suggested file name without extension, e.g. the table or "result". */
+  name: string;
+  /** scope 'rows' */ columns?: DbResultColumn[]; rows?: DbCell[][];
+  /** scope 'whole' */ source?: { tabId: string; runId: string; index: number };
+}
+/**
+ * An export's progress. `fileName` is the base name only: no path ever reaches the renderer.
+ * `truncatedCells`: values written as their 64 KB preview (their full value couldn't be read).
+ * `cutCells` / `warning`: XLSX values cut to Excel's 32,767-character cell limit.
+ */
+export interface DbExportStatus {
+  id: string; state: 'running' | 'done' | 'error' | 'cancelled'; rows: number; fileName: string;
+  error?: string; truncatedCells?: number; cutCells?: number; warning?: string;
+}
+export type DbExportStart = { canceled: true } | DbExportStatus;

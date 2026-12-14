@@ -15,6 +15,12 @@ import { ConsoleTextService } from '../services/db/ConsoleTextService.js';
 import type { DbConsoleStore } from '../persistence/DbConsoleStore.js';
 import { CONSOLE_TEXT_MAX_BYTES, FULL_VALUE_MAX_BYTES } from '../services/db/limits.js';
 import { createDbRendererGate, DB_SECRET_HEADER, RENDERER_ONLY } from '../middleware/dbRendererGate.js';
+import { mkdtemp, readFile, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import path from 'path';
+import type { DbExportOptions, DbExportRequest, DbExportStatus } from '@argus/shared';
+import { ExportService, type DbExportHost } from '../services/db/export/ExportService.js';
+import type { DbSession, DbSessionInit } from '../services/db/drivers/types.js';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
@@ -113,6 +119,38 @@ const introspect = {
   describeTable: async (_p: DbPool, schema: string, table: string) => { introspected.push({ fn: 'describeTable', args: [schema, table] }); return tableDetail as never; },
 };
 
+// Exports: a real ExportService over a fake driver; files go to a temp dir the fake host "picks".
+let exportDir = '';
+let exportHost: DbExportHost | undefined;
+let picked: string[] = [];
+let revealedPaths: string[] = [];
+let exportStatement: { dataSourceId: string; sql: string; params: unknown[] } | null = null;
+let exportSessions: DbSessionInit[] = [];
+let exportCalls: string[] = [];
+const exportSession = (): DbSession => ({
+  threadId: 9, canKill: true, serverVersion: () => '8.0', isOpen: () => true,
+  run: async (_sql, _params, sink) => {
+    sink.columns([{ name: 'n', type: 'LONG', schema: 'app', table: 't', tableAlias: 't', orgName: 'n', primaryKey: false, numeric: true }]);
+    for (const n of [1, 2]) await sink.row([n]);
+    return { kind: 'rows', stopped: false };
+  },
+  close: async () => {}, destroy: () => {},
+});
+const newExports = () => new ExportService({
+  driver: { openSession: async (_o, init) => { exportSessions.push(init); return exportSession(); } },
+  resolve,
+  dataSource: (id) => service.get(id),
+  host: () => exportHost,
+  statementOf: () => exportStatement,
+  fetchCell: async () => null,
+  kill: async () => {},
+});
+let exportSvc = newExports();
+const fakeHost = (): DbExportHost => ({
+  pickSavePath: async ({ defaultName }) => { picked.push(defaultName); return path.join(exportDir, defaultName); },
+  reveal: (p) => { revealedPaths.push(p); },
+});
+
 let server: Server;
 let base: string;
 
@@ -153,13 +191,24 @@ before(async () => {
       closeTab: async (id) => { consoleCalls.push(`closeTab:${id}`); },
       closeForDataSource: async (id) => { consoleCalls.push(`closeForDataSource:${id}`); },
     },
+    exports: {
+      start: (id, b) => { exportCalls.push(`start:${id}`); return exportSvc.start(id, b); },
+      status: (id) => exportSvc.status(id),
+      cancel: (id) => exportSvc.cancel(id),
+      reveal: (id) => exportSvc.reveal(id),
+      closeForDataSource: async (id) => { exportCalls.push(`closeForDataSource:${id}`); await exportSvc.closeForDataSource(id); },
+    },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
   }));
+  exportDir = await mkdtemp(path.join(tmpdir(), 'argus-export-route-'));
   server = await new Promise<Server>((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/databases`;
 });
-after(async () => { await new Promise<void>((r) => server.close(() => r())); });
+after(async () => {
+  await new Promise<void>((r) => server.close(() => r()));
+  await rm(exportDir, { recursive: true, force: true });
+});
 beforeEach(async () => {
   enabled = true; items = []; tested = []; stored = {};
   await connections.closeAll();
@@ -167,6 +216,9 @@ beforeEach(async () => {
   tabSvc = newTabs(); removedFor = []; introspected = []; dsChanged = 0;
   consoleDisk = {}; consoleText = newConsoleText(); consoleCalls = []; poolAnswers = []; poolQueries = [];
   tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null }], indexes: [], foreignKeys: [] };
+  await exportSvc.closeAll();
+  exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = [];
+  exportStatement = { dataSourceId: 'abc', sql: 'SELECT n FROM app.t', params: [] };
 });
 
 /** A request as the Argus window sends it: carries the renderer secret unless `withSecret` is false. */
@@ -186,6 +238,8 @@ const ROUTES: Array<[string, string, unknown?]> = [
   ['GET', '/consoles/t1'], ['PUT', '/consoles/t1', { windowId: 'w1', text: 'x' }],
   ['POST', '/consoles/t1/claim', { windowId: 'w1' }],
   ['POST', '/abc/cell', { schema: 'app', table: 't1', column: 'c', key: { id: 1 } }],
+  ['POST', '/abc/exports', { options: { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs' }, scope: 'whole', name: 'r', source: { tabId: 't1', runId: 'r1', index: 0 } }],
+  ['GET', '/exports/e1'], ['DELETE', '/exports/e1'], ['POST', '/exports/e1/reveal'],
 ];
 
 test('flag off → 404 on every route', async () => {
@@ -227,6 +281,8 @@ test('every route refuses a request without the renderer secret', async () => {
   assert.deepEqual(consoleCalls, []);
   assert.equal(poolQueries.length, 0);
   assert.equal(dsChanged, 0, 'no db:changed');
+  assert.deepEqual(exportCalls, [], 'no export started or closed');
+  assert.deepEqual(picked, [], 'no save dialog');
 });
 
 test('exposure is checked before the renderer gate', async () => {
@@ -808,4 +864,153 @@ test('POST /:id/cell: a query error is a 502 without the password', async () => 
   } finally {
     fakePool.query = orig;
   }
+});
+
+// ---- Export (Plan 3b Task 4) ----
+
+const exportOptions = (over: Partial<DbExportOptions> = {}): DbExportOptions => ({
+  format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', ...over,
+});
+const textCol = (name: string) => ({ name, type: 'VAR_STRING', schema: 'app', table: 't', tableAlias: 't', orgName: name, primaryKey: false, numeric: false });
+const rowsExport = (over: Partial<DbExportRequest> = {}): DbExportRequest => ({
+  options: exportOptions(), scope: 'rows', name: 'users', columns: [textCol('a'), textCol('b')], rows: [['x', null], ['y,z', '1']], ...over,
+});
+const wholeExport = (over: Partial<DbExportRequest> = {}): DbExportRequest => ({
+  options: exportOptions(), scope: 'whole', name: 'result', source: { tabId: 'tab-1', runId: 'r1', index: 0 }, ...over,
+});
+const finishedExport = async (id: string): Promise<DbExportStatus> => {
+  for (let i = 0; i < 500; i++) {
+    const st = (await (await call('GET', `/exports/${id}`)).json()) as DbExportStatus;
+    if (st.state !== 'running') return st;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error('export never finished');
+};
+
+test('POST /:id/exports writes the sent rows to the picked file; status, reveal and delete go by id', async () => {
+  saved();
+  const res = await call('POST', '/abc/exports', rowsExport());
+  assert.equal(res.status, 201);
+  const st = (await res.json()) as DbExportStatus;
+  assert.equal(st.fileName, 'users.csv');
+  assert.deepEqual(picked, ['users.csv']);
+  const done = await finishedExport(st.id);
+  assert.equal(done.state, 'done');
+  assert.equal(done.rows, 2);
+  assert.ok(!JSON.stringify(done).includes(exportDir), 'no path in a status');
+  assert.equal(await readFile(path.join(exportDir, 'users.csv'), 'utf8'), 'a,b\nx,\n"y,z",1\n');
+  assert.equal((await call('POST', `/exports/${st.id}/reveal`)).status, 204);
+  assert.deepEqual(revealedPaths, [path.join(exportDir, 'users.csv')]);
+  assert.equal((await call('DELETE', `/exports/${st.id}`)).status, 204);
+  assert.equal((await call('GET', '/exports/nope')).status, 404);
+  assert.equal((await call('POST', '/exports/nope/reveal')).status, 404);
+  assert.equal((await call('DELETE', '/exports/nope')).status, 404);
+});
+
+test('POST /:id/exports: a cancelled dialog is 200 { canceled: true }', async () => {
+  saved();
+  exportHost = { pickSavePath: async () => null, reveal: () => {} };
+  const res = await call('POST', '/abc/exports', rowsExport());
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { canceled: true });
+});
+
+test('whole export runs on a READ ONLY session and writes every row', async () => {
+  saved('abc', { readOnly: false });
+  const res = await call('POST', '/abc/exports', wholeExport());
+  assert.equal(res.status, 201);
+  const done = await finishedExport(((await res.json()) as DbExportStatus).id);
+  assert.equal(done.state, 'done');
+  assert.equal(done.rows, 2);
+  assert.deepEqual(exportSessions, [{ maxExecutionMs: 600000, readOnly: true }]);
+  assert.equal(await readFile(path.join(exportDir, 'result.csv'), 'utf8'), 'n\n1\n2\n');
+});
+
+test('whole export of a prod source without confirmed → 409 confirm; with it → 201', async () => {
+  saved('abc', { color: 'prod' });
+  const res = await call('POST', '/abc/exports', wholeExport());
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { error: 'Confirm the export first.', confirm: true });
+  assert.deepEqual(picked, []);
+  assert.equal((await call('POST', '/abc/exports', wholeExport({ confirmed: true }))).status, 201);
+});
+
+test('whole export of a result that is out of date → 409', async () => {
+  saved();
+  exportStatement = null;
+  const res = await call('POST', '/abc/exports', wholeExport());
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { error: 'This result is out of date. Run it again.' });
+});
+
+test('export without the Argus app host → 501', async () => {
+  saved();
+  exportHost = undefined;
+  const res = await call('POST', '/abc/exports', rowsExport());
+  assert.equal(res.status, 501);
+  assert.deepEqual(await res.json(), { error: 'Export needs the Argus app.' });
+});
+
+test('export: bad delimiter or shape → 400, unknown data source → 404, before any dialog', async () => {
+  saved();
+  const bad = await call('POST', '/abc/exports', rowsExport({ options: exportOptions({ delimiter: ',,' }) }));
+  assert.equal(bad.status, 400);
+  assert.deepEqual(await bad.json(), { error: 'The delimiter and the quote must each be one character, not a line break, and different from each other.' });
+  assert.equal((await call('POST', '/abc/exports', rowsExport({ rows: [['only one cell']] }))).status, 400);
+  assert.equal((await call('POST', '/abc/exports', { ...rowsExport(), scope: 'all' })).status, 400);
+  assert.equal((await call('POST', '/zzz/exports', rowsExport())).status, 404);
+  assert.deepEqual(picked, []);
+});
+
+test('POST /:id/exports accepts a body over the app-wide 1 MB limit', async () => {
+  saved();
+  const big = 'x'.repeat(2 * 1024 * 1024);
+  const res = await call('POST', '/abc/exports', rowsExport({ rows: [[big, null]] }));
+  assert.equal(res.status, 201);
+  assert.equal((await finishedExport(((await res.json()) as DbExportStatus).id)).state, 'done');
+  // Every other route keeps the 1 MB default.
+  assert.equal((await call('PUT', '/consoles/t1', { windowId: 'w1', text: big })).status, 413);
+});
+
+test('PUT only reconnects for connection fields', async () => {
+  saved();
+  for (const change of [{ name: 'Renamed' }, { color: 'prod' as const }]) {
+    closedIds = []; consoleCalls = []; exportCalls = []; dsChanged = 0;
+    const res = await call('PUT', '/abc', input(change));
+    assert.equal(res.status, 200);
+    assert.deepEqual(closedIds, [], JSON.stringify(change));
+    assert.deepEqual(consoleCalls, []);
+    assert.deepEqual(exportCalls, []);
+    assert.equal(dsChanged, 1, 'db:changed is emitted either way');
+  }
+  for (const change of [{ host: 'other.local' }, { readOnly: false }, { password: '' }, { sshPassphrase: 'p' }, { options: { tls: 'off' as const } }, { port: 3307 }]) {
+    items = []; saved();
+    closedIds = []; consoleCalls = []; exportCalls = []; dsChanged = 0;
+    const res = await call('PUT', '/abc', input(change));
+    assert.equal(res.status, 200, JSON.stringify(change));
+    assert.deepEqual(closedIds, ['abc'], JSON.stringify(change));
+    assert.deepEqual(consoleCalls, ['closeForDataSource:abc']);
+    assert.deepEqual(exportCalls, ['closeForDataSource:abc']);
+    assert.equal(dsChanged, 1);
+  }
+});
+
+test('needsReconnect compares options and ssh deeply', async () => {
+  const { needsReconnect } = await import('./databases.js');
+  const ds = { id: 'a', ...input({ ssh: { host: 'b', port: 22, user: 'u', keyPath: '/k' }, options: { tls: 'verify', connectTimeoutMs: 5000 } }) };
+  const same = { ...ds, ssh: { keyPath: '/k', user: 'u', port: 22, host: 'b' }, options: { connectTimeoutMs: 5000, tls: 'verify' as const } };
+  assert.equal(needsReconnect(ds, same, input()), false);
+  assert.equal(needsReconnect(ds, { ...ds, name: 'x', color: 'prod' }, input()), false);
+  assert.equal(needsReconnect(ds, { ...ds, ssh: { ...ds.ssh!, port: 2222 } }, input()), true);
+  assert.equal(needsReconnect(ds, { ...ds, database: 'other' }, input()), true);
+  assert.equal(needsReconnect(ds, { ...ds, user: 'v' }, input()), true);
+  assert.equal(needsReconnect(ds, ds, input({ password: 'new' })), true);
+});
+
+test('delete and disconnect close the data source\'s exports', async () => {
+  saved();
+  assert.equal((await call('POST', '/abc/disconnect')).status, 204);
+  assert.deepEqual(exportCalls, ['closeForDataSource:abc']);
+  assert.equal((await call('DELETE', '/abc')).status, 204);
+  assert.deepEqual(exportCalls, ['closeForDataSource:abc', 'closeForDataSource:abc']);
 });

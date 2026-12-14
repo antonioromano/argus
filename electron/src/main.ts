@@ -39,6 +39,7 @@ import { appEnvironment, appInfo, readBuildStamp, type AppFacts } from './appInf
 import { DOCS_URL, REPO_URL, buildIssueUrl } from './helpLinks.js';
 import { createLogRing, installConsoleCapture, readTail } from './logRing.js';
 import { mintDbRendererSecret, answerDbRendererSecret } from './dbRendererSecret.js';
+import { createDialogQueue, dbExportDialogOptions } from './dbExport.js';
 
 // The warn/error tail behind Help → Copy Diagnostics. Installed before the
 // server is imported so its warnings land here too (it logs to a stdout a
@@ -1284,6 +1285,19 @@ async function main() {
       .then((result) => (result.canceled ? null : (result.filePaths[0] ?? null)))
       .finally(() => { pickInFlight = null; });
     return pickInFlight;
+  });
+
+  // Databases export: the server asks for a path here, never the renderer. One dialog at a
+  // time; each export gets its own answer. Reveal is driven by an export id on the server.
+  const exportDialogs = createDialogQueue();
+  server.setDbExportHost({
+    pickSavePath: (o: { defaultName: string; extension: string }): Promise<string | null> => exportDialogs(async () => {
+      const opts = dbExportDialogOptions(o.defaultName, o.extension, app.getPath('documents'));
+      const win = BrowserWindow.getFocusedWindow();
+      const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+      return r.canceled ? null : (r.filePath ?? null);
+    }),
+    reveal: (p: string): void => { shell.showItemInFolder(p); },
   });
 
   // Inject brew-based self-update so the in-app "Update now" button works in the desktop app.

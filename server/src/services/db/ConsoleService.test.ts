@@ -625,10 +625,11 @@ test('idle close after idleMs, never while a run is active', async () => {
 test('statementOf: a finished read of the last run; null otherwise', async () => {
   const h = setup();
   const s = sink();
-  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n', 'UPDATE t SET a = 1'] }, s);
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n', 'SELECT m'] }, s);
   await until(ended(s));
   assert.deepEqual(h.svc.statementOf('c1', 'r1', 0), { dataSourceId: 'ds1', sql: 'SELECT n', params: [] });
-  assert.equal(h.svc.statementOf('c1', 'r1', 1), null);
+  assert.deepEqual(h.svc.statementOf('c1', 'r1', 1), { dataSourceId: 'ds1', sql: 'SELECT m', params: [] });
+  assert.equal(h.svc.statementOf('c1', 'r1', 2), null);
   assert.equal(h.svc.statementOf('c1', 'old', 0), null);
   assert.equal(h.svc.statementOf('nope', 'r1', 0), null);
 });
@@ -732,6 +733,38 @@ test('Load more is out of date once the session was reopened or changed by USE /
     await until(ended(e));
     assert.deepEqual(await u.svc.fetchMore({ tabId: 'c1', runId: 'r1', index: 0 }, sink()), { ok: false, error: MESSAGES.outOfDate }, later);
   }
+});
+
+test('statementOf (whole export) is null once the console session was reopened or changed by USE / SET', async () => {
+  const h = setup({ idleMs: 20 });
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG'] }, s);
+  await until(ended(s));
+  assert.deepEqual(h.svc.statementOf('c1', 'r1', 0), { dataSourceId: 'ds1', sql: 'SELECT BIG', params: [] });
+  await until(() => h.sessions[0].closed === 1);
+  assert.equal(h.svc.statementOf('c1', 'r1', 0), null, 'idle close');
+
+  const lost = setup();
+  const l = sink();
+  await lost.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG', 'SELECT LOST'] }, l);
+  await until(ended(l));
+  assert.equal(lost.svc.statementOf('c1', 'r1', 0), null, 'lost session');
+
+  for (const later of ['USE other', 'SET @x = 1', 'UPDATE t SET a = 1']) {
+    const u = setup();
+    const e = sink();
+    await u.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT BIG', later] }, e);
+    await until(ended(e));
+    assert.equal(u.svc.statementOf('c1', 'r1', 0), null, later);
+  }
+
+  // A table tab's SELECT names its schema: still served after an idle close.
+  const t = setup({ idleMs: 20 });
+  const ts = sink();
+  await t.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, ts);
+  await until(ended(ts));
+  await until(() => t.sessions[0].closed === 1);
+  assert.ok(t.svc.statementOf('t1', 'r1', 0));
 });
 
 test('Load more still serves a read followed by other reads, and a table tab after an idle close', async () => {
