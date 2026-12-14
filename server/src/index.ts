@@ -78,6 +78,7 @@ import { createJsonBodyParser } from './middleware/bodyParsers.js';
 import { createDebugScrollRoute } from './routes/debugScroll.js';
 import { createAgentSignalRoutes } from './routes/agentSignals.js';
 import { getOrCreateSignalSecret } from './services/agentSignals/token.js';
+import { KeychainSecretStore, UnavailableSecretStore, type KeychainAddon, type SecretStore } from './services/db/secrets.js';
 import { resolveSignalBin } from './services/agentSignals/resolveBin.js';
 import { registerProcessHandlers } from './process/globalHandlers.js';
 import { scrubParentAgentEnv } from './utils/scrubParentAgentEnv.js';
@@ -330,6 +331,14 @@ type McpLaunchHook = (v: ValidatedLaunch, caller: Pick<McpCaller, 'sessionId' | 
 let mcpLaunchHook: McpLaunchHook | undefined;
 export function setMcpLaunchHook(fn: McpLaunchHook): void {
   mcpLaunchHook = fn;
+}
+/** Native Keychain addon, handed in by the Electron main process (Databases beta). */
+let secretBackend: KeychainAddon | undefined;
+export function setSecretBackend(addon: KeychainAddon): void {
+  secretBackend = addon;
+}
+export function getSecretStore(): SecretStore {
+  return secretBackend ? new KeychainSecretStore(secretBackend) : new UnavailableSecretStore();
 }
 let sessionsRestored: Promise<void> = Promise.resolve();
 /** Resolves once restoreSessions (started in the background by startServer) settles. */

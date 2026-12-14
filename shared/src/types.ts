@@ -2189,3 +2189,24 @@ export interface ProfilesResponse extends ProfilesState {
 export const PROFILE_NAME_MAX = 40;
 export const PROFILE_AVATAR_MAX = 16;
 export const PROFILE_MAX = 20;
+
+// ---- Databases ----
+
+export type DbEngine = 'mysql';
+export type DataSourceColor = 'none' | 'test' | 'prod';
+export interface DataSourceSsh { host: string; port: number; user: string; keyPath: string; hostKeyFingerprint?: string }
+export interface DataSource {
+  id: string; name: string; engine: DbEngine;
+  host: string; port: number; user: string; database?: string;
+  color: DataSourceColor; readOnly: boolean;
+  ssh?: DataSourceSsh;
+  options?: { tls?: boolean; connectTimeoutMs?: number };
+}
+/** What the renderer sees: never a secret. */
+export interface DataSourceView extends DataSource { hasPassword: boolean; hasSshPassphrase: boolean }
+/** Create/update body. `password`: undefined = unchanged, '' = clear, other = set. */
+export interface DataSourceInput extends Omit<DataSource, 'id'> { password?: string; sshPassphrase?: string }
+export type TestConnectionStepId = 'ssh' | 'connect' | 'login' | 'query';
+export interface TestConnectionStep { id: TestConnectionStepId; ok: boolean; ms: number; error?: string }
+export interface TestConnectionResult { ok: boolean; steps: TestConnectionStep[]; serverVersion?: string }
+export interface DataSourceListResponse { dataSources: DataSourceView[] }
