@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { useOverlaySuppression } from '../../hooks/useOverlaySuppression.js';
+import { Check } from 'lucide-react';
 import { Icon } from './Icon.js';
+import { Tooltip } from './Tooltip.js';
 
 export interface ContextMenuItem {
   id: string;
@@ -13,6 +15,10 @@ export interface ContextMenuItem {
   hint?: string;
   danger?: boolean;
   disabled?: boolean;
+  /** A choice or a toggle: shown with a check slot (✓ when true) and announced as checked. */
+  checked?: boolean;
+  /** A hover hint, e.g. why the item is disabled. */
+  tooltip?: string;
   onClick: () => void;
 }
 
@@ -115,11 +121,12 @@ export function ContextMenu({ x, y, items, onClose, placement = 'below', anchor 
             </div>
           );
         }
-        const Glyph = entry.icon;
-        return (
+        const Glyph = entry.checked === undefined ? entry.icon : Check;
+        const button = (
           <button
             key={entry.id}
-            role="menuitem"
+            role={entry.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+            aria-checked={entry.checked}
             disabled={entry.disabled}
             onClick={() => {
               if (entry.disabled) return;
@@ -129,7 +136,9 @@ export function ContextMenu({ x, y, items, onClose, placement = 'below', anchor 
             className="argus-ctx-item"
             data-danger={entry.danger ? '' : undefined}
           >
-            {Glyph && <Icon icon={Glyph} size="md" style={{ flexShrink: 0 }} />}
+            {Glyph && (
+              <Icon icon={Glyph} size="md" style={{ flexShrink: 0, visibility: entry.checked === false ? 'hidden' : undefined }} />
+            )}
             {entry.hint ? (
               <span style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                 <span style={{ whiteSpace: 'nowrap' }}>{entry.label}</span>
@@ -145,6 +154,9 @@ export function ContextMenu({ x, y, items, onClose, placement = 'below', anchor 
             )}
           </button>
         );
+        return entry.tooltip
+          ? <Tooltip key={entry.id} content={entry.tooltip} position="right">{button}</Tooltip>
+          : button;
       })}
     </div>
   );

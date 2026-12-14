@@ -3797,6 +3797,8 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
   color: var(--fg-1);
 }
 .argus-db-grid[data-empty] { flex: none; }
+/* Cells are picked as a whole (click, shift-click, gutter, ⌘A), never as text. */
+.argus-db-grid { user-select: none; }
 .argus-db-grid:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-db-grid-canvas { position: relative; width: max-content; min-width: 100%; }
 .argus-db-grid-header,
@@ -3842,6 +3844,10 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-grid-cell { display: block; align-content: center; text-overflow: ellipsis; }
 .argus-db-grid-cell[data-numeric],
 .argus-db-grid-head[data-numeric] { text-align: right; justify-content: flex-end; }
+/* The selection: a tint only (background, never size), under the active cell's outline. */
+.argus-db-grid-cell[data-selected],
+.argus-db-grid-head[data-selected] { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.argus-db-grid-row[data-selected] .argus-db-grid-gutter { background: color-mix(in srgb, var(--accent) 18%, var(--bg-1)); color: var(--fg-0); }
 .argus-db-grid-cell[aria-selected="true"] {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   box-shadow: inset 0 0 0 1px var(--accent);
@@ -3930,6 +3936,13 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-results-tab[data-tone="danger"][aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--danger); }
 .argus-db-results-tab:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-db-results-body { flex: 1; min-height: 0; display: flex; }
+.argus-db-results-grid { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.argus-db-results-toolbar {
+  flex-shrink: 0;
+  padding: var(--s-1) var(--s-2);
+  border-bottom: var(--hairline) solid var(--line-2);
+  background: var(--material-toolbar);
+}
 .argus-db-results-viewer { flex: 0 0 36%; min-width: 0; min-height: 0; }
 .argus-db-results-message { flex: 1; min-width: 0; padding: var(--s-2) var(--s-3); overflow: auto; }
 /* Error state inside a settings pane or inspector section: left-aligned, not centred in the pane. */

@@ -5,13 +5,18 @@ import type { DbCell, DbResultColumn, DbSimpleAck } from '@argus/shared';
 import { ResultsPanel } from './ResultsPanel.js';
 import { fullValueRequest } from './fullValue.js';
 import { EMPTY_RUN, type RunState, type RunStore, type StatementResult } from './runStore.js';
+import { contributedCommands } from '../../commands/registry.js';
 
-const mocks = vi.hoisted(() => ({ fetchCell: vi.fn(), toastError: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fetchCell: vi.fn(), toastError: vi.fn(), pushToast: vi.fn() }));
 vi.mock('../../services/api.js', async (orig) => ({
   ...(await orig<typeof import('../../services/api.js')>()),
   api: { fetchDbCell: mocks.fetchCell },
 }));
 vi.mock('../../errors/toastError.js', () => ({ toastError: mocks.toastError }));
+vi.mock('../../components/primitives/Toast.js', async (orig) => ({
+  ...(await orig<typeof import('../../components/primitives/Toast.js')>()),
+  pushToast: mocks.pushToast,
+}));
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -47,6 +52,8 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   mocks.fetchCell.mockReset();
   mocks.toastError.mockReset();
+  mocks.pushToast.mockReset();
+  localStorage.clear();
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
 });
@@ -57,8 +64,8 @@ afterEach(() => {
   if (realOffset.height) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', realOffset.height);
 });
 
-function render(store: ReturnType<typeof fakeStore>) {
-  act(() => root.render(<ResultsPanel dataSourceId="ds1" store={store as unknown as RunStore} />));
+function render(store: ReturnType<typeof fakeStore>, visible?: boolean) {
+  act(() => root.render(<ResultsPanel dataSourceId="ds1" store={store as unknown as RunStore} visible={visible} />));
 }
 const tabs = () => [...container.querySelectorAll<HTMLElement>('[role="tab"]')];
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes(label));
@@ -208,5 +215,142 @@ describe('fullValueRequest', () => {
     expect(fullValueRequest(bin, ['00ff', 'x'], 1)).toBeNull();
     const hex = [colDef('id', { primaryKey: true, type: 'CHAR' }), colDef('doc')];
     expect(fullValueRequest(hex, [{ kind: 'binary', preview: '00', bytes: 1, truncated: false }, 'x'], 1)).toBeNull();
+  });
+});
+
+describe('ResultsPanel copy', () => {
+  const id = colDef('id', { primaryKey: true, numeric: true, type: 'INT' });
+  const name = colDef('name');
+  const grid = () => container.querySelector<HTMLElement>('[role="grid"]')!;
+  const gutters = () => [...container.querySelectorAll<HTMLElement>('.argus-db-grid-gutter')];
+  const heads = () => [...container.querySelectorAll<HTMLElement>('.argus-db-grid-head')];
+  const press = (el: Element, over: MouseEventInit = {}) => act(() => {
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, ...over }));
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, ...over }));
+  });
+  function copy() {
+    const data = new Map<string, string>();
+    const ev = new Event('copy', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', { value: { setData: (t: string, v: string) => data.set(t, v), getData: () => '' } });
+    act(() => { grid().focus(); grid().dispatchEvent(ev); });
+    return { ev, text: data.get('text/plain') };
+  }
+  const menuItems = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')];
+  const openCopyMenu = () => act(() => { button('Copy as')!.click(); });
+  let writeText: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  });
+  afterEach(() => { Reflect.deleteProperty(navigator, 'clipboard'); });
+
+  it('copies the selected rows as TSV with headers, through the copy event, in view order', () => {
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[2, 'b'], [1, 'a'], [3, 'c']] })])));
+    press(gutters()[0]!);
+    press(gutters()[1]!, { shiftKey: true });
+    const { ev, text } = copy();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(text).toBe('id\tname\n2\tb\n1\ta');
+    act(() => heads()[0]!.click()); // ascending: view rows are data rows 1, 0, 2
+    press(gutters()[0]!);
+    expect(copy().text).toBe('id\tname\n1\ta');
+  });
+
+  it('a truncated cell is fetched in full, then written through navigator.clipboard', async () => {
+    const long: DbCell = { kind: 'text', preview: 'cut', bytes: 70000, truncated: true };
+    let resolve!: (v: unknown) => void;
+    mocks.fetchCell.mockReturnValue(new Promise((r) => { resolve = r; }));
+    render(fakeStore(run([result(0, { columns: [id, colDef('doc', { type: 'TEXT' })], rows: [[7, long]] })])));
+    press(container.querySelectorAll('[role="gridcell"]')[1]!);
+    const { ev, text } = copy();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(text).toBeUndefined();
+    expect(container.querySelector('.argus-db-grid-foot')!.textContent).toContain('Copying…');
+    await act(async () => { resolve({ kind: 'text', value: 'the full text', bytes: 13 }); });
+    expect(writeText).toHaveBeenCalledWith('doc\nthe full text');
+    expect(container.querySelector('.argus-db-grid-foot')!.textContent).not.toContain('Copying…');
+    expect(mocks.pushToast).not.toHaveBeenCalled();
+  });
+
+  it('unfetchable truncated cells copy their preview with a toast', async () => {
+    const long: DbCell = { kind: 'text', preview: 'cut', bytes: 70000, truncated: true };
+    render(fakeStore(run([result(0, { columns: [name, colDef('doc', { type: 'TEXT' })], rows: [['x', long]] })])));
+    press(gutters()[0]!);
+    await act(async () => { copy(); });
+    expect(writeText).toHaveBeenCalledWith('name\tdoc\nx\tcut');
+    expect(mocks.pushToast).toHaveBeenCalledWith('Some values were copied cut at 64 KB: they can’t be looked up without a primary key.', 'warn');
+  });
+
+  it('SQL is never written with a value cut short', async () => {
+    localStorage.setItem('argus.dbCopy', JSON.stringify({ format: 'sql-insert', headers: true }));
+    const long: DbCell = { kind: 'text', preview: 'cut', bytes: 70000, truncated: true };
+    render(fakeStore(run([result(0, { columns: [name, colDef('doc', { type: 'TEXT' })], rows: [['x', long]] })])));
+    press(gutters()[0]!);
+    await act(async () => { copy(); });
+    expect(writeText).not.toHaveBeenCalled();
+    expect(mocks.pushToast).toHaveBeenCalledWith(expect.stringContaining('Not copied'), 'warn');
+  });
+
+  it('the Copy as menu picks and remembers the format; SQL UPDATE needs the primary key', () => {
+    render(fakeStore(run([result(0, { columns: [name, colDef('age', { numeric: true })], rows: [['x', 1]] })])));
+    expect(button('Copy as')!.textContent).toContain('TSV');
+    openCopyMenu();
+    expect(menuItems().map((b) => b.textContent)).toEqual(
+      ['TSV', 'CSV', 'JSON', 'Markdown', 'SQL INSERT', 'SQL UPDATE', 'One Row per Line', 'Copy with Headers'],
+    );
+    const update = menuItems().find((b) => b.textContent === 'SQL UPDATE')!;
+    expect(update.disabled).toBe(true);
+    expect(update.closest('[role="menu"]')!.innerHTML).toBeTruthy();
+    expect(menuItems()[0]!.getAttribute('aria-checked')).toBe('true');
+    act(() => menuItems().find((b) => b.textContent === 'CSV')!.click());
+    expect(button('Copy as')!.textContent).toContain('CSV');
+    expect(JSON.parse(localStorage.getItem('argus.dbCopy')!)).toEqual({ format: 'csv', headers: true });
+    openCopyMenu();
+    act(() => menuItems().find((b) => b.textContent === 'Copy with Headers')!.click());
+    press(gutters()[0]!);
+    expect(copy().text).toBe('x,1');
+  });
+
+  it('SQL UPDATE is offered with the primary key and a column to set', () => {
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'O’Brien']] })])));
+    openCopyMenu();
+    act(() => menuItems().find((b) => b.textContent === 'SQL UPDATE')!.click());
+    press(gutters()[0]!);
+    expect(copy().text).toBe("UPDATE `s`.`t` SET `name` = 'O’Brien' WHERE `id` = 1;");
+  });
+
+  it('a column name SQL can’t hold is caught: the item is off and a copy in that format toasts', () => {
+    localStorage.setItem('argus.dbCopy', JSON.stringify({ format: 'sql-insert', headers: true }));
+    const expr = colDef('', { table: '', orgName: '', schema: '' });
+    render(fakeStore(run([result(0, { columns: [expr], rows: [['1']] })])));
+    press(gutters()[0]!);
+    const { ev, text } = copy();
+    expect(ev.defaultPrevented).toBe(true);
+    expect(text).toBeUndefined();
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.any(Error), 'Couldn’t copy as SQL INSERT');
+    openCopyMenu();
+    expect(menuItems().find((b) => b.textContent === 'SQL INSERT')!.disabled).toBe(true);
+  });
+
+  it('header context menu copies the column names', async () => {
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])));
+    act(() => { heads()[1]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+    await act(async () => { menuItems().find((b) => b.textContent === 'Copy Column Name')!.click(); });
+    expect(writeText).toHaveBeenCalledWith('name');
+  });
+
+  it('registers its copy commands only while visible', async () => {
+    const ids = () => contributedCommands().map((c) => c.id);
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])), false);
+    expect(ids().filter((i) => i.startsWith('database:copy'))).toEqual([]);
+    render(fakeStore(run([result(0, { columns: [id, name], rows: [[1, 'a']] })])), true);
+    expect(ids()).toContain('database:copy-selection');
+    expect(ids()).toContain('database:select-all-rows');
+    expect(ids()).toContain('database:copy-format:csv');
+    expect(ids()).toContain('database:copy-headers');
+    const all = contributedCommands().find((c) => c.id === 'database:select-all-rows')!;
+    act(() => all.run());
+    await act(async () => { contributedCommands().find((c) => c.id === 'database:copy-selection')!.run(); });
+    expect(writeText).toHaveBeenCalledWith('id\tname\n1\ta');
   });
 });

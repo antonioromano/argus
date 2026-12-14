@@ -1,14 +1,17 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Rows3 } from 'lucide-react';
 import type { DbCell, DbResultColumn } from '@argus/shared';
 import { Button } from '../../components/primitives/Button.js';
+import { ContextMenu, type ContextMenuEntry } from '../../components/primitives/ContextMenu.js';
 import { Icon } from '../../components/primitives/Icon.js';
 import { EmptyState } from '../../components/primitives/States.js';
 import { Row, Spacer, Text } from '../../components/primitives/Layout.js';
 import { Tooltip } from '../../components/primitives/Tooltip.js';
 import { useDensity } from '../../context/density-context.js';
+import { selectedBlock, type GridSelection } from './gridSelection.js';
 import { cellText, sortOrder, type SortDir } from './gridSort.js';
 
 /*
@@ -23,6 +26,14 @@ import { cellText, sortOrder, type SortDir } from './gridSort.js';
  * view → data row mapping so copy and export can follow it. The active cell is kept on its data
  * row; `onOpenCell` gets the index into `rows`. ArrowUp from the first row reaches the header,
  * where Enter or Space sorts: the grid stays one tab stop.
+ *
+ * Selection (controlled by the parent) is in view rows: a click or a plain move selects the
+ * active cell, shift extends the range, the gutter selects rows, the header context menu a
+ * column; sorting drops it. Copy and Select All arrive as DOM events, not keydown (ruling G7):
+ * the Edit menu's `copy` / `selectAll` roles own ⌘C / ⌘A in Electron and run the editor
+ * command on the focused element. So while the grid has focus it takes the document's
+ * `beforecopy` (cancelling it is what enables Copy with no text selected), `copy`, and a
+ * `selectstart` / `selectionchange` not caused by a mouse press, which becomes Select All.
  */
 
 interface ResultGridProps {
@@ -37,6 +48,18 @@ interface ResultGridProps {
   onSortChange?(order: readonly number[] | null): void;
   /** Shown beside Load more: why the last Load more failed. */
   footerNote?: string;
+  /** View-row coordinates; null when nothing is selected. */
+  selection: GridSelection | null;
+  onSelectionChange(s: GridSelection | null): void;
+  /**
+   * Copy `sel` (the selection, else the active cell). Returns the text to put on the clipboard
+   * in the copy event, or null when the caller writes it later itself (or refuses the copy).
+   */
+  onCopy(sel: GridSelection): string | null;
+  /** The header context menu's Copy Column Name(s). */
+  onCopyColumnNames(cols: number[]): void;
+  /** Full values are being fetched for a copy: the footer says so. */
+  copying?: boolean;
 }
 
 interface Sort { columns: DbResultColumn[]; col: number; dir: SortDir }
@@ -78,6 +101,25 @@ function renderCell(c: DbCell): ReactNode {
 
 const cellId = (prefix: string, row: number, col: number) => `${prefix}-r${row}-c${col}`;
 
+/** The selection's rectangle in view rows and columns (inclusive), or null for none. */
+interface Bounds { r0: number; r1: number; c0: number; c1: number; wholeRows: boolean; wholeCols: boolean }
+function boundsOf(sel: GridSelection | null, rowCount: number, colCount: number): Bounds | null {
+  if (!sel) return null;
+  const all = { r0: 0, r1: rowCount - 1, c0: 0, c1: colCount - 1 };
+  switch (sel.kind) {
+    case 'cells': return {
+      r0: Math.min(sel.anchor.row, sel.focus.row), r1: Math.max(sel.anchor.row, sel.focus.row),
+      c0: Math.min(sel.anchor.col, sel.focus.col), c1: Math.max(sel.anchor.col, sel.focus.col),
+      wholeRows: false, wholeCols: false,
+    };
+    case 'rows': return { ...all, r0: Math.min(sel.from, sel.to), r1: Math.max(sel.from, sel.to), wholeRows: true, wholeCols: false };
+    case 'columns': return { ...all, c0: Math.min(sel.from, sel.to), c1: Math.max(sel.from, sel.to), wholeRows: false, wholeCols: true };
+    case 'all': return { ...all, wholeRows: true, wholeCols: true };
+  }
+}
+
+const single = (row: number, col: number): GridSelection => ({ kind: 'cells', anchor: { row, col }, focus: { row, col } });
+
 interface GridRowProps {
   row: DbCell[];
   viewIndex: number;
@@ -87,10 +129,15 @@ interface GridRowProps {
   numeric: readonly boolean[];
   /** The active column when the active cell is in this row, else -1. */
   activeCol: number;
+  /** The selected columns of this row (inclusive), or -1 / -1. */
+  selFrom: number;
+  selTo: number;
+  /** The whole row is selected (gutter or Select All). */
+  rowSelected: boolean;
   idPrefix: string;
 }
 
-const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, numeric, activeCol, idPrefix }: GridRowProps) {
+const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, numeric, activeCol, selFrom, selTo, rowSelected, idPrefix }: GridRowProps) {
   return (
     <div
       role="row"
@@ -98,6 +145,7 @@ const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, n
       className="argus-db-grid-row"
       data-view={viewIndex}
       data-active={activeCol >= 0 || undefined}
+      data-selected={rowSelected || undefined}
       style={{ top, height, gridTemplateColumns: template }}
     >
       <div role="rowheader" aria-colindex={1} className="argus-db-grid-gutter">{viewIndex + 1}</div>
@@ -111,6 +159,7 @@ const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, n
           className="argus-db-grid-cell"
           data-col={c}
           data-numeric={num || undefined}
+          data-selected={(c >= selFrom && c <= selTo) || undefined}
         >
           {renderCell(row[c] ?? null)}
         </div>
@@ -119,7 +168,10 @@ const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, n
   );
 });
 
-export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange, footerNote }: ResultGridProps) {
+export function ResultGrid({
+  columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange, footerNote,
+  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false,
+}: ResultGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
   const { csvRowH: rowHeight } = useDensity();
@@ -188,15 +240,29 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
     const el = document.getElementById(cellId(idPrefix, row, col));
     el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [moves, virtualizer, idPrefix]);
-  const moveTo = (row: number, col: number) => {
+  const activate = (row: number, col: number) => {
     setActive({ columns, data: row < 0 ? -1 : dataIndex(row), col });
     setMoves((m) => m + 1);
+  };
+  /** Where a shift-extended range starts: the range's anchor, else the active cell. */
+  const anchorFor = (fallback: { row: number; col: number }) => {
+    if (selection?.kind === 'cells') return selection.anchor;
+    if (active && activeRow !== null && activeRow >= 0) return { row: activeRow, col: active.col };
+    return fallback;
+  };
+  /** Moves the active cell; the selection follows it, or grows from its anchor with shift. */
+  const moveTo = (row: number, col: number, extend = false) => {
+    activate(row, col);
+    if (row < 0) { if (selection) onSelectionChange(null); return; }
+    onSelectionChange(extend ? { kind: 'cells', anchor: anchorFor({ row, col }), focus: { row, col } } : single(row, col));
   };
 
   const cycleSort = (col: number) => {
     if (!sort || sort.col !== col) setSort({ columns, col, dir: 'asc' });
     else if (sort.dir === 'asc') setSort({ columns, col, dir: 'desc' });
     else setSort(null);
+    // The selection is in view rows: under a new order it would cover other records.
+    if (selection) onSelectionChange(null);
   };
 
   const cellAt = (target: EventTarget): { row: number; col: number } | null => {
@@ -206,16 +272,40 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
     return { row: Number(row.dataset.view), col: Number(cell.dataset.col) };
   };
 
+  /** A mouse button is down in the grid: a selectstart now is a drag, not Select All. */
+  const pointerDown = useRef(false);
   const onMouseDown = (e: MouseEvent) => {
+    if (e.button !== 0) return;
+    pointerDown.current = true;
+    const gutter = (e.target as HTMLElement).closest?.<HTMLElement>('.argus-db-grid-gutter');
+    const gutterRow = gutter?.closest<HTMLElement>('[data-view]');
+    if (gutterRow) {
+      const v = Number(gutterRow.dataset.view);
+      let from = v;
+      if (e.shiftKey) {
+        if (selection?.kind === 'rows') from = selection.from;
+        else if (active && activeRow !== null && activeRow >= 0) from = activeRow;
+      }
+      activate(v, active?.col ?? 0);
+      onSelectionChange({ kind: 'rows', from, to: v });
+      return;
+    }
     const at = cellAt(e.target);
-    if (at) moveTo(at.row, at.col);
+    if (at) moveTo(at.row, at.col, e.shiftKey);
   };
   const onDoubleClick = (e: MouseEvent) => {
     const at = cellAt(e.target);
     if (at) onOpenCell(dataIndex(at.row), at.col);
   };
 
+  const selectAll = () => { if (rows.length > 0) onSelectionChange({ kind: 'all' }); };
+
   const onKeyDown = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+      e.preventDefault();
+      selectAll();
+      return;
+    }
     if (rows.length === 0 || columns.length === 0) return;
     const lastRow = rows.length - 1;
     const lastCol = columns.length - 1;
@@ -250,8 +340,80 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
         return;
     }
     e.preventDefault();
-    moveTo(next.row, next.col);
+    moveTo(next.row, next.col, e.shiftKey);
   };
+
+  // Copy and Select All come from the Edit menu as DOM events on the focused element (G7). The
+  // listeners sit on the document (a menu's editor command may target the body) and act only
+  // while this grid has focus; they read the latest props through a ref.
+  const latestProps = useRef({ selection, active, activeRow, onCopy, selectAll });
+  useEffect(() => { latestProps.current = { selection, active, activeRow, onCopy, selectAll }; });
+  useEffect(() => {
+    const focused = () => {
+      const g = scrollRef.current;
+      return !!g && g.contains(document.activeElement);
+    };
+    const onBeforeCopy = (e: Event) => { if (focused()) e.preventDefault(); };
+    const onCopyEvent = (e: Event) => {
+      if (!focused() || e.defaultPrevented) return;
+      const p = latestProps.current;
+      const sel = p.selection
+        ?? (p.active && p.activeRow !== null && p.activeRow >= 0 ? single(p.activeRow, p.active.col) : null);
+      if (!sel) return;
+      e.preventDefault();
+      const text = p.onCopy(sel);
+      if (text === null) return;
+      const data = (e as ClipboardEvent).clipboardData;
+      if (data) data.setData('text/plain', text);
+      else void navigator.clipboard?.writeText(text);
+    };
+    const onSelectStart = (e: Event) => {
+      if (!focused() || pointerDown.current) return;
+      e.preventDefault();
+      latestProps.current.selectAll();
+    };
+    const onSelectionChangeEvent = () => {
+      if (!focused() || pointerDown.current) return;
+      const s = document.getSelection();
+      if (!s || s.isCollapsed) return;
+      s.removeAllRanges();
+      latestProps.current.selectAll();
+    };
+    const onMouseUp = () => { pointerDown.current = false; };
+    document.addEventListener('beforecopy', onBeforeCopy);
+    document.addEventListener('copy', onCopyEvent);
+    document.addEventListener('selectstart', onSelectStart);
+    document.addEventListener('selectionchange', onSelectionChangeEvent);
+    document.addEventListener('mouseup', onMouseUp, true);
+    return () => {
+      document.removeEventListener('beforecopy', onBeforeCopy);
+      document.removeEventListener('copy', onCopyEvent);
+      document.removeEventListener('selectstart', onSelectStart);
+      document.removeEventListener('selectionchange', onSelectionChangeEvent);
+      document.removeEventListener('mouseup', onMouseUp, true);
+    };
+  }, []);
+
+  // The header context menu: Copy Column Name(s) and Select Column.
+  const [headMenu, setHeadMenu] = useState<{ x: number; y: number; col: number; shift: boolean } | null>(null);
+  const headMenuItems = (m: { col: number; shift: boolean }): ContextMenuEntry[] => {
+    const picked = selection && selection.kind !== 'rows' ? selectedBlock(selection, rows.length, columns.length).cols : [];
+    const cols = picked.includes(m.col) ? picked : [m.col];
+    return [
+      {
+        id: 'copy-names', label: cols.length > 1 ? 'Copy Column Names' : 'Copy Column Name',
+        onClick: () => onCopyColumnNames(cols),
+      },
+      {
+        id: 'select-column', label: 'Select Column',
+        onClick: () => onSelectionChange({
+          kind: 'columns', from: m.shift && selection?.kind === 'columns' ? selection.from : m.col, to: m.col,
+        }),
+      },
+    ];
+  };
+
+  const bounds = boundsOf(selection, rows.length, columns.length);
 
   const empty = rows.length === 0;
   const count = `${rows.length.toLocaleString()} ${rows.length === 1 ? 'row' : 'rows'}`;
@@ -289,7 +451,12 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
                     aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}
                     className="argus-db-grid-head"
                     data-numeric={c.numeric || undefined}
+                    data-selected={(bounds?.wholeCols && i >= bounds.c0 && i <= bounds.c1) || undefined}
                     onClick={() => cycleSort(i)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setHeadMenu({ x: e.clientX, y: e.clientY, col: i, shift: e.shiftKey });
+                    }}
                   >
                     <Text truncate>{c.name}</Text>
                     {dir && <Icon icon={dir === 'asc' ? ArrowUp : ArrowDown} size="sm" className="argus-db-grid-arrow" />}
@@ -308,6 +475,9 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
               template={template}
               numeric={numeric}
               activeCol={activeRow === v.index && active ? active.col : -1}
+              selFrom={bounds && v.index >= bounds.r0 && v.index <= bounds.r1 ? bounds.c0 : -1}
+              selTo={bounds && v.index >= bounds.r0 && v.index <= bounds.r1 ? bounds.c1 : -1}
+              rowSelected={!!bounds?.wholeRows && v.index >= bounds.r0 && v.index <= bounds.r1}
               idPrefix={idPrefix}
             />
           ))}
@@ -317,6 +487,7 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
       {(!empty || hasMore) && (
         <Row gap={2} className="argus-db-grid-foot">
           <Text size="caption" tone="faint">{hasMore ? `${count} · more available` : count}</Text>
+          {copying && <Text size="caption" tone="muted" role="status">Copying…</Text>}
           <Spacer />
           {footerNote && <Text size="caption" tone="danger" truncate role="status">{footerNote}</Text>}
           {hasMore && (
@@ -325,6 +496,10 @@ export function ResultGrid({ columns, rows, hasMore, loadingMore, onLoadMore, on
             </Button>
           )}
         </Row>
+      )}
+      {headMenu && createPortal(
+        <ContextMenu x={headMenu.x} y={headMenu.y} items={headMenuItems(headMenu)} onClose={() => setHeadMenu(null)} />,
+        document.body,
       )}
     </div>
   );

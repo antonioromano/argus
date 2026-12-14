@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
+import { useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DbCell, DbResultColumn } from '@argus/shared';
 import { ResultGrid } from './ResultGrid.js';
+import type { GridSelection } from './gridSelection.js';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -34,14 +36,26 @@ afterEach(() => {
 interface Props {
   columns: DbResultColumn[]; rows: DbCell[][]; hasMore?: boolean; loadingMore?: boolean;
   onLoadMore?: () => void; onOpenCell?: (r: number, c: number) => void; onSortChange?: (o: readonly number[] | null) => void;
+  onSelectionChange?: (s: GridSelection | null) => void; onCopy?: (s: GridSelection) => string | null;
+  onCopyColumnNames?: (cols: number[]) => void; copying?: boolean;
 }
-function render(p: Props) {
-  act(() => root.render(
+/** The grid's selection is controlled: the harness holds it, as ResultsPanel does. */
+function Harness(p: Props) {
+  const [selection, setSelection] = useState<GridSelection | null>(null);
+  return (
     <ResultGrid
       columns={p.columns} rows={p.rows} hasMore={p.hasMore ?? false} loadingMore={p.loadingMore ?? false}
       onLoadMore={p.onLoadMore ?? (() => {})} onOpenCell={p.onOpenCell ?? (() => {})} onSortChange={p.onSortChange}
-    />,
-  ));
+      selection={selection}
+      onSelectionChange={(s) => { setSelection(s); p.onSelectionChange?.(s); }}
+      onCopy={p.onCopy ?? (() => null)}
+      onCopyColumnNames={p.onCopyColumnNames ?? (() => {})}
+      copying={p.copying}
+    />
+  );
+}
+function render(p: Props) {
+  act(() => root.render(<Harness {...p} />));
 }
 
 const grid = () => container.querySelector<HTMLElement>('[role="grid"]')!;
@@ -233,5 +247,174 @@ describe('ResultGrid', () => {
     expect(active?.textContent).toBe('a');
     key('Enter');
     expect(onOpenCell).toHaveBeenLastCalledWith(1, 0);
+  });
+  describe('selection and copy', () => {
+    const mouse = (el: Element, type: string, over: MouseEventInit = {}) =>
+      act(() => { el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: type === 'contextmenu' ? 2 : 0, ...over })); });
+    const click = (el: Element, over: MouseEventInit = {}) => { mouse(el, 'mousedown', over); mouse(el, 'mouseup', over); };
+    const gutters = () => [...container.querySelectorAll<HTMLElement>('.argus-db-grid-gutter')];
+    const selected = () => [...container.querySelectorAll<HTMLElement>('[role="gridcell"][data-selected]')].map((c) => c.textContent);
+    /** jsdom has no ClipboardEvent: a cancelable `copy` event carrying a clipboardData double. */
+    function copyEvent() {
+      const data = new Map<string, string>();
+      const ev = new Event('copy', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', { value: { setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } });
+      return { ev, data };
+    }
+    const rows3: DbCell[][] = [['a0', 'b0', 'c0'], ['a1', 'b1', 'c1'], ['a2', 'b2', 'c2']];
+    const cols3 = () => [colDef('a'), colDef('b'), colDef('c')];
+
+    it('a click selects the cell; shift-click builds a cell range', () => {
+      const onSelectionChange = vi.fn();
+      render({ columns: cols3(), rows: rows3, onSelectionChange });
+      click(cellsOf(bodyRows()[0]!)[0]!);
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'cells', anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
+      click(cellsOf(bodyRows()[2]!)[1]!, { shiftKey: true });
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'cells', anchor: { row: 0, col: 0 }, focus: { row: 2, col: 1 } });
+      expect(selected()).toEqual(['a0', 'b0', 'a1', 'b1', 'a2', 'b2']);
+    });
+
+    it('shift and an arrow extend the range from the keyboard', () => {
+      const onSelectionChange = vi.fn();
+      render({ columns: cols3(), rows: rows3, onSelectionChange });
+      click(cellsOf(bodyRows()[1]!)[1]!);
+      act(() => { grid().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true })); });
+      act(() => { grid().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true, cancelable: true })); });
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'cells', anchor: { row: 1, col: 1 }, focus: { row: 2, col: 2 } });
+      key('ArrowLeft'); // a plain move collapses the range onto the active cell
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'cells', anchor: { row: 2, col: 1 }, focus: { row: 2, col: 1 } });
+    });
+
+    it('gutter click selects a row; shift-click extends the rows', () => {
+      const onSelectionChange = vi.fn();
+      render({ columns: cols3(), rows: rows3, onSelectionChange });
+      click(gutters()[0]!);
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'rows', from: 0, to: 0 });
+      expect(selected()).toEqual(['a0', 'b0', 'c0']);
+      click(gutters()[1]!, { shiftKey: true });
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'rows', from: 0, to: 1 });
+      expect(bodyRows()[1]!.getAttribute('data-selected')).not.toBeNull();
+    });
+
+    it('copy uses the DOM copy event: no keydown needed, the text goes in clipboardData at once', () => {
+      const onCopy = vi.fn(() => 'a1\tb1');
+      render({ columns: cols3(), rows: rows3, onCopy });
+      click(cellsOf(bodyRows()[1]!)[0]!);
+      click(cellsOf(bodyRows()[1]!)[1]!, { shiftKey: true });
+      act(() => grid().focus());
+      const { ev, data } = copyEvent();
+      act(() => { grid().dispatchEvent(ev); });
+      expect(onCopy).toHaveBeenCalledWith({ kind: 'cells', anchor: { row: 1, col: 0 }, focus: { row: 1, col: 1 } });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(data.get('text/plain')).toBe('a1\tb1');
+    });
+
+    it('a copy finished later (null) still takes the event; with nothing selected the active cell is copied', () => {
+      const onCopy = vi.fn(() => null);
+      render({ columns: cols3(), rows: rows3, onCopy });
+      act(() => grid().focus());
+      const none = copyEvent();
+      act(() => { grid().dispatchEvent(none.ev); });
+      expect(onCopy).not.toHaveBeenCalled(); // nothing active, nothing selected
+      expect(none.ev.defaultPrevented).toBe(false);
+      key('ArrowDown');
+      const { ev, data } = copyEvent();
+      act(() => { grid().dispatchEvent(ev); });
+      expect(onCopy).toHaveBeenLastCalledWith({ kind: 'cells', anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(data.has('text/plain')).toBe(false);
+    });
+
+    it('a copy event while the grid is not focused is left alone', () => {
+      const onCopy = vi.fn(() => 'x');
+      render({ columns: cols3(), rows: rows3, onCopy });
+      click(cellsOf(bodyRows()[0]!)[0]!);
+      act(() => { grid().blur(); });
+      const { ev } = copyEvent();
+      act(() => { document.body.dispatchEvent(ev); });
+      expect(onCopy).not.toHaveBeenCalled();
+      expect(ev.defaultPrevented).toBe(false);
+    });
+
+    it('beforecopy is cancelled while the grid is focused, so the Edit menu’s Copy is enabled', () => {
+      render({ columns: cols3(), rows: rows3 });
+      act(() => grid().focus());
+      const ev = new Event('beforecopy', { bubbles: true, cancelable: true });
+      act(() => { grid().dispatchEvent(ev); });
+      expect(ev.defaultPrevented).toBe(true);
+    });
+
+    it('header context menu: Copy Column Name, Select Column, and Copy Column Names for the selected columns', () => {
+      const onCopyColumnNames = vi.fn();
+      const onSelectionChange = vi.fn();
+      render({ columns: cols3(), rows: rows3, onCopyColumnNames, onSelectionChange });
+      const menuItems = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')];
+      mouse(heads()[1]!, 'contextmenu');
+      expect(menuItems().map((b) => b.textContent)).toEqual(['Copy Column Name', 'Select Column']);
+      act(() => menuItems()[1]!.click());
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'columns', from: 1, to: 1 });
+      expect(selected()).toEqual(['b0', 'b1', 'b2']);
+      expect(heads()[1]!.getAttribute('data-selected')).not.toBeNull();
+      mouse(heads()[2]!, 'contextmenu');
+      act(() => menuItems()[1]!.click()); // Select Column on c…
+      mouse(heads()[0]!, 'contextmenu', { shiftKey: true });
+      act(() => menuItems()[1]!.click()); // …and extend to a with shift
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'columns', from: 2, to: 0 });
+      mouse(heads()[1]!, 'contextmenu');
+      expect(menuItems()[0]!.textContent).toBe('Copy Column Names');
+      act(() => menuItems()[0]!.click());
+      expect(onCopyColumnNames).toHaveBeenLastCalledWith([0, 1, 2]);
+      mouse(heads()[1]!, 'contextmenu');
+      act(() => menuItems()[1]!.click()); // back to just b
+      mouse(heads()[0]!, 'contextmenu'); // a is outside the selection: only its own name
+      expect(menuItems()[0]!.textContent).toBe('Copy Column Name');
+      act(() => menuItems()[0]!.click());
+      expect(onCopyColumnNames).toHaveBeenLastCalledWith([0]);
+    });
+
+    it('⌘A selects every loaded row', () => {
+      const onSelectionChange = vi.fn();
+      render({ columns: cols3(), rows: rows3, onSelectionChange });
+      act(() => grid().focus());
+      const ev = new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true, cancelable: true });
+      act(() => { grid().dispatchEvent(ev); });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'all' });
+      expect(selected()).toHaveLength(9);
+    });
+
+    it('the Edit menu’s Select All (a selectstart in the focused grid) selects every loaded row', () => {
+      const onSelectionChange = vi.fn();
+      render({ columns: cols3(), rows: rows3, onSelectionChange });
+      act(() => grid().focus());
+      const ev = new Event('selectstart', { bubbles: true, cancelable: true });
+      act(() => { cellsOf(bodyRows()[0]!)[0]!.dispatchEvent(ev); });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(onSelectionChange).toHaveBeenLastCalledWith({ kind: 'all' });
+    });
+
+    it('a selectstart from a mouse drag is not Select All', () => {
+      const onSelectionChange = vi.fn();
+      render({ columns: cols3(), rows: rows3, onSelectionChange });
+      act(() => grid().focus());
+      const cell = cellsOf(bodyRows()[0]!)[0]!;
+      mouse(cell, 'mousedown');
+      act(() => { cell.dispatchEvent(new Event('selectstart', { bubbles: true, cancelable: true })); });
+      mouse(cell, 'mouseup');
+      expect(onSelectionChange).not.toHaveBeenCalledWith({ kind: 'all' });
+    });
+
+    it('sorting drops the selection (it is in view rows)', () => {
+      const onSelectionChange = vi.fn();
+      render({ columns: cols3(), rows: rows3, onSelectionChange });
+      click(gutters()[0]!);
+      act(() => heads()[0]!.click());
+      expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+    });
+
+    it('shows Copying… in the footer while full values load', () => {
+      render({ columns: cols3(), rows: rows3, copying: true });
+      expect(container.querySelector('.argus-db-grid-foot')?.textContent).toContain('Copying…');
+    });
   });
 });
