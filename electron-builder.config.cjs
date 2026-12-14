@@ -103,6 +103,16 @@ module.exports = {
       to: 'native-terminal',
       filter: ['**/*'],
     },
+    // Keychain addon for Databases secrets, built per-arch by the same
+    // `npm run build:native` into electron/resources/native-keychain/<arch>/.
+    // extraResources for the same dlopen reason; resolved at runtime as
+    // resourcesPath/native-keychain/${process.arch}/argus_keychain.node
+    // (see resolveKeychainAddonPath in electron/src/main.ts).
+    {
+      from: 'electron/resources/native-keychain',
+      to: 'native-keychain',
+      filter: ['**/*'],
+    },
     // Layered macOS 26 app icon (Default / Dark / Tinted / Clear), compiled
     // from electron/assets/Argus.icon by `npm run build:icon` and committed.
     // Lands at Contents/Resources/Assets.car, where CFBundleIconName (below)

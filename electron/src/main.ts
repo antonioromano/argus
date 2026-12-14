@@ -309,6 +309,55 @@ function loadNativeTerminalAddon(): NativeTerminalAddon | null {
   }
 }
 
+/**
+ * The Keychain addon's surface (native/keychain). Structurally the same as the
+ * server's KeychainAddon (server/src/services/db/secrets.ts); declared here
+ * because electron/ cannot import from server/src (rootDir) and the server is
+ * loaded dynamically as `any`.
+ */
+interface KeychainAddon {
+  get(service: string, account: string): string | null;
+  set(service: string, account: string, value: string): void;
+  remove(service: string, account: string): boolean;
+}
+
+/**
+ * Resolve the bundled Keychain addon, same order as the native terminal one:
+ *   1. the packaged .app (extraResources → native-keychain/<arch>/argus_keychain.node)
+ *   2. repo-relative electron/resources/native-keychain/<arch> (staged by
+ *      `npm run build:native`)
+ */
+function resolveKeychainAddonPath(): string | null {
+  const name = 'argus_keychain.node';
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    const bundled = join(resourcesPath, 'native-keychain', process.arch, name);
+    if (existsSync(bundled)) return bundled;
+  }
+  const repo = join(__dirname, '../resources/native-keychain', process.arch, name);
+  return existsSync(repo) ? repo : null;
+}
+
+/**
+ * Loads the Keychain addon for Databases secrets. Missing or broken degrades
+ * to null: the server then uses its UnavailableSecretStore, so saving a
+ * password fails visibly instead of the app failing to start.
+ */
+function loadKeychainAddon(): KeychainAddon | null {
+  if (process.platform !== 'darwin') return null;
+  const addonPath = resolveKeychainAddonPath();
+  if (!addonPath) {
+    console.warn('[keychain] addon not found, database secrets unavailable');
+    return null;
+  }
+  try {
+    return nativeRequire(addonPath) as KeychainAddon;
+  } catch (err) {
+    console.warn('[keychain] addon unavailable, database secrets unavailable:', err);
+    return null;
+  }
+}
+
 let nativeTerminal: NativeTerminalHost | null = null;
 
 // Window-lifecycle bookkeeping for native overlays. NativeTerminalHost itself
@@ -819,6 +868,12 @@ async function main() {
   // Dynamic import after env vars are set so the server picks them up correctly.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const server = await import('../../server/dist/index.js') as any;
+
+  // Databases secrets live in the login Keychain. Hand the addon over before
+  // startServer() so the first request already sees it; without it the
+  // server's secret store reports itself unavailable.
+  const keychain = loadKeychainAddon();
+  if (keychain) server.setSecretBackend(keychain);
 
   // Native terminal overlay. The host
   // is inert (isAvailable() === false, every call a no-op) when the addon
