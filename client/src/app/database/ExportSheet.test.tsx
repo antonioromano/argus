@@ -124,6 +124,35 @@ describe('ExportSheet', () => {
     expect(onExport).not.toHaveBeenCalled();
   });
 
+  it('a selection too large to send is off, says to export the whole result, and is not picked', () => {
+    const { onExport } = render({ hasSelection: true, tooLarge: { selection: true, loaded: false } });
+    expect(radio('Selection')!.disabled).toBe(true);
+    expect(document.body.textContent).toContain('This selection is too large to send. Export the whole result instead.');
+    expect(radio('Loaded rows')!.checked).toBe(true);
+    act(() => button('Export…')!.click());
+    expect(onExport.mock.calls[0]![0].scope).toBe('loaded');
+  });
+
+  it('when the loaded rows are too large too, Whole result is what is left', () => {
+    const { onExport } = render({ hasSelection: true, tooLarge: { selection: true, loaded: true } });
+    expect(radio('Loaded rows')!.disabled).toBe(true);
+    expect(radio('Whole result')!.checked).toBe(true);
+    act(() => button('Export…')!.click());
+    expect(onExport.mock.calls[0]![0].scope).toBe('whole');
+  });
+
+  it('without a run to find again, Whole result is not offered', () => {
+    render({ canWhole: false });
+    expect(radio('Whole result')!.disabled).toBe(true);
+  });
+
+  it('with nothing that can be sent, Export… is off', () => {
+    const { onExport } = render({ canWhole: false, tooLarge: { selection: false, loaded: true } });
+    expect(button('Export…')!.disabled).toBe(true);
+    act(() => button('Export…')!.click());
+    expect(onExport).not.toHaveBeenCalled();
+  });
+
   it('Cancel closes', () => {
     const { onCancel } = render();
     act(() => button('Cancel')!.click());

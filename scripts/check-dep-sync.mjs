@@ -132,6 +132,8 @@ const DUPLICATED_CONSTS = [
   { name: 'MAX_STATEMENTS_PER_RUN', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
   { name: 'CONSOLE_TEXT_MAX_BYTES', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
   { name: 'RUN_STATEMENTS_MAX_BYTES', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
+  // Databases export: the sheet points to Whole result before a rows body would hit the route's limit.
+  { name: 'EXPORT_BODY_MAX_BYTES', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/limits.ts' },
 ];
 
 /** Read `[export ]const NAME = /…/flags;` out of a TS source file, as its literal text. */

@@ -16,6 +16,7 @@ import type { ConsoleTextService } from '../services/db/ConsoleTextService.js';
 import type { ConsoleService } from '../services/db/ConsoleService.js';
 import { fetchCellValue, type CellLookup } from '../services/db/cellValue.js';
 import { ExportError, type ExportService } from '../services/db/export/ExportService.js';
+import { EXPORT_BODY_MAX_BYTES } from '../services/db/limits.js';
 
 /** Beta Databases wiring. `isEnabled` false → every route 404s. */
 export interface DatabaseRouteDeps {
@@ -78,7 +79,7 @@ function parseOffset(raw: unknown): number | null {
 }
 
 /** `POST /:id/exports` carries the rows it writes; the app-wide parser skips it (bodyParsers SELF_PARSED). */
-export const EXPORT_BODY_LIMIT = '32mb';
+export const EXPORT_BODY_LIMIT = EXPORT_BODY_MAX_BYTES;
 const EXPORT_NOT_FOUND = 'Export not found.';
 
 /** Canonical JSON: keys sorted, undefined dropped, so two equal objects compare equal as text. */

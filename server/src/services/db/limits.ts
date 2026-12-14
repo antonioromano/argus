@@ -20,3 +20,5 @@ export const RUN_STATEMENTS_MAX_BYTES = 786432;
 /** "Show full value" refuses a cell larger than this. */
 export const FULL_VALUE_MAX_BYTES = 16777216;
 export const KILL_TIMEOUT_MS = 5000;
+/** The export route's body limit (the rows scope carries the loaded rows); the renderer mirrors it. */
+export const EXPORT_BODY_MAX_BYTES = 33554432;

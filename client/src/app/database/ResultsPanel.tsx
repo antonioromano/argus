@@ -22,7 +22,7 @@ import type { GridSelection } from './gridSelection.js';
 import type { RunStore, StatementResult } from './runStore.js';
 import { tableKey, type SchemaTreeState, type SchemaTreeStore } from './schemaTreeStore.js';
 import { COPY_FORMATS, useCopyPrefs } from './useCopyPrefs.js';
-import { buildExportRequest, exportName, useDbExport, type DbExportHandle, type ExportChoice } from './useDbExport.js';
+import { buildExportRequest, exportName, rowsTooLarge, useDbExport, type DbExportHandle, type ExportChoice } from './useDbExport.js';
 
 /*
  * Databases beta: the results of a tab's last run. One tab per statement (`Result 1`, …, `Error`
@@ -37,9 +37,11 @@ import { buildExportRequest, exportName, useDbExport, type DbExportHandle, type 
  * value still cut short. Only a `visible` panel contributes its palette commands: hidden
  * consoles stay mounted.
  *
- * Export… (toolbar, header menu, palette) opens the export sheet; the panel owns the export
- * (useDbExport, keyed on the run store so a table tab shown again picks a running one up), and
- * the footer shows its progress with Cancel. A whole export from a prod data source asks first.
+ * Export… (toolbar, header menu, palette) opens the export sheet; one export at a time per
+ * panel. The window's export tracker follows it (closing the tab doesn't cancel it, and its toast
+ * still comes); the panel reads its progress by run store into the footer, with Cancel. Rows
+ * too large for the request body leave only Whole result. A whole export from a prod data
+ * source asks first.
  */
 
 const affected = (n: number) => `${n} ${n === 1 ? 'row' : 'rows'} affected`;
@@ -73,6 +75,9 @@ export function ResultsPanel({ dataSource, store, visible = true, tree }: {
   const viewer = open && open.runId === runId && current && open.index === current.index ? open : null;
   const exporter = useDbExport(dataSource, { key: store, paused: !visible });
   const dataSourceId = dataSource.id;
+  // A question the server asked about the last run's result doesn't carry over to a new run.
+  const { dismissConfirm } = exporter;
+  useEffect(() => { dismissConfirm(); }, [runId, dismissConfirm]);
 
   const loadMore = useCallback((index: number) => {
     void store.fetchMore(index).then((ack) => {
@@ -247,12 +252,24 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
   const [exportOpen, setExportOpen] = useState(false);
   /** A whole export from a prod source, waiting on the question. */
   const [asking, setAsking] = useState<DbExportRequest | null>(null);
-  const exporting = exporter.active !== null;
+  const exporting = exporter.exporting;
   const confirming = asking ?? exporter.needsConfirm;
   const openExport = useCallback(() => { if (!exporting) setExportOpen(true); }, [exporting]);
 
+  // Rows sent in the request body must fit the route's limit; past it only Whole result is left.
+  const tooLarge = useMemo(() => {
+    if (!exportOpen) return { selection: false, loaded: false };
+    const all = r.columns.map((_, i) => i);
+    const picked = selection ? selectedData(selection, order, r.rows.length, r.columns.length) : null;
+    return {
+      selection: picked ? rowsTooLarge(picked.rows.map((d) => r.rows[d]!), picked.cols) : false,
+      loaded: rowsTooLarge(r.rows, all),
+    };
+  }, [exportOpen, r.columns, r.rows, selection, order]);
+
   const onExport = useCallback((choice: ExportChoice) => {
     setExportOpen(false);
+    if (exporter.exporting) return;
     const req = buildExportRequest(choice, {
       name: exportName(r.columns), columns: r.columns, rows: r.rows, order, selection,
       source: { tabId, runId: runId ?? '', index: r.index },
@@ -450,6 +467,8 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
         hasSelection={selection !== null}
         loadedRows={r.rows.length}
         prod={dataSource.color === 'prod'}
+        tooLarge={tooLarge}
+        canWhole={runId !== null}
         onExport={onExport}
         onCancel={() => setExportOpen(false)}
       />

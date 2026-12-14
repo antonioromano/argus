@@ -8,6 +8,7 @@ import { EMPTY_RUN, type RunState, type RunStore, type StatementResult } from '.
 import { contributedCommands } from '../../commands/registry.js';
 import { tableKey, type SchemaTreeState, type TreeLoad } from './schemaTreeStore.js';
 import type { DataSourceView, DbTableDetail } from '@argus/shared';
+import { dbExports } from './exportTracker.js';
 
 const mocks = vi.hoisted(() => ({
   fetchCell: vi.fn(), toastError: vi.fn(), pushToast: vi.fn(),
@@ -66,6 +67,7 @@ beforeEach(() => {
   mocks.getExport.mockReset();
   mocks.cancelExport.mockReset().mockResolvedValue(undefined);
   mocks.revealExport.mockReset().mockResolvedValue(undefined);
+  dbExports.stop();
   localStorage.clear();
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
@@ -638,6 +640,76 @@ describe('ResultsPanel export', () => {
     await flush();
     expect(mocks.cancelExport).toHaveBeenCalledWith('e1');
     expect(container.querySelector('.argus-db-grid-foot')!.textContent).not.toContain('Exporting');
+  });
+
+  const sheetExport = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === 'Export…')!;
+
+  it('one export at a time: while the save dialog is open, Export… is off and a second trigger starts nothing', async () => {
+    let resolve!: (v: unknown) => void;
+    mocks.startExport.mockReturnValue(new Promise((r) => { resolve = r; }));
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })])));
+    act(() => anyButton('Export…')!.click());
+    await act(async () => { sheetExport().click(); });
+    expect(mocks.startExport).toHaveBeenCalledTimes(1);
+    expect(anyButton('Export…')!.disabled).toBe(true);
+    // The palette and the header menu are off too.
+    expect(contributedCommands().find((c) => c.id === 'database:export')?.when).toBe(false);
+    act(() => { heads()[0]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+    expect([...document.querySelectorAll('[role="menu"] button')].some((b) => b.textContent === 'Export…')).toBe(false);
+    await act(async () => { resolve({ canceled: true }); });
+    expect(anyButton('Export…')!.disabled).toBe(false);
+  });
+
+  it('a selection too large to send points to Whole result', () => {
+    const big = 'x'.repeat(65536);
+    const rows = Array.from({ length: 520 }, (_, i) => [i, big]);
+    render(fakeStore(run([result(0, { columns: [id, name], rows })])));
+    press(gutters()[0]!);
+    act(() => anyButton('Export…')!.click());
+    expect(radio('Selection').disabled).toBe(false);
+    act(() => { root.render(<></>); });
+    render(fakeStore(run([result(0, { columns: [id, name], rows })])));
+    act(() => contributedCommands().find((c) => c.id === 'database:select-all-rows')!.run());
+    act(() => anyButton('Export…')!.click());
+    expect(radio('Selection').disabled).toBe(true);
+    expect(radio('Loaded rows').disabled).toBe(true);
+    expect(document.body.textContent).toContain('This selection is too large to send. Export the whole result instead.');
+    expect(radio('Whole result').checked).toBe(true);
+  });
+
+  it('a result without a run offers no Whole result', () => {
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })], { runId: null })));
+    act(() => anyButton('Export…')!.click());
+    expect(radio('Whole result').disabled).toBe(true);
+  });
+
+  it('a server confirm is dropped when a new run comes', async () => {
+    const { DbExportConfirmError } = await import('../../services/api.js');
+    mocks.startExport.mockRejectedValue(new DbExportConfirmError('Confirm the export first.'));
+    const store = fakeStore(run([result(0, { columns: [id], rows: [[1]] })]));
+    render(store);
+    act(() => anyButton('Export…')!.click());
+    act(() => radio('Whole result').click());
+    await act(async () => { sheetExport().click(); });
+    await flush();
+    expect(document.body.textContent).toContain('Export the whole result from');
+    act(() => store.set(run([result(0, { columns: [id], rows: [[2]] })], { runId: 'r2' })));
+    expect(document.body.textContent).not.toContain('Export the whole result from');
+  });
+
+  it('closing the tab mid-export does not cancel it; the done toast still comes', async () => {
+    vi.useFakeTimers();
+    mocks.startExport.mockResolvedValue(running);
+    mocks.getExport.mockResolvedValue({ ...running, state: 'done', rows: 3 });
+    render(fakeStore(run([result(0, { columns: [id], rows: [[1]] })])));
+    act(() => anyButton('Export…')!.click());
+    await act(async () => { sheetExport().click(); });
+    await flush();
+    act(() => { root.render(<></>); }); // the tab closed
+    await act(async () => { vi.advanceTimersByTime(500); });
+    await flush();
+    expect(mocks.cancelExport).not.toHaveBeenCalled();
+    expect(mocks.pushToast).toHaveBeenCalledWith('Exported 3 rows to links.csv', 'ok', expect.anything());
   });
 
   it('registers Export results… only while visible', () => {

@@ -1,58 +1,74 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import type { DataSourceView, DbCell, DbExportOptions, DbExportRequest, DbExportStatus, DbResultColumn } from '@argus/shared';
 import { api, DbExportConfirmError } from '../../services/api.js';
 import { toastError } from '../../errors/toastError.js';
-import { pushToast, type ToastTone } from '../../components/primitives/Toast.js';
 import { myWindowId } from '../../utils/windowId.js';
 import { selectedData } from './copyCells.js';
+import { dbExports, EXPORT_FAILED } from './exportTracker.js';
 import type { GridSelection } from './gridSelection.js';
+
+export { exportDoneMessage, EXPORT_POLL_MS } from './exportTracker.js';
 
 /*
  * Databases beta: one results panel's export. `start` sends the request (the server opens the
- * save dialog as a sheet on this window, so the renderer never sees a path), then polls the
- * status every 500 ms while it runs. Done → a toast with Reveal in Finder (by export id);
- * error → toastError; cancelled, or the save dialog dismissed → nothing.
+ * save dialog as a sheet on this window, so the renderer never sees a path), then hands the
+ * running export to the window's tracker (exportTracker), which polls it and says how it ended
+ * even after this panel or its tab is gone. `active` is this panel's running export, by `key`
+ * (the tab's run store), so a table tab shown again finds its export.
  *
- * Polling stops on unmount and while `paused` (a hidden console). A remount with the same `key`
- * (the tab's run store: a table tab unmounts when another tab is shown) picks a running export
- * up again; a closed tab drops its store, so nothing comes back for it. A prod whole export the
- * server wants confirmed comes back as `needsConfirm` for the caller to ask about.
+ * One export at a time per panel: from the moment `start` is called (the save dialog is still
+ * open) until the export ends, `exporting` is true and another `start` does nothing. While
+ * `paused` (a hidden console) the panel doesn't follow progress. A prod whole export the server
+ * wants confirmed comes back as `needsConfirm` for the caller to ask about.
  */
 
-export const EXPORT_POLL_MS = 500;
-const FAILED = 'Couldn’t export';
+/**
+ * The most bytes the export route parses (server routes/databases.ts EXPORT_BODY_LIMIT; pinned
+ * by scripts/check-dep-sync.mjs). A rows body over it is a 413, so the sheet points to Whole result.
+ */
+export const EXPORT_BODY_MAX_BYTES = 33554432;
+/** Room left for the options, the column list and the JSON around the rows. */
+const BODY_MARGIN = 0.95;
 
-/** The exports still running, by the key of the panel that started them. */
-const running = new WeakMap<object, string>();
-
-const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
-
-/** The done toast: rows and file, then what was cut or changed (any of which makes it a warning). */
-export function exportDoneMessage(s: DbExportStatus): { text: string; tone: ToastTone } {
-  const head = `Exported ${plural(s.rows, 'row', 'rows')} to ${s.fileName}`;
-  const notes: string[] = [];
-  const cut = s.truncatedCells ?? 0;
-  if (cut > 0) notes.push(`${plural(cut, 'value was', 'values were')} written cut at 64 KB.`);
-  if (s.warning) notes.push(s.warning);
-  return notes.length > 0 ? { text: `${head}. ${notes.join(' ')}`, tone: 'warn' } : { text: head, tone: 'ok' };
+/** An upper bound on a string's bytes inside JSON: UTF-8, with quotes and escapes. */
+function jsonBytes(text: string): number {
+  let n = text.length + 2;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20) n += 5;
+    else if (c === 0x22 || c === 0x5c) n += 1;
+    else if (c >= 0x800) n += 2;
+    else if (c >= 0x80) n += 1;
+  }
+  return n;
 }
 
-function announce(s: DbExportStatus): void {
-  if (s.state === 'done') {
-    const { text, tone } = exportDoneMessage(s);
-    pushToast(text, tone, {
-      action: {
-        label: 'Reveal in Finder',
-        run: () => api.revealDbExport(s.id).catch((err: unknown) => { toastError(err, 'Couldn’t show the file'); }),
-      },
-    });
-  } else if (s.state === 'error') {
-    toastError(new Error(s.error ?? 'The export failed.'), FAILED);
+function cellBytes(c: DbCell): number {
+  if (c === null) return 4;
+  if (typeof c === 'number') return 24;
+  if (typeof c === 'string') return jsonBytes(c);
+  return jsonBytes(c.preview) + 64;
+}
+
+/**
+ * Whether these rows (only the columns `cols`) would make an export body too large to send.
+ * Stops counting at the limit, so a huge result costs no more than the limit to check.
+ */
+export function rowsTooLarge(rows: readonly DbCell[][], cols: readonly number[], max = EXPORT_BODY_MAX_BYTES): boolean {
+  const budget = max * BODY_MARGIN;
+  let n = 0;
+  for (const row of rows) {
+    n += 2 + cols.length;
+    for (const c of cols) n += cellBytes(row[c] ?? null);
+    if (n > budget) return true;
   }
+  return false;
 }
 
 export interface DbExportHandle {
   active: DbExportStatus | null;
+  /** An export is starting (the save dialog is open) or running: another one waits. */
+  exporting: boolean;
   /** A request the server wants confirmed (prod, whole result); resend it with `confirmed: true`. */
   needsConfirm: DbExportRequest | null;
   start(req: DbExportRequest): Promise<void>;
@@ -60,79 +76,42 @@ export interface DbExportHandle {
   dismissConfirm(): void;
 }
 
+const noSubscribe = () => () => {};
+
 export function useDbExport(dataSource: DataSourceView, opts: { key?: object; paused?: boolean } = {}): DbExportHandle {
-  const { key, paused = false } = opts;
-  const [active, setActive] = useState<DbExportStatus | null>(() => {
-    const id = key ? running.get(key) : undefined;
-    return id ? { id, state: 'running', rows: 0, fileName: '' } : null;
-  });
+  const [ownKey] = useState<object>(() => ({}));
+  const key = opts.key ?? ownKey;
+  const paused = opts.paused ?? false;
+  const active = useSyncExternalStore(paused ? noSubscribe : dbExports.subscribe, () => dbExports.forKey(key));
   const [needsConfirm, setNeedsConfirm] = useState<DbExportRequest | null>(null);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const activeId = active?.state === 'running' ? active.id : null;
-
-  const finish = useCallback((s: DbExportStatus) => {
-    if (key && running.get(key) === s.id) running.delete(key);
-    setActive((cur) => (cur?.id === s.id ? null : cur));
-    announce(s);
-  }, [key]);
-
-  // Polls while running and shown; one request at a time, then the next 500 ms later.
-  useEffect(() => {
-    if (!activeId || paused) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = () => {
-      timer = setTimeout(() => {
-        void api.getDbExport(activeId).then((s) => {
-          if (stopped) return;
-          if (s.state === 'running') { setActive(s); poll(); } else finish(s);
-        }, (err: unknown) => {
-          if (stopped) return;
-          if (key && running.get(key) === activeId) running.delete(key);
-          setActive(null);
-          toastError(err, FAILED);
-        });
-      }, EXPORT_POLL_MS);
-    };
-    poll();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [activeId, paused, finish, key]);
+  const pending = useRef(false);
+  const [starting, setStarting] = useState(false);
 
   const start = useCallback(async (req: DbExportRequest) => {
+    if (pending.current || dbExports.forKey(key)) return;
+    pending.current = true;
+    setStarting(true);
     setNeedsConfirm(null);
-    let s;
     try {
-      s = await api.startDbExport(dataSource.id, { ...req, windowId: myWindowId });
+      const s = await api.startDbExport(dataSource.id, { ...req, windowId: myWindowId });
+      if (!('canceled' in s)) dbExports.track(s, key);
     } catch (err) {
-      if (!mounted.current) return;
       if (err instanceof DbExportConfirmError) setNeedsConfirm(req);
-      else toastError(err, FAILED);
-      return;
-    }
-    if ('canceled' in s) return;
-    if (s.state === 'running') {
-      if (key) running.set(key, s.id);
-      if (mounted.current) setActive(s);
-    } else {
-      announce(s);
+      else toastError(err, EXPORT_FAILED);
+    } finally {
+      pending.current = false;
+      setStarting(false);
     }
   }, [dataSource.id, key]);
 
+  const activeId = active?.id ?? null;
   const cancel = useCallback(async () => {
-    if (!activeId) return;
-    if (key && running.get(key) === activeId) running.delete(key);
-    setActive(null);
-    try {
-      await api.cancelDbExport(activeId);
-    } catch (err) {
-      toastError(err, 'Couldn’t cancel the export');
-    }
-  }, [activeId, key]);
+    if (activeId) await dbExports.cancel(activeId);
+  }, [activeId]);
 
   const dismissConfirm = useCallback(() => setNeedsConfirm(null), []);
 
-  return { active, needsConfirm, start, cancel, dismissConfirm };
+  return { active, exporting: starting || active !== null, needsConfirm, start, cancel, dismissConfirm };
 }
 
 /** What the Export sheet hands back: the rows to take and how to write them. */
