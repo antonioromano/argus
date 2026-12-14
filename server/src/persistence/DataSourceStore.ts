@@ -56,16 +56,30 @@ export class DataSourceStore {
   async load(): Promise<DataSource[]> {
     try {
       const data = JSON.parse(await readFile(this.filePath, 'utf-8'));
-      return Array.isArray(data) ? data.filter(isDataSource).map(strip) : [];
+      if (!Array.isArray(data)) {
+        console.warn('[DataSourceStore] file is not an array; backing up');
+        await this.backup();
+        return [];
+      }
+      const valid = data.filter(isDataSource);
+      if (valid.length !== data.length) {
+        console.warn(`[DataSourceStore] dropped ${data.length - valid.length} invalid entries; backing up`);
+        await this.backup();
+      }
+      return valid.map(strip);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
       console.warn('[DataSourceStore] load failed:', err);
       // Unparseable: keep a copy before the next save() overwrites it with [].
       if (err instanceof SyntaxError) {
-        await copyFile(this.filePath, `${this.filePath}.bak`).catch((e) => console.warn('[DataSourceStore] backup failed:', e));
+        await this.backup();
       }
       return [];
     }
+  }
+
+  private async backup(): Promise<void> {
+    await copyFile(this.filePath, `${this.filePath}.bak`).catch((e) => console.warn('[DataSourceStore] backup failed:', e));
   }
 
   async save(list: DataSource[]): Promise<void> {

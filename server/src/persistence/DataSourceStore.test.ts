@@ -33,13 +33,23 @@ test('drops entries failing validation', async (t) => {
     D('noname', { name: '' }), D('nohost', { host: '' }),
     D('badssh', { ssh: { host: 'h' } }), { nope: 1 },
   ]));
+  const raw = readFileSync(f, 'utf-8');
   assert.deepEqual((await new DataSourceStore(f).load()).map((d) => d.id), ['ok']);
+  assert.equal(readFileSync(f + '.bak', 'utf-8'), raw);
+});
+
+test('all-valid file writes no .bak', async (t) => {
+  const f = path.join(dir(t), 'ds.json');
+  writeFileSync(f, JSON.stringify([D('a')]));
+  await new DataSourceStore(f).load();
+  assert.equal(existsSync(f + '.bak'), false);
 });
 
 test('non-array file → empty list', async (t) => {
   const f = path.join(dir(t), 'ds.json');
   writeFileSync(f, '{"not":"array"}');
   assert.deepEqual(await new DataSourceStore(f).load(), []);
+  assert.equal(readFileSync(f + '.bak', 'utf-8'), '{"not":"array"}');
 });
 
 test('corrupt file is backed up and loads empty', async (t) => {
