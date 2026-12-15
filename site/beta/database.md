@@ -58,8 +58,10 @@ Roll back. It shows any open transaction, including one you started by typing `B
 switch back to Auto until it ends. The connection of a console with an open transaction never closes
 for being idle.
 
-- **Closing the console** asks you to commit or roll back first.
+- **Closing the console** asks you to commit or roll back first. In a window that doesn't have the
+  console, it tells you to commit or roll back from the window that has it.
 - **Quitting Argus** asks first, then rolls every open transaction back.
+- **Turning off the Databases beta** asks first, saying how many open transactions it rolls back.
 - **Closing a window** doesn't end its transactions. They stay open, holding their locks, until you
   commit or roll them back from their console.
 - **Grid changes** you submit while a transaction is open go into it, and are kept only when you
@@ -67,14 +69,26 @@ for being idle.
 
 On a data source marked prod, **Commit** always asks first, whether you click it or type `COMMIT`.
 Roll back never asks, and neither do `ROLLBACK` and savepoints. `BEGIN` and `START TRANSACTION` ask
-only when a transaction is already open, because MySQL commits that one implicitly.
+when a transaction is already open, or when an earlier write in the same run may have opened one,
+because MySQL commits that one implicitly. When a run would commit an open transaction this way
+(with `COMMIT`, `BEGIN`, a schema change such as `CREATE` or `ALTER`, `SET autocommit = 1` or
+`LOCK TABLES`), the question says so.
+
+A statement reads at most 500 rows at a time (**Load more** gets the next ones). While a transaction
+is open, or behind an RDS Proxy, a statement that returns more is read to the end and the rest is
+dropped, so the connection and its transaction stay. A very large read then takes longer, up to the
+console timeout.
+
+If the server rolls the transaction back itself, for example to break a deadlock, the failing
+statement's error says so.
 
 If the connection closes anyway, MySQL rolls the transaction back and a toast says so: "The
 transaction on *data source* was rolled back because the connection closed." Stopping a running
 query can close the connection too: when the server can't kill it (for example behind an RDS Proxy),
-Argus closes the connection instead, which rolls the open transaction back. If a Commit is
-interrupted that way, it may already have been applied even though the notice says rolled back, so
-check the data before you run it again.
+Argus closes the connection instead, which rolls the open transaction back. If the connection
+closes while a Commit is running, the Commit may already have been applied, so the toast says
+"The connection to *data source* closed during Commit. Check whether the changes were saved."
+Check the data before you run it again.
 
 If Argus itself crashes with a transaction open, MySQL rolls it back, and the next launch shows the
 same toast once.
@@ -84,6 +98,10 @@ same toast once.
 A `DELIMITER $$` line works as it does in the `mysql` client, so `CREATE PROCEDURE … END$$` runs as
 one statement. `DELIMITER ;` restores the default. The delimiter can't contain a quote, a backtick
 or a backslash. The `DELIMITER` line itself isn't sent to the server.
+
+A `DELIMITER` line Argus can't use is marked in the editor, with a caption that says why. Until you
+fix it, **Run all** runs nothing, and neither does ⌘↵ at or after that line. A selection has to hold
+whole `DELIMITER` lines: one that starts or ends partway through such a line runs nothing.
 
 ## Agent access
 
