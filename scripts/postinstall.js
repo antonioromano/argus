@@ -25,15 +25,19 @@ async function run() {
   }
 
   // ssh2's optional `cpu-features` is a native addon built for the system Node,
-  // which Electron cannot load. The root `overrides` points it at a JS stub so
-  // the real package is never fetched or built, but npm installs a `file:`
-  // override as a symlink out of node_modules that electron-builder can ship
-  // dangling. Remove it: ssh2 wraps its require in try/catch and runs without
+  // which Electron cannot load. The root `overrides` entry only keeps npm from
+  // downloading and building it: npm resolves its `file:` path from ssh2's folder,
+  // a path that does not exist (see the lockfile's `resolved`), and leaves a
+  // dangling `node_modules/cpu-features` link to it that electron-builder could
+  // ship. Remove the link: ssh2 wraps its require in try/catch and runs without
   // it. check:deps (Check 5) fails if it comes back.
-  try {
-    await rm(join('node_modules', 'cpu-features'), { recursive: true, force: true });
-  } catch (err) {
-    console.warn(`cpu-features: could not remove the stub link — ${err.message}`);
+  // ssh2's own node_modules too: an install that nests it there gets the same link.
+  for (const dir of [join('node_modules', 'cpu-features'), join('node_modules', 'ssh2', 'node_modules', 'cpu-features')]) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+    } catch (err) {
+      console.warn(`cpu-features: could not remove ${dir} — ${err.message}`);
+    }
   }
 
   try {
