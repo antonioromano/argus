@@ -120,10 +120,18 @@ test('ssh integration: pool, session and kill through one tunnel', { skip, timeo
 
     // SELECT SLEEP(30) on the session is stopped by KILL QUERY sent through the pool.
     const t0 = Date.now();
-    const sleeping = s.run('SELECT SLEEP(30)', [], rowsSink([]), kill);
+    const slept: unknown[][] = [];
+    const sleeping = s.run('SELECT SLEEP(30)', [], rowsSink(slept), kill);
     setTimeout(() => { void kill(s.threadId).catch(() => {}); }, 300);
-    await Promise.allSettled([sleeping]);
+    const [outcome] = await Promise.allSettled([sleeping]);
     assert.ok(Date.now() - t0 < 5000, `kill took ${Date.now() - t0} ms`);
+    // Interrupted, not failed for another reason: SLEEP returns 1 when killed, or the server
+    // reports ER_QUERY_INTERRUPTED (1317).
+    if (outcome.status === 'fulfilled') {
+      assert.deepEqual(slept, [['1']], 'SLEEP returns 1 when interrupted');
+    } else {
+      assert.equal((outcome.reason as { errno?: number }).errno, 1317, String(outcome.reason));
+    }
     const after1: unknown[][] = [];
     await s.run('SELECT 2', [], rowsSink(after1), kill);
     assert.deepEqual(after1, [['2']], 'the session stays usable');

@@ -11,6 +11,7 @@
 #
 # The DB URL is as the *bastion* sees it (mysql://root:<pw>@argus-sdd-mysql8:3306). Its user and
 # password come from ARGUS_TEST_MYSQL_URL when set; otherwise the printed line keeps <pw>.
+# Load the output with: eval "$(scripts/ssh-it.sh up)"
 set -euo pipefail
 
 NETWORK=argus-ssh-it
@@ -23,7 +24,7 @@ DIR="${DIR%/}/argus-ssh-it"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 up() {
-  docker container inspect "$MYSQL" >/dev/null 2>&1 \
+  [ "$(docker inspect -f '{{.State.Running}}' "$MYSQL" 2>/dev/null)" = true ] \
     || { echo "MySQL container $MYSQL is not running" >&2; exit 1; }
   docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NETWORK" >/dev/null
   local out
@@ -34,8 +35,10 @@ up() {
     esac
   fi
 
-  mkdir -p "$DIR/ctx"
+  # The key dir is never readable by others, not even for a moment.
+  mkdir -m 700 -p "$DIR"
   chmod 700 "$DIR"
+  mkdir -p "$DIR/ctx"
   [ -f "$DIR/id_ed25519" ] || ssh-keygen -q -t ed25519 -N '' -C argus-ssh-it -f "$DIR/id_ed25519"
   # The build context holds the public key only.
   cp "$DIR/id_ed25519.pub" "$DIR/ctx/id_ed25519.pub"
@@ -57,10 +60,15 @@ up() {
     cred="${ARGUS_TEST_MYSQL_URL#*://}"
     cred="${cred%@*}"
   fi
-  echo "export ARGUS_TEST_SSH=127.0.0.1:$PORT"
-  echo "export ARGUS_TEST_SSH_USER=argus"
-  echo "export ARGUS_TEST_SSH_KEY='$DIR/id_ed25519'"
-  echo "export ARGUS_TEST_SSH_DB_URL='mysql://$cred@$MYSQL:3306'"
+  # %q quotes for the shell, so a quote, space or $ in the password (or TMPDIR) survives
+  # `eval`/`source`. An @ or : in the password must already be percent-encoded in
+  # ARGUS_TEST_MYSQL_URL (it is a URL; the test decodes it), and the last @ ends the credentials.
+  printf 'export ARGUS_TEST_SSH=%q\n' "127.0.0.1:$PORT"
+  printf 'export ARGUS_TEST_SSH_USER=%q\n' argus
+  printf 'export ARGUS_TEST_SSH_KEY=%q\n' "$DIR/id_ed25519"
+  printf 'export ARGUS_TEST_SSH_DB_URL=%q\n' "mysql://$cred@$MYSQL:3306"
+  # npm drops the quoting of --test-name-pattern; run the file directly instead.
+  echo "# then, from server/: node --import tsx --test --test-name-pattern='ssh integration' src/services/db/ssh/ssh.integration.test.ts"
 }
 
 down() {
