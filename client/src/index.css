@@ -3921,6 +3921,10 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-cellviewer-edit { resize: none; border: none; background: var(--bg-0); }
 .argus-db-cellviewer-edit:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-db-cellviewer-foot { flex-shrink: 0; padding: var(--s-2) var(--s-3); border-top: var(--hairline) solid var(--line-2); }
+/* Console editor: the statement ⌘↵ would run (soft tint + a gutter bar) and, stronger, the one a run is executing. Background and a border inside the gutter's own width only: line height never changes. */
+.argus-db-stmt { background: var(--accent-bg); }
+.argus-db-stmt-running { background: var(--accent-glow); }
+.argus-db-stmt-gutter { box-sizing: border-box; border-left: 2px solid var(--accent); }
 /* Console tab: toolbar, editor on top (40 % of the tab body), results below. */
 .argus-db-console {
   --db-console-editor-h: 40%;

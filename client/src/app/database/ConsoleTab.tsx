@@ -17,6 +17,7 @@ import { pendingCount } from './editModel.js';
 import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
 import { rerunsSafely, splitSql, statementAt } from './sqlStatements.js';
+import type { TextRange } from './statementHighlight.js';
 import { NOT_RERUN_MESSAGE } from './useGridEdits.js';
 import { useConsoleText } from './useConsoleText.js';
 import { pendingInRun, submittingInRun, useDiscardGuard } from './useDiscardGuard.js';
@@ -124,9 +125,17 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
     () => pendingInRun(store, edits),
     () => submittingInRun(store, edits),
   );
-  const send = useCallback((statements: string[]) => {
-    guard(() => { void store.run(statements).then(reportAck); });
+  // The span a ⌘↵ / Run sent, tinted while it runs. Set only once the run really starts (a run the
+  // discard guard cancelled leaves it alone), and dropped when nothing is running or waiting on
+  // the prod sheet.
+  const [sentSpan, setSentSpan] = useState<TextRange | null>(null);
+  const send = useCallback((statements: string[], span: TextRange | null = null) => {
+    guard(() => {
+      setSentSpan(span);
+      void store.run(statements).then(reportAck);
+    });
   }, [store, guard]);
+  if (sentSpan && !state.running && !state.pendingConfirm) setSentSpan(null);
 
   const run = useCallback((mode: SqlRunMode, all: string, selection: string | null, offset: number) => {
     if (busy) return;
@@ -144,7 +153,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
     }
     const span = statementAt(all, offset);
     if (!span) { pushToast('Put the cursor in a statement to run it.', 'warn'); return; }
-    send([span.sql]);
+    send([span.sql], { start: span.start, end: span.end });
   }, [busy, send]);
 
   const runCurrent = useCallback(() => run('current', textRef.current, cursor.current.selection, cursor.current.offset), [run]);
@@ -212,6 +221,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         onRun={run}
         onCancel={cancel}
         running={busy}
+        runningRange={state.running ? sentSpan : null}
         onCursor={(selection, offset) => { cursor.current = { selection, offset }; }}
         onBlur={() => { void flush(); }}
         path={`argus-db-console:/${tab.id}.sql`}
@@ -250,7 +260,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         confirmLabel="Run"
         confirmDestructive
         onConfirm={() => { void store.runConfirmed().then(reportAck); }}
-        onCancel={() => store.dismissConfirm()}
+        onCancel={() => { setSentSpan(null); store.dismissConfirm(); }}
       />
       {discardSheet}
     </div>

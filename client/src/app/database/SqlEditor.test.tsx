@@ -14,6 +14,7 @@ const fake = vi.hoisted(() => ({
   listeners: [] as ReturnType<typeof vi.fn>[],
   addCommand: vi.fn(),
   keys: new Map<string, { set: ReturnType<typeof vi.fn> }>(),
+  collections: [] as { set: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }[],
 }));
 
 const KeyMod = { CtrlCmd: 2048, Shift: 1024 };
@@ -21,7 +22,7 @@ const KeyCode = { Enter: 3, Escape: 9 };
 
 function fakeEditor() {
   const listen = () => { const dispose = vi.fn(); fake.listeners.push(dispose); return { dispose }; };
-  const model = { getValue: () => 'SELECT 1;\nSELECT 2;', getValueInRange: () => '', getOffsetAt: () => 12 };
+  const model = { getValue: () => 'SELECT 1;\nSELECT 2;', getValueInRange: () => '', getOffsetAt: () => 12, getPositionAt: () => ({ lineNumber: 1, column: 1 }) };
   return {
     addAction: (action: Action) => { const dispose = vi.fn(); fake.actions.push({ action, dispose }); return { dispose }; },
     addCommand: fake.addCommand,
@@ -33,6 +34,9 @@ function fakeEditor() {
     getSelection: () => ({ isEmpty: () => true }),
     getPosition: () => ({ lineNumber: 2, column: 3 }),
     updateOptions: vi.fn(),
+    createDecorationsCollection: () => { const c = { set: vi.fn(), clear: vi.fn() }; fake.collections.push(c); return c; },
+    onDidChangeModelContent: listen,
+    onDidChangeModel: listen,
   };
 }
 
@@ -42,7 +46,7 @@ vi.mock('@monaco-editor/react', async () => {
   const { useEffect } = await import('react');
   function MockEditor({ onMount }: { onMount(e: unknown, m: unknown): void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(() => { onMount(fakeEditor(), { KeyMod, KeyCode }); }, []);
+    useEffect(() => { onMount(fakeEditor(), { KeyMod, KeyCode, Range: class {}, editor: { TrackedRangeStickiness: { NeverGrowsWhenTypingAtEdges: 1 } } }); }, []);
     return null;
   }
   return { loader: { config: vi.fn() }, default: MockEditor };
@@ -55,14 +59,14 @@ declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 let container: HTMLDivElement; let root: Root;
 const onRun = vi.fn();
 const onCancel = vi.fn();
-function render(running = false) {
-  act(() => root.render(<SqlEditor value="" onChange={() => {}} onRun={onRun} onCancel={onCancel} running={running} />));
+function render(running = false, runningRange?: { start: number; end: number } | null) {
+  act(() => root.render(<SqlEditor value="" onChange={() => {}} onRun={onRun} onCancel={onCancel} running={running} runningRange={runningRange} />));
 }
 const action = (keybinding: number) => fake.actions.find((a) => a.action.keybindings?.includes(keybinding))!;
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  fake.actions = []; fake.listeners = []; fake.keys.clear(); fake.addCommand.mockReset();
+  fake.actions = []; fake.listeners = []; fake.collections = []; fake.keys.clear(); fake.addCommand.mockReset();
   onRun.mockReset(); onCancel.mockReset();
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
@@ -94,6 +98,16 @@ describe('SqlEditor', () => {
     expect(fake.keys.get('argusDbRunning')!.set).toHaveBeenLastCalledWith(true);
     esc.run();
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands runningRange to the statement highlight: set when it appears, cleared when it goes', () => {
+    render();
+    const running = fake.collections[1];
+    expect(fake.collections).toHaveLength(2);
+    render(true, { start: 0, end: 8 });
+    expect(running.set).toHaveBeenLastCalledWith([expect.objectContaining({ options: expect.objectContaining({ className: 'argus-db-stmt-running' }) })]);
+    render(false, null);
+    expect(running.set).toHaveBeenLastCalledWith([]);
   });
 
   it('disposes its actions and listeners on unmount', () => {

@@ -5,6 +5,7 @@ import { useFontSettings } from '../../context/font-settings-context.js';
 import { useTheme } from '../../context/theme-context.js';
 import { attachShikiToMonaco, monacoThemeName } from '../../syntax/monacoShiki.js';
 import { noteEditorBlurred, noteEditorFocused } from '../../utils/editorFocusReporting.js';
+import { attachStatementHighlight, type StatementHighlight, type TextRange } from './statementHighlight.js';
 
 // Same setup as MonacoPane (both idempotent): the bundled Monaco, the Argus themes and Shiki grammars.
 loader.config({ monaco });
@@ -23,6 +24,8 @@ interface SqlEditorProps {
   /** ⎋ while `running`. */
   onCancel(): void;
   running: boolean;
+  /** The span of the statement a ⌘↵ run is executing: tinted stronger, and it follows edits. */
+  runningRange?: TextRange | null;
   /** The selection and cursor, as they move (for the toolbar and palette runs). */
   onCursor?(selection: string | null, offset: number): void;
   onBlur?(): void;
@@ -37,17 +40,23 @@ interface SqlEditorProps {
  * but only while one is running and neither the suggest nor the find widget is open, so those
  * still close on ⎋. Focus is reported like MonacoPane does (menu accelerator gating).
  */
-export function SqlEditor({ value, onChange, onRun, onCancel, running, onCursor, onBlur, path }: SqlEditorProps) {
+export function SqlEditor({ value, onChange, onRun, onCancel, running, runningRange, onCursor, onBlur, path }: SqlEditorProps) {
   const { theme, palette } = useTheme();
   const { codeFontSize } = useFontSettings();
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const runningKey = useRef<monaco.editor.IContextKey<boolean> | null>(null);
   const focusReported = useRef(false);
+  const highlight = useRef<StatementHighlight | null>(null);
+  const runningRangeRef = useRef(runningRange ?? null);
   // Monaco commands are bound once at mount: they read the latest props through this.
   const latest = useRef({ onRun, onCancel, onCursor, onBlur });
   useEffect(() => { latest.current = { onRun, onCancel, onCursor, onBlur }; });
 
   useEffect(() => { runningKey.current?.set(running); }, [running]);
+  useEffect(() => {
+    runningRangeRef.current = runningRange ?? null;
+    highlight.current?.setRunning(runningRangeRef.current);
+  }, [runningRange]);
   useEffect(() => { editorRef.current?.updateOptions({ fontSize: codeFontSize }); }, [codeFontSize]);
   const disposables = useRef<monaco.IDisposable[]>([]);
   useEffect(() => () => {
@@ -87,7 +96,10 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, onCursor,
         // Actions, not addCommand: addCommand binds the key in every editor on the page for good;
         // an action is limited to this editor (editorId) and is disposed with the component.
         const subs = disposables.current;
+        highlight.current = attachStatementHighlight(editor, m);
+        highlight.current.setRunning(runningRangeRef.current);
         subs.push(
+          { dispose: () => { highlight.current?.dispose(); highlight.current = null; } },
           editor.addAction({ id: 'argus.db.runStatement', label: 'Run statement', keybindings: [m.KeyMod.CtrlCmd | m.KeyCode.Enter], run: () => fire('current') }),
           editor.addAction({ id: 'argus.db.runAll', label: 'Run all', keybindings: [m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.Enter], run: () => fire('all') }),
           editor.addAction({

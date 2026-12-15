@@ -16,6 +16,7 @@ interface EditorProps {
   onRun(mode: 'current' | 'all', text: string, selection: string | null, offset: number): void;
   onCancel(): void;
   running: boolean;
+  runningRange?: { start: number; end: number } | null;
 }
 const mocks = vi.hoisted(() => ({
   get: vi.fn(), save: vi.fn(), claim: vi.fn(), toastError: vi.fn(), pushToast: vi.fn(), describe: vi.fn(), submit: vi.fn(),
@@ -83,6 +84,50 @@ afterEach(() => {
 });
 
 describe('ConsoleTab', () => {
+  const endRun = () => act(() => { store.apply({ runId: (socket.emit.mock.calls.find((c) => c[0] === 'db:run')![1] as { runId: string }).runId, type: 'end', cancelled: false }); });
+
+  it('⌘↵ hands the statement span to the editor while it runs and null after the end', async () => {
+    render();
+    await settle();
+    const text = editor().value;
+    expect(editor().runningRange ?? null).toBeNull();
+    act(() => editor().onRun('current', text, null, text.indexOf('SELECT 2') + 3));
+    ackLastRun({ ok: true });
+    expect(editor().runningRange).toEqual({ start: 10, end: 18 });
+    endRun();
+    expect(editor().runningRange ?? null).toBeNull();
+  });
+
+  it('Run all and a selection run hand the editor no span', async () => {
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    ackLastRun({ ok: true });
+    expect(editor().runningRange ?? null).toBeNull();
+    endRun();
+    act(() => editor().onRun('current', editor().value, 'SELECT 1', 0));
+    expect(editor().runningRange ?? null).toBeNull();
+  });
+
+  it('a prod confirmation keeps the span for the confirmed run and dismissing it drops it', async () => {
+    render();
+    await settle();
+    const text = editor().value;
+    act(() => editor().onRun('current', text, null, 2));
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: ['SELECT 1'] } } as never);
+    expect(editor().runningRange ?? null).toBeNull();
+    const sheetButton = (label: string) => [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+    act(() => sheetButton('Run').click());
+    expect(editor().runningRange).toEqual({ start: 0, end: 8 });
+    endRun();
+
+    act(() => editor().onRun('current', text, null, 12));
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: ['SELECT 2'] } } as never);
+    act(() => sheetButton('Cancel').click());
+    act(() => editor().onRun('all', text, null, 0));
+    expect(editor().runningRange ?? null).toBeNull();
+  });
+
   it('hands its data source to the results (G8): a prod whole export names it', async () => {
     render();
     await settle();
@@ -416,6 +461,19 @@ describe('ConsoleTab', () => {
       expect(runCalls()).toHaveLength(2);
       expect(runCalls()[1].statements).toEqual(['SELECT 1', 'SELECT 2']);
       expect(second.isDisposed()).toBe(true);
+    });
+
+    it('a ⌘↵ run the discard guard cancelled leaves no span for a later Run all', async () => {
+      const runId = await ranTwo();
+      act(() => editsOf(runId, 1).update((p) => addRow(p, 'a')));
+      act(() => editor().onRun('current', editor().value, null, 0));
+      act(() => sheetButton('Cancel').click());
+      expect(editor().runningRange ?? null).toBeNull();
+      act(() => button('Run all')!.click());
+      act(() => sheetButton('Discard changes').click());
+      ackLastRun({ ok: true });
+      expect(store.getSnapshot().running).toBe(true);
+      expect(editor().runningRange ?? null).toBeNull();
     });
 
     it('with no pending changes a rerun runs at once', async () => {
