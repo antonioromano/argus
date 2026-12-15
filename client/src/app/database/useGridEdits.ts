@@ -41,7 +41,7 @@ export interface GridEdits {
   grid: GridEditProps | undefined;
   /** The last Submit's failure as the bar shows it, or null. */
   failureText: string | null;
-  /** Saved but not reloaded (NOT_RELOADED_MESSAGE), until the next edit; or null. */
+  /** Saved but not reloaded (NOT_RELOADED_MESSAGE or the caller's reason), until the next edit; or null. */
   notice: string | null;
   submit(): Promise<void>;
   preview(): Promise<string[]>;
@@ -101,6 +101,8 @@ export const UNDO_WHILE_SAVING_MESSAGE = 'The revert wasn’t undone because cha
 export const UNDO_GONE_MESSAGE = 'The revert can’t be undone: these rows were replaced.';
 /** Said when the caller didn't reload the result after a Submit (a console's other results hold edits). */
 export const NOT_RELOADED_MESSAGE = 'Saved. Other results have unsaved changes, so this result wasn’t reloaded.';
+/** Said when the caller didn't reload the result because its statement isn't a read (a CALL…). */
+export const NOT_RERUN_MESSAGE = 'Saved. This statement may change data, so it wasn’t run again to reload the rows.';
 
 /** A Submit or a preview refused before anything was sent; the message is the reason. */
 export class EditRefusedError extends Error {
@@ -128,9 +130,10 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   store: EditStore | null;
   /**
    * Reloads the result after a successful Submit (table tab: page query; console: this statement
-   * alone). `false`: it didn't (another result holds edits a reload would drop); the bar says so.
+   * alone). `false`: it didn't (another result holds edits a reload would drop); the bar says
+   * NOT_RELOADED_MESSAGE. A string: it didn't, and the bar says that instead.
    */
-  reload(): boolean | void;
+  reload(): boolean | string | void;
   /** The grid's view order (onSortChange): the failure names a row by its position on screen. */
   order?: readonly number[] | null;
   /** The grid asked to edit a long value: the panel opens the cell viewer in edit mode. */
@@ -186,8 +189,8 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   const [asked, setConfirm] = useState<{ counts: SubmitConfirm; pending: PendingEdits } | null>(null);
   const confirm = asked && asked.pending === pending ? asked.counts : null;
   // Saved without a reload: said until the edits change (a new edit, or Undo of a revert).
-  const [unreloaded, setUnreloaded] = useState<PendingEdits | null>(null);
-  const notice = unreloaded !== null && unreloaded === pending ? NOT_RELOADED_MESSAGE : null;
+  const [unreloaded, setUnreloaded] = useState<{ pending: PendingEdits; message: string } | null>(null);
+  const notice = unreloaded !== null && unreloaded.pending === pending ? unreloaded.message : null;
 
   /** The changeset now; null when nothing is pending; a refusal (with its reason) otherwise. */
   const changesNow = useCallback((): { e: Editable; changes: DbRowChange[] } | { refused: string } | null => {
@@ -236,7 +239,12 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
       const gone = store.isDisposed();
       store.saved();
       pushToast(`Saved ${changesLabel(res.updated + res.inserted + res.deleted)}.`, 'ok');
-      if (!gone && mounted.current && latest.current.reload() === false) setUnreloaded(store.getSnapshot().pending);
+      if (!gone && mounted.current) {
+        const reloaded = latest.current.reload();
+        if (reloaded === false || typeof reloaded === 'string') {
+          setUnreloaded({ pending: store.getSnapshot().pending, message: reloaded === false ? NOT_RELOADED_MESSAGE : reloaded });
+        }
+      }
     } else if (res.kind === 'failed') {
       // The result is gone (its tab closed or a new run started): nobody would see the bar.
       if (store.isDisposed()) toastError(new Error(failureLine(null, res.error)), 'Couldn’t save the changes');

@@ -68,8 +68,11 @@ interface OpenEdit { runId: string | null; index: number; edit: LongEdit }
  */
 export interface ResultsEditing {
   storeFor(runId: string, index: number): EditStore;
-  /** `false`: not reloaded (another result holds edits a reload would drop); the bar says so. */
-  reload(result: StatementResult): boolean | void;
+  /**
+   * `false`: not reloaded (another result holds edits a reload would drop); the bar says so. A
+   * string: not reloaded, for that reason (the bar shows it).
+   */
+  reload(result: StatementResult): boolean | string | void;
 }
 
 /** Where Copy as SQL UPDATE finds a table's primary key: the data source's schema tree. */
@@ -213,7 +216,7 @@ interface ExportProps {
 /** What a rowset needs to edit: its result's store (null: read-only, no bar), reload, long edits. */
 interface EditProps {
   editStore: EditStore | null;
-  onReload: ((r: StatementResult) => boolean | void) | undefined;
+  onReload: ((r: StatementResult) => boolean | string | void) | undefined;
   onEditLong(edit: LongEdit): void;
 }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  splitSql, statementAt, runLimitError, utf8Bytes, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_BYTES, RUN_STATEMENTS_MAX_BYTES,
+  splitSql, statementAt, runLimitError, rerunsSafely, utf8Bytes, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_BYTES, RUN_STATEMENTS_MAX_BYTES,
 } from './sqlStatements.js';
 
 const sqls = (text: string) => splitSql(text).map((s) => s.sql);
@@ -153,5 +153,21 @@ describe('runLimitError matches the server limits', () => {
     expect(runLimitError(['\u0001'.repeat(200000)])).toBe(tooLong);
     expect(runLimitError(['€'.repeat(RUN_STATEMENTS_MAX_BYTES / 3)])).toBe(tooLong);
     expect(utf8Bytes('a€🙂')).toBe(8);
+  });
+});
+
+describe('rerunsSafely: only a statement that starts as a read runs again after a Submit', () => {
+  it('SELECT, WITH, TABLE or ( after leading whitespace and comments, any case', () => {
+    for (const sql of [
+      'SELECT * FROM t', 'select 1', '  \n\tSelect 1', 'WITH c AS (SELECT 1) SELECT * FROM c', 'table t', '(SELECT 1) UNION (SELECT 2)',
+      '/* note */ SELECT 1', '-- note\nSELECT 1', '# note\nSELECT 1', '/* a */ -- b\n # c\n  (SELECT 1)',
+    ]) expect(rerunsSafely(sql), sql).toBe(true);
+  });
+  it('anything else is not run again', () => {
+    for (const sql of [
+      'CALL proc()', 'call p', 'SHOW TABLES', 'EXPLAIN SELECT 1', 'UPDATE t SET a = 1', 'SELECTX 1', 'tables',
+      // An executable comment may hold anything: it isn't stripped.
+      '/*!50000 CALL p() */ SELECT 1', '/*+ hint */ SELECT 1', '--x\nSELECT 1', '/* unterminated SELECT 1', '', '   ',
+    ]) expect(rerunsSafely(sql), sql).toBe(false);
   });
 });

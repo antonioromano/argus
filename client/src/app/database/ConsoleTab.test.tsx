@@ -6,6 +6,7 @@ import { ConsoleTab } from './ConsoleTab.js';
 import { DbRunRegistry, RunStore } from './runStore.js';
 import { EditStore } from './editStore.js';
 import { addRow } from './editModel.js';
+import { NOT_RERUN_MESSAGE } from './useGridEdits.js';
 import { contributedCommands } from '../../commands/registry.js';
 
 /** What the last render handed the editor; the mock is a textarea plus these callbacks. */
@@ -304,7 +305,7 @@ describe('ConsoleTab', () => {
       ],
       indexes: [], foreignKeys: [], engine: 'InnoDB',
     };
-    async function twoResults() {
+    async function twoResults(first = 'SELECT 1') {
       const stores = new Map<string, EditStore>();
       const edits = (runId: string, index: number) => {
         const k = `${runId}:${index}`;
@@ -319,7 +320,7 @@ describe('ConsoleTab', () => {
       const runId = runCalls()[0] && (socket.emit.mock.calls.find((c) => c[0] === 'db:run')![1] as { runId: string }).runId;
       act(() => {
         for (const index of [0, 1]) {
-          store.apply({ runId, type: 'columns', index, sql: `SELECT ${index + 1}`, columns: cols });
+          store.apply({ runId, type: 'columns', index, sql: index === 0 ? first : `SELECT ${index + 1}`, columns: cols });
           store.apply({ runId, type: 'rows', index, offset: 0, rows: [[1, 'a']] });
           store.apply({ runId, type: 'done', index, hasMore: false, elapsedMs: 1 } as never);
         }
@@ -348,6 +349,13 @@ describe('ConsoleTab', () => {
       const reruns = await submitFirst();
       expect(reruns.map((r) => r.statements)).toEqual([['SELECT 1']]);
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    });
+
+    it('a statement that isn’t a read (CALL) isn’t run again; the bar says so', async () => {
+      await twoResults('CALL proc()');
+      const reruns = await submitFirst();
+      expect(reruns).toEqual([]);
+      expect(container.textContent).toContain(NOT_RERUN_MESSAGE);
     });
 
     it('another result with unsaved changes skips the reload and says so', async () => {

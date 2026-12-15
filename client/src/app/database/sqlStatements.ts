@@ -139,3 +139,16 @@ export function runLimitError(statements: readonly string[]): string | null {
   }
   return null;
 }
+
+/** Leading whitespace and plain comments (an executable or hint comment `/*!`, `/*M!`, `/*+` is code). */
+const LEADING_NOISE_RE = /^(?:\s+|\/\*(?![!+]|M!)[\s\S]*?\*\/|(?:#|--(?=\s|$))[^\n]*(?:\n|$))*/;
+
+/**
+ * May a statement run again on its own to reload its rows after a grid Submit? Only one that
+ * starts as a read: SELECT, WITH, TABLE or `(`, after leading whitespace and comments. Anything
+ * else (CALL, a write that returned rows…) could do again what it did, so it isn't re-run.
+ */
+export function rerunsSafely(sql: string): boolean {
+  const rest = sql.replace(LEADING_NOISE_RE, '');
+  return /^(?:(?:select|with|table)\b|\()/i.test(rest);
+}

@@ -16,7 +16,8 @@ import type { EditStore } from './editStore.js';
 import { pendingCount } from './editModel.js';
 import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
-import { splitSql, statementAt } from './sqlStatements.js';
+import { rerunsSafely, splitSql, statementAt } from './sqlStatements.js';
+import { NOT_RERUN_MESSAGE } from './useGridEdits.js';
 import { useConsoleText } from './useConsoleText.js';
 import { pendingInRun, submittingInRun, useDiscardGuard } from './useDiscardGuard.js';
 
@@ -87,12 +88,14 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const busy = state.running || state.results.some((r) => r.loadingMore);
   // After a Submit the edited statement runs again alone (its result replaces the run's others),
-  // unless another result of the run holds unsaved edits: the new run would drop them.
+  // unless another result of the run holds unsaved edits (the new run would drop them), or the
+  // statement isn't a read: a CALL whose SELECT names one table would run the procedure again.
   const editing = useMemo<ResultsEditing | undefined>(() => {
     if (!edits) return undefined;
     return {
       storeFor: edits,
       reload: (r) => {
+        if (!rerunsSafely(r.sql)) return NOT_RERUN_MESSAGE;
         const { runId, results } = store.getSnapshot();
         const othersPending = runId !== null && results.some((x) => x.index !== r.index && x.status === 'rows'
           && pendingCount(edits(runId, x.index).getSnapshot().pending) > 0);

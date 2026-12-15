@@ -101,6 +101,16 @@ describe('useGridEdits', () => {
     expect(box.cur.grid).toBeUndefined();
   });
 
+  it('a reload that answers with a reason shows that reason as the notice', async () => {
+    const store = new EditStore();
+    await mount({ store });
+    reload.mockReturnValue('Not reloaded: because.');
+    act(() => twoUpdates(store));
+    mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0 });
+    await act(() => box.cur.submit());
+    expect(box.cur.notice).toBe('Not reloaded: because.');
+  });
+
   it('a non-prod Submit sends the changeset; applied saves, toasts and reloads', async () => {
     const onSaved = vi.fn();
     const store = new EditStore(onSaved);
