@@ -1,4 +1,4 @@
-import type { DataSource, DataSourceColor, DataSourceInput, DataSourceSsh, DataSourceView, SshKeySource, TlsMode } from '@argus/shared';
+import type { DataSource, DataSourceColor, DbAgentAccess, DataSourceInput, DataSourceSsh, DataSourceView, SshKeySource, TlsMode } from '@argus/shared';
 
 /**
  * The data source sheet's form state and its mapping to `DataSourceInput`.
@@ -20,6 +20,11 @@ export interface DataSourceForm {
   tlsChosen: boolean;
   color: DataSourceColor;
   readOnly: boolean;
+  /**
+   * What Argus sessions may do through the MCP db tools. Always sent: PUT replaces the source,
+   * so leaving it out would save it as Off.
+   */
+  agentAccess: DbAgentAccess;
   /** The SSH tunnel: off sends no `ssh` at all. */
   useSsh: boolean;
   sshHost: string;
@@ -72,7 +77,7 @@ export function emptyForm(): DataSourceForm {
     name: '', host: '', port: String(DEFAULT_PORT), user: '', database: '',
     password: '', clearPassword: false,
     tls: defaultTlsMode(''), tlsChosen: false,
-    color: 'none', readOnly: false,
+    color: 'none', readOnly: false, agentAccess: 'off',
     ...NO_SSH,
   };
 }
@@ -87,7 +92,7 @@ export function formFromView(ds: DataSourceView): DataSourceForm {
     name: ds.name, host: ds.host, port: String(ds.port), user: ds.user, database: ds.database ?? '',
     password: '', clearPassword: false,
     tls: effectiveTls(ds), tlsChosen: ds.options?.tls !== undefined,
-    color: ds.color, readOnly: ds.readOnly,
+    color: ds.color, readOnly: ds.readOnly, agentAccess: ds.agentAccess ?? 'off',
     ...NO_SSH,
   };
   if (ds.ssh) {
@@ -185,6 +190,7 @@ export function toInput(form: DataSourceForm): DataSourceInput {
     user: form.user.trim(),
     color: form.color,
     readOnly: form.readOnly,
+    agentAccess: form.agentAccess,
     options: {
       tls: form.tls,
       ...(form.connectTimeoutMs !== undefined ? { connectTimeoutMs: form.connectTimeoutMs } : {}),
@@ -209,6 +215,26 @@ export function tlsWarning(form: Pick<DataSourceForm, 'host' | 'tls'>): string |
   if (form.tls === 'off' && !isLoopbackHost(form.host)) return 'The password and data are sent unencrypted to this host.';
   return null;
 }
+
+/**
+ * The caption lines under Agent access, in order; none while it is Off. The server applies the
+ * same rules (read-only wins, prod writes wait for a card); these only say so.
+ */
+export function agentAccessNote(
+  form: Pick<DataSourceForm, 'agentAccess' | 'readOnly' | 'color'>, mcpServerEnabled: boolean,
+): string[] {
+  if (form.agentAccess === 'off') return [];
+  const lines = ['Claude sessions in Argus can use this data source through the Argus MCP server. Rows an agent reads become part of that session’s conversation.'];
+  if (form.agentAccess === 'readwrite') {
+    if (form.readOnly) lines.push('This data source is read-only, so agents can only read.');
+    else if (form.color === 'prod') lines.push('Each agent write waits for your approval in Argus.');
+  }
+  if (!mcpServerEnabled) lines.push(AGENT_ACCESS_MCP_OFF);
+  return lines;
+}
+
+/** The last agentAccessNote line, shown as a warning. */
+export const AGENT_ACCESS_MCP_OFF = 'The Argus MCP server is off in Settings, so sessions can’t reach this data source yet.';
 
 // The renderer's copies of the server's pairing rules (server/src/routes/databases.ts; check-dep-sync
 // pins both): a saved secret is reused only for the target it was saved for (G3).

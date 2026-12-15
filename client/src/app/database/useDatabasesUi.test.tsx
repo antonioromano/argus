@@ -718,6 +718,18 @@ describe('useDatabasesUi', () => {
       expect(edits.getSnapshot().pending.added).toHaveLength(1);
     });
 
+    it('an Agent access change does not ask: it doesn’t reconnect', async () => {
+      mocks.update.mockImplementation(async (id: string, input: object) => ({ ...saved, ...input, id, reconnected: false }));
+      const edits = await editWithPending(() => {
+        const rw = [...document.querySelectorAll('[role="group"][aria-label="Agent access"] [role="radio"]')]
+          .find((b) => b.textContent?.trim() === 'Read and write') as HTMLButtonElement;
+        act(() => rw.click());
+      });
+      expect(sheet()).toBeNull();
+      expect(mocks.update).toHaveBeenCalledWith('a', expect.objectContaining({ agentAccess: 'readwrite' }));
+      expect(edits.isDisposed()).toBe(false);
+    });
+
     it('the server decides: a save it reconnected for drops the edits even when the copy said no', async () => {
       mocks.update.mockImplementation(async (id: string, input: object) => ({ ...saved, ...input, id, reconnected: true }));
       const edits = await editWithPending(() => typeInto('Name', 'Renamed'));

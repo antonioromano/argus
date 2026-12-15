@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { DataSourceView } from '@argus/shared';
 import {
-  defaultTlsMode, emptyForm, formFromView, needsSecretsToTest, saveReconnects, setHost, setSshEndpoint, tlsWarning, toInput, trustHostKey, validateForm,
+  agentAccessNote, defaultTlsMode, emptyForm, formFromView, needsSecretsToTest, saveReconnects, setHost, setSshEndpoint, tlsWarning, toInput, trustHostKey, validateForm,
 } from './dataSourceForm.js';
 
 const view = (over: Partial<DataSourceView> = {}): DataSourceView => ({
@@ -34,7 +34,7 @@ describe('toInput', () => {
     const input = toInput(setHost(filled(), 'localhost'));
     expect(input).toEqual({
       name: 'Local', engine: 'mysql', host: 'localhost', port: 3306, user: 'root',
-      color: 'none', readOnly: false, options: { tls: 'off' },
+      color: 'none', readOnly: false, options: { tls: 'off' }, agentAccess: 'off',
     });
   });
 
@@ -242,5 +242,66 @@ describe('saveReconnects (the copy of the server’s needsReconnect)', () => {
     expect(argusBody.ssh).toEqual(ssh);
     expect(saveReconnects(argus, argusBody)).toBe(false);
     expect(saveReconnects(argus, { ...argusBody, regenerateSshKey: true })).toBe(true);
+  });
+});
+
+describe('agent access', () => {
+  it('agentAccess defaults to off, round-trips through formFromView/toInput', () => {
+    expect(emptyForm().agentAccess).toBe('off');
+    expect(toInput(filled()).agentAccess).toBe('off');
+    for (const agentAccess of ['off', 'read', 'readwrite'] as const) {
+      expect(formFromView(view({ agentAccess })).agentAccess).toBe(agentAccess);
+      expect(toInput(formFromView(view({ agentAccess }))).agentAccess).toBe(agentAccess);
+    }
+  });
+
+  it('a view without agentAccess reads as off', () => {
+    expect(formFromView(view()).agentAccess).toBe('off');
+  });
+
+  it('editing another field keeps it', () => {
+    const f = { ...formFromView(view({ agentAccess: 'readwrite' })), name: 'Renamed', readOnly: true };
+    expect(toInput(f).agentAccess).toBe('readwrite');
+  });
+
+  it('an access-only change does not reconnect', () => {
+    const saved = view({ options: { tls: 'verify' }, agentAccess: 'off' });
+    const body = toInput({ ...formFromView(saved), agentAccess: 'readwrite' });
+    expect(body.agentAccess).toBe('readwrite');
+    expect(saveReconnects(saved, body)).toBe(false);
+  });
+});
+
+describe('agentAccessNote', () => {
+  const L1 = 'Claude sessions in Argus can use this data source through the Argus MCP server. Rows an agent reads become part of that session’s conversation.';
+  const L2 = 'This data source is read-only, so agents can only read.';
+  const L3 = 'Each agent write waits for your approval in Argus.';
+  const L4 = 'The Argus MCP server is off in Settings, so sessions can’t reach this data source yet.';
+  const note = (agentAccess: 'off' | 'read' | 'readwrite', over: { readOnly?: boolean; color?: 'none' | 'test' | 'prod' } = {}, mcp = true) =>
+    agentAccessNote({ agentAccess, readOnly: false, color: 'none', ...over }, mcp);
+
+  it('Off says nothing, even with the MCP server off', () => {
+    expect(note('off')).toEqual([]);
+    expect(note('off', { readOnly: true, color: 'prod' }, false)).toEqual([]);
+  });
+  it('read: the conversation line only', () => {
+    expect(note('read')).toEqual([L1]);
+    expect(note('read', { color: 'prod' })).toEqual([L1]);
+  });
+  it('read with Read only says nothing more', () => {
+    expect(note('read', { readOnly: true })).toEqual([L1]);
+  });
+  it('readwrite + Read only: agents can only read', () => {
+    expect(note('readwrite', { readOnly: true })).toEqual([L1, L2]);
+    expect(note('readwrite', { readOnly: true, color: 'prod' })).toEqual([L1, L2]);
+  });
+  it('readwrite + prod: writes wait for approval', () => {
+    expect(note('readwrite', { color: 'prod' })).toEqual([L1, L3]);
+    expect(note('readwrite', { color: 'test' })).toEqual([L1]);
+  });
+  it('any non-Off access with the MCP server off adds the Settings line last', () => {
+    expect(note('read', {}, false)).toEqual([L1, L4]);
+    expect(note('readwrite', { readOnly: true }, false)).toEqual([L1, L2, L4]);
+    expect(note('readwrite', { color: 'prod' }, false)).toEqual([L1, L3, L4]);
   });
 });

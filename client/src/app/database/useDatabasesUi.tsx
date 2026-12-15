@@ -98,7 +98,7 @@ const discardedMessage = (n: number): string =>
 export function useDatabasesUi(
   enabled: boolean,
   socket: Socket<ServerToClientEvents, ClientToServerEvents>,
-  options: { shortcut?: string; windowId?: string } = {},
+  options: { shortcut?: string; windowId?: string; mcpServerEnabled?: boolean } = {},
 ): DatabasesUi {
   const windowId = options.windowId ?? myWindowId;
   const db = useDataSources(enabled, socket);
@@ -572,6 +572,7 @@ export function useDatabasesUi(
           key={`${sheet.initial?.id ?? 'new'}:${sheet.opening}`}
           initial={sheet.initial}
           autoTest={sheet.autoTest}
+          mcpServerEnabled={options.mcpServerEnabled === true}
           create={create}
           update={updateSource}
           onClose={() => setSheet(null)}

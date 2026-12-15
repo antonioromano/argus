@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Check, X } from 'lucide-react';
 import type {
-  DataSourceColor, DataSourceInput, DataSourceView, SshHostKeyCheck, SshKeySource, TestConnectionResult, TestConnectionStepId, TlsMode,
+  DataSourceColor, DataSourceInput, DbAgentAccess, DataSourceView, SshHostKeyCheck, SshKeySource, TestConnectionResult, TestConnectionStepId, TlsMode,
 } from '@argus/shared';
 import { Sheet } from '../../components/primitives/Sheet.js';
 import { Field, TextInput, Toggle } from '../../components/primitives/Form.js';
@@ -15,7 +15,7 @@ import { Row, Stack, Text } from '../../components/primitives/Layout.js';
 import { api, ApiError } from '../../services/api.js';
 import { toastError } from '../../errors/toastError.js';
 import {
-  emptyForm, formFromView, needsSecretsToTest, setHost, setSshEndpoint, tlsWarning, toInput, trustHostKey, validateForm,
+  AGENT_ACCESS_MCP_OFF, agentAccessNote, emptyForm, formFromView, needsSecretsToTest, setHost, setSshEndpoint, tlsWarning, toInput, trustHostKey, validateForm,
   type DataSourceForm,
 } from './dataSourceForm.js';
 
@@ -29,6 +29,8 @@ interface DataSourceSheetProps {
   onSaved: (ds: DataSourceView) => void;
   /** Run Test connection as soon as the sheet opens (the row menu's Test Connection). */
   autoTest?: boolean;
+  /** The Argus MCP server setting: while off, Agent access says sessions can't reach the source yet. */
+  mcpServerEnabled: boolean;
 }
 
 const TLS_OPTIONS: readonly { value: TlsMode; label: string }[] = [
@@ -41,6 +43,12 @@ const COLOR_OPTIONS: readonly { value: DataSourceColor; label: string }[] = [
   { value: 'none', label: 'None' },
   { value: 'test', label: 'Test' },
   { value: 'prod', label: 'Prod' },
+];
+
+const AGENT_ACCESS_OPTIONS: readonly { value: DbAgentAccess; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'read', label: 'Read only' },
+  { value: 'readwrite', label: 'Read and write' },
 ];
 
 const KEY_SOURCE_OPTIONS: readonly { value: SshKeySource; label: string }[] = [
@@ -83,7 +91,7 @@ type TestState =
   | { phase: 'error'; error: unknown };
 
 /** New / edit data source, with Test connection. */
-export function DataSourceSheet({ initial, create, update, onClose, onSaved, autoTest }: DataSourceSheetProps) {
+export function DataSourceSheet({ initial, create, update, onClose, onSaved, autoTest, mcpServerEnabled }: DataSourceSheetProps) {
   const [form, setForm] = useState<DataSourceForm>(() => (initial ? formFromView(initial) : emptyForm()));
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -176,6 +184,7 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
     : askPassphrase ? 'Enter the passphrase to test changed connection details.'
       : 'Enter the password to test changed connection details.';
   const pickerAvailable = !!window.electronDatabases;
+  const accessNote = agentAccessNote(form, mcpServerEnabled);
 
   return (
     <Sheet
@@ -252,6 +261,17 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
         </Group>
 
         <Toggle label="Read only" checked={form.readOnly} onChange={(readOnly) => edit({ readOnly })} />
+
+        <Group label="Agent access">
+          <Segmented label="Agent access" options={AGENT_ACCESS_OPTIONS} value={form.agentAccess} onChange={(agentAccess) => edit({ agentAccess })} />
+          {accessNote.length > 0 && (
+            <Stack gap={1} data-testid="agent-access-note">
+              {accessNote.map((line) => (
+                <Text key={line} as="div" size="caption" tone={line === AGENT_ACCESS_MCP_OFF ? 'warn' : 'muted'}>{line}</Text>
+              ))}
+            </Stack>
+          )}
+        </Group>
 
         <Group label="SSH tunnel">
           <Toggle label="Use SSH tunnel" checked={form.useSsh} onChange={(useSsh) => edit({ useSsh })} />

@@ -305,6 +305,7 @@ function DesktopInner() {
   // Beta F14: fetches nothing, renders nothing and registers no command while off.
   const databases = useDatabasesUi(isBetaEnabled(config, 'betaDatabase'), socket, {
     shortcut: formatCombo(shortcuts.resolved['toggle-database']),
+    mcpServerEnabled: config?.mcpServerEnabled === true,
   });
   // Turning the Databases beta off (Settings, the palette, Reset all) drops its pending grid
   // changes: it asks first. Cancel aborts the whole save (null: nothing was written).

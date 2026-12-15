@@ -36,3 +36,31 @@ shows the file.
   numbers. Excel marks those cells "number stored as text".
 - XLSX cells hold at most 32,767 characters. Longer values are cut to fit, and the export says
   how many; export as CSV to keep them whole.
+
+## Agent access
+
+Claude sessions in Argus can use a data source through the Argus MCP server. Set it per data source
+under **Agent access** in its dialog:
+
+- **Off** (the default): agents don't see the data source.
+- **Read only**: agents can list schemas, describe tables and run statements that only read data.
+- **Read and write**: agents can also change data and schema.
+
+Rows an agent reads become part of that session's conversation, so open a data source to agents
+only when that's fine.
+
+- **Read only always wins.** On a data source marked Read only, agents can only read, whatever
+  Agent access says.
+- **Writes to a prod data source wait for your approval.** Each one shows an approval card with the
+  full statement. Its buttons arm after a short delay, so a stray click can't run it. The agent
+  waits until you run or deny it. A card left for 10 minutes expires, and the write is refused.
+- **Limits**: an agent gets at most 200 rows per statement, with long values cut, and a statement
+  stops after 60 s. At most 4 agent statements run on one data source at a time.
+- **History**: Argus keeps the last 500 agent statements of each data source, with passwords
+  masked, and deletes them with the data source. A write that runs also shows a toast.
+
+Agents reach Argus only from sessions started while **Let Claude sessions orchestrate Argus**
+(Settings, Launchers, Argus MCP server) is on. A session learns its tools when it starts, so
+turning that setting or the Databases beta on reaches a running session only after it restarts.
+Turning either off refuses the session's database calls at once, though its tools stay listed
+until it restarts. A change to Agent access applies to the next call, with no reconnect.

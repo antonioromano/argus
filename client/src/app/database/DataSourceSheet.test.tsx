@@ -40,13 +40,13 @@ afterEach(() => { act(() => root.unmount()); container.remove(); delete window.e
 
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
 
-function render(initial?: DataSourceView) {
+function render(initial?: DataSourceView, mcpServerEnabled = true) {
   const h = {
     create: vi.fn(async (input) => ({ ...SAVED, ...input, id: 'new1' })),
     update: vi.fn(async (id, input) => ({ ...SAVED, ...input, id })),
     onClose: vi.fn(), onSaved: vi.fn(),
   };
-  act(() => root.render(<DataSourceSheet initial={initial} {...h} />));
+  act(() => root.render(<DataSourceSheet initial={initial} mcpServerEnabled={mcpServerEnabled} {...h} />));
   return h;
 }
 
@@ -122,7 +122,7 @@ describe('DataSourceSheet', () => {
     await flush();
     expect(h.create).toHaveBeenCalledWith({
       name: 'Local', engine: 'mysql', host: 'localhost', port: 3306, user: 'root',
-      color: 'none', readOnly: false, options: { tls: 'off' }, password: 'pw',
+      color: 'none', readOnly: false, options: { tls: 'off' }, password: 'pw', agentAccess: 'off',
     });
     expect(h.onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: 'new1' }));
   });
@@ -421,9 +421,67 @@ describe('DataSourceSheet', () => {
     });
 
     it('runs the test on open when asked', async () => {
-      act(() => root.render(<DataSourceSheet initial={SAVED} autoTest create={vi.fn()} update={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()} />));
+      act(() => root.render(<DataSourceSheet initial={SAVED} autoTest mcpServerEnabled create={vi.fn()} update={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()} />));
       await flush();
       expect(mocks.testInput).toHaveBeenCalledTimes(1);
     });
   });
 });
+
+describe('Agent access', () => {
+  const L1 = 'Claude sessions in Argus can use this data source through the Argus MCP server.';
+  const L2 = 'This data source is read-only, so agents can only read.';
+  const L4 = 'The Argus MCP server is off in Settings, so sessions can’t reach this data source yet.';
+  const groupLabels = () => [...document.querySelectorAll('[role="group"]')].map((g) => g.getAttribute('aria-label'));
+  const accessRadio = (label: string) =>
+    [...document.querySelectorAll('[role="group"][aria-label="Agent access"] [role="radio"]')]
+      .find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+  const notes = () => document.querySelector('[data-testid="agent-access-note"]')?.textContent ?? '';
+
+  it('Agent access sits between Read only and SSH tunnel', () => {
+    render();
+    const labels = groupLabels();
+    expect(labels).toContain('Agent access');
+    expect(labels.indexOf('Agent access')).toBeLessThan(labels.indexOf('SSH tunnel'));
+    const access = document.querySelector('[role="group"][aria-label="Agent access"]')!;
+    const readOnly = [...document.querySelectorAll('label')].find((x) => x.lastElementChild?.textContent === 'Read only')!;
+    expect(readOnly.compareDocumentPosition(access) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect([...access.querySelectorAll('[role="radio"]')].map((r) => r.textContent?.trim())).toEqual(['Off', 'Read only', 'Read and write']);
+  });
+
+  it('the Agent access control saves the choice', async () => {
+    const h = render();
+    fillNew();
+    act(() => accessRadio('Read and write').click());
+    await act(async () => { button('Save')!.click(); });
+    await flush();
+    expect(h.create).toHaveBeenCalledWith(expect.objectContaining({ agentAccess: 'readwrite' }));
+  });
+
+  it('an edit keeps the saved access when another field changes', async () => {
+    const h = render({ ...SAVED, agentAccess: 'read' });
+    type('Name', 'Renamed');
+    await act(async () => { button('Save')!.click(); });
+    await flush();
+    expect(h.update).toHaveBeenCalledWith('ds1', expect.objectContaining({ name: 'Renamed', agentAccess: 'read' }));
+  });
+
+  it('notes follow the settings', () => {
+    render();
+    expect(notes()).toBe('');
+    act(() => accessRadio('Read and write').click());
+    expect(notes()).toContain(L1);
+    expect(notes()).not.toContain(L2);
+    toggle('Read only');
+    expect(notes()).toContain(L2);
+    act(() => accessRadio('Off').click());
+    expect(notes()).toBe('');
+  });
+
+  it('warns when the MCP server is off in Settings', () => {
+    render({ ...SAVED, agentAccess: 'read' }, false);
+    const warn = [...document.querySelectorAll('[data-testid="agent-access-note"] > *')].find((n) => n.textContent === L4);
+    expect(warn).toBeDefined();
+  });
+});
+
