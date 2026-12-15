@@ -362,8 +362,19 @@ test('openMysqlSession config: buildMysqlConfig plus arrays, literal dates and n
     multipleStatements: false,
     // Pinned, not left to mysql2's defaults: a grid edit setting a cell to its stored value must
     // count the matched row (1), not the changed rows (0), or the changeset rolls back.
-    flags: ['FOUND_ROWS'],
+    // LOCAL_FILES off: a server can never make a session (an agent's included) read a local file.
+    flags: ['FOUND_ROWS', '-LOCAL_FILES'],
   });
+});
+
+test('openMysqlSession config: LOAD DATA LOCAL is turned off for every session', async () => {
+  for (const readOnly of [true, false]) {
+    const { create, state } = fakeCore();
+    await openMysqlSession(opts(), { maxExecutionMs: 60000, readOnly }, create);
+    const flags = (state.cfg as { flags?: string[] }).flags ?? [];
+    assert.ok(flags.includes('-LOCAL_FILES'), `readOnly ${readOnly}`);
+    assert.ok(flags.includes('FOUND_ROWS'));
+  }
 });
 
 test('openMysqlSession sets max_execution_time from init, then reads version and CONNECTION_ID()', async () => {

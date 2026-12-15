@@ -51,6 +51,8 @@ export const AGENT_MESSAGES = {
   badName: 'schema and table must be 1 to 64 characters.',
   tableNeedsSchema: 'table needs schema.',
   busy: 'Too many agent statements are running on this data source. Try again when one finishes.',
+  busyAfterApproval: (name: string) =>
+    `The write to "${name}" was approved, but ${AGENT_MAX_CONCURRENT_PER_SOURCE} agent statements are already running on it, so it didn’t run. Try again when one finishes.`,
   noApprovalUi: 'Argus can’t show an approval card right now, so this write to a prod data source can’t run.',
   changedWhileWaiting: (name: string) => `Agent access to "${name}" changed while the statement waited for approval. Nothing ran.`,
   timeout: 'Stopped after 60 s (agent statement timeout).',
@@ -121,7 +123,14 @@ export class AgentDbService {
   private readonly killTimeoutMs: number;
   private readonly introspect: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   private readonly calls = new Set<Call>();
+  /** Statements and describes in flight per source (AGENT_MAX_CONCURRENT_PER_SOURCE). */
   private readonly runningPerSource = new Map<string, number>();
+  /** closeAll calls in progress: every new call is refused meanwhile. */
+  private closingAll = 0;
+  /** closeForDataSource calls in progress, per source: new calls on it are refused meanwhile. */
+  private readonly closingSources = new Map<string, number>();
+  /** closeAll ran while the beta was on (quit): nothing starts again. A beta-off close needs no flag. */
+  private shutDown = false;
 
   constructor(deps: AgentDbDeps) {
     this.deps = deps;
@@ -144,25 +153,43 @@ export class AgentDbService {
     return out;
   }
 
-  async describe(_caller: AgentCaller, dataSourceId: string, schema?: string, table?: string): Promise<AgentDescribe> {
-    this.openSource(dataSourceId);
+  async describe(caller: AgentCaller, dataSourceId: string, schema?: string, table?: string): Promise<AgentDescribe> {
+    this.admit(dataSourceId);
     if (table !== undefined && schema === undefined) fail(AGENT_MESSAGES.tableNeedsSchema);
     if (schema !== undefined && !isName(schema)) fail(AGENT_MESSAGES.badName);
     if (table !== undefined && !isName(table)) fail(AGENT_MESSAGES.badName);
+    if (caller.signal?.aborted) fail(AGENT_MESSAGES.cancelled);
+    // A describe takes a slot like a statement, so an agent can't hammer the shared metadata pool.
+    this.takeSlot(dataSourceId, AGENT_MESSAGES.busy);
+    const { call, end } = this.register(caller, dataSourceId);
+    try {
+      return await this.describeOn(call, dataSourceId, schema, table);
+    } finally {
+      end();
+    }
+  }
+
+  private async describeOn(call: Call, dataSourceId: string, schema?: string, table?: string): Promise<AgentDescribe> {
     const intro = this.introspect;
+    // The slot is given back when the pool work settles, even when the caller stopped waiting.
+    const work = this.deps.connections.use(dataSourceId, async (pool: DbPool): Promise<AgentDescribe | null> => {
+      if (schema === undefined) return { level: 'schemas', schemas: await intro.listSchemas(pool, 0) };
+      if (table === undefined) {
+        const tables = await intro.listObjects(pool, schema, 'table', 0);
+        const views = await intro.listObjects(pool, schema, 'view', 0);
+        return { level: 'objects', schema, tables, views };
+      }
+      const detail = await intro.describeTable(pool, schema, table);
+      return detail ? { level: 'table', schema, table, detail } : null;
+    });
+    void work.finally(() => this.releaseSlot(dataSourceId)).catch(() => {});
     let result: AgentDescribe | null;
     try {
-      result = await this.deps.connections.use(dataSourceId, async (pool: DbPool): Promise<AgentDescribe | null> => {
-        if (schema === undefined) return { level: 'schemas', schemas: await intro.listSchemas(pool, 0) };
-        if (table === undefined) {
-          const tables = await intro.listObjects(pool, schema, 'table', 0);
-          const views = await intro.listObjects(pool, schema, 'view', 0);
-          return { level: 'objects', schema, tables, views };
-        }
-        const detail = await intro.describeTable(pool, schema, table);
-        return detail ? { level: 'table', schema, table, detail } : null;
-      });
+      const got = await abortable(work, call.abort.signal);
+      if (got === null && call.abort.signal.aborted) fail(AGENT_MESSAGES.cancelled);
+      result = got;
     } catch (err) {
+      if (err instanceof AgentDbError) throw err;
       // ConnectionManager's errors are already user-safe (password redacted) (F4).
       if (err instanceof DbConnectError) throw new AgentDbError(err.status === 404 ? AGENT_MESSAGES.notFound : err.message);
       throw new AgentDbError(describeDbError(err, null));
@@ -184,13 +211,26 @@ export class AgentDbService {
    * withdraws waiting approvals through their abort, and resolves when all are closed. Calls keep
    * refusing with `disabled` while the beta is off.
    */
-  closeAll(): Promise<void> {
-    return this.closeWhere(() => true);
+  async closeAll(): Promise<void> {
+    if (this.deps.isEnabled()) this.shutDown = true;
+    this.closingAll++;
+    try {
+      await this.closeWhere(() => true);
+    } finally {
+      this.closingAll--;
+    }
   }
 
   /** The source changed (read only, target, password), went, or lost its tunnel: stop its statements. */
-  closeForDataSource(dataSourceId: string): Promise<void> {
-    return this.closeWhere((c) => c.dataSourceId === dataSourceId);
+  async closeForDataSource(dataSourceId: string): Promise<void> {
+    this.closingSources.set(dataSourceId, (this.closingSources.get(dataSourceId) ?? 0) + 1);
+    try {
+      await this.closeWhere((c) => c.dataSourceId === dataSourceId);
+    } finally {
+      const n = (this.closingSources.get(dataSourceId) ?? 1) - 1;
+      if (n > 0) this.closingSources.set(dataSourceId, n);
+      else this.closingSources.delete(dataSourceId);
+    }
   }
 
   // ---- internals ----
@@ -212,8 +252,50 @@ export class AgentDbService {
     return ds!;
   }
 
+  /** `openSource`, and no close (of this source or all) is in progress or has shut the service. */
+  private admit(id: string): DataSource {
+    const ds = this.openSource(id);
+    if (this.shutDown || this.closingAll > 0 || this.closingSources.has(id)) fail(AGENT_MESSAGES.cancelled);
+    return ds;
+  }
+
+  /** One slot of the source's AGENT_MAX_CONCURRENT_PER_SOURCE, or `busyMessage`. */
+  private takeSlot(id: string, busyMessage: string): void {
+    const busy = this.runningPerSource.get(id) ?? 0;
+    if (busy >= AGENT_MAX_CONCURRENT_PER_SOURCE) fail(busyMessage);
+    this.runningPerSource.set(id, busy + 1);
+  }
+
+  private releaseSlot(id: string): void {
+    const n = (this.runningPerSource.get(id) ?? 1) - 1;
+    if (n > 0) this.runningPerSource.set(id, n);
+    else this.runningPerSource.delete(id);
+  }
+
+  /** Tracks a call so a close reaches it: its abort follows the caller's. `end` in a finally. */
+  private register(caller: AgentCaller, dataSourceId: string): { call: Call; end: () => void } {
+    let finish!: () => void;
+    const call: Call = {
+      dataSourceId, abort: new AbortController(), closing: false, stop: null, running: null,
+      killing: Promise.resolve(), timer: null, done: new Promise<void>((r) => { finish = r; }),
+    };
+    const onCallerAbort = () => call.abort.abort();
+    caller.signal?.addEventListener('abort', onCallerAbort, { once: true });
+    const onAbort = () => { void this.stop(call, 'cancel'); };
+    call.abort.signal.addEventListener('abort', onAbort, { once: true });
+    this.calls.add(call);
+    const end = () => {
+      caller.signal?.removeEventListener('abort', onCallerAbort);
+      call.abort.signal.removeEventListener('abort', onAbort);
+      if (call.timer) clearTimeout(call.timer);
+      this.calls.delete(call);
+      finish();
+    };
+    return { call, end };
+  }
+
   private async run(caller: AgentCaller, dataSourceId: string, sql: string, tool: Tool): Promise<AgentRunResult> {
-    const ds = this.openSource(dataSourceId);
+    const ds = this.admit(dataSourceId);
     if (typeof sql !== 'string' || sql.trim() === '') fail(AGENT_MESSAGES.sqlRequired);
     if (sql.length > AGENT_MAX_SQL_CHARS) fail(AGENT_MESSAGES.sqlTooLong);
     const kind = classifyStatement(sql);
@@ -225,26 +307,14 @@ export class AgentDbService {
     }
     if (caller.signal?.aborted) fail(AGENT_MESSAGES.cancelled);
 
-    let finish!: () => void;
-    const call: Call = {
-      dataSourceId, abort: new AbortController(), closing: false, stop: null, running: null,
-      killing: Promise.resolve(), timer: null, done: new Promise<void>((r) => { finish = r; }),
-    };
-    const onCallerAbort = () => call.abort.abort();
-    caller.signal?.addEventListener('abort', onCallerAbort, { once: true });
-    const onAbort = () => { void this.stop(call, 'cancel'); };
-    call.abort.signal.addEventListener('abort', onAbort, { once: true });
-    this.calls.add(call);
+    const { call, end } = this.register(caller, dataSourceId);
     try {
       let target = ds;
-      if (writes && ds.color === 'prod') target = await this.approve(caller, call, ds, sql);
-      return await this.runApproved(caller, call, target, sql, kind, !writes);
+      const approved = writes && ds.color === 'prod';
+      if (approved) target = await this.approve(caller, call, ds, sql);
+      return await this.runApproved(caller, call, target, sql, kind, !writes, approved);
     } finally {
-      caller.signal?.removeEventListener('abort', onCallerAbort);
-      call.abort.signal.removeEventListener('abort', onAbort);
-      if (call.timer) clearTimeout(call.timer);
-      this.calls.delete(call);
-      finish();
+      end();
     }
   }
 
@@ -287,21 +357,43 @@ export class AgentDbService {
     return now;
   }
 
-  private async runApproved(caller: AgentCaller, call: Call, ds: DataSource, sql: string, kind: StatementKind, readOnly: boolean): Promise<AgentRunResult> {
+  /** `approved`: a prod write the user approved (a slot is taken only now, after the card). */
+  private async runApproved(
+    caller: AgentCaller, call: Call, ds: DataSource, sql: string, kind: StatementKind, readOnly: boolean, approved: boolean,
+  ): Promise<AgentRunResult> {
     if (call.abort.signal.aborted) fail(AGENT_MESSAGES.cancelled);
-    const busy = this.runningPerSource.get(ds.id) ?? 0;
-    if (busy >= AGENT_MAX_CONCURRENT_PER_SOURCE) fail(AGENT_MESSAGES.busy);
-    this.runningPerSource.set(ds.id, busy + 1);
+    if (approved && (this.runningPerSource.get(ds.id) ?? 0) >= AGENT_MAX_CONCURRENT_PER_SOURCE) {
+      // The user approved it: say so, and record it (the card was real, nothing ran).
+      const error = AGENT_MESSAGES.busyAfterApproval(ds.name);
+      await this.record(caller, ds.id, sql, kind, { outcome: 'error', error });
+      fail(error);
+    }
+    this.takeSlot(ds.id, AGENT_MESSAGES.busy);
     try {
-      return await this.openAndRun(caller, call, ds, sql, kind, readOnly);
+      return await this.openAndRun(caller, call, ds, sql, kind, readOnly, approved);
     } finally {
-      const n = (this.runningPerSource.get(ds.id) ?? 1) - 1;
-      if (n > 0) this.runningPerSource.set(ds.id, n);
-      else this.runningPerSource.delete(ds.id);
+      this.releaseSlot(ds.id);
     }
   }
 
-  private async openAndRun(caller: AgentCaller, call: Call, ds: DataSource, sql: string, kind: StatementKind, readOnly: boolean): Promise<AgentRunResult> {
+  /**
+   * After the session opened (which can take seconds): the source is read again, with no await
+   * before the statement starts. An agent-access-only edit closes nothing (G13), so this is where
+   * a lowered access, a recolor to prod, read only or a delete during the open is caught.
+   */
+  private afterOpen(before: DataSource, readOnly: boolean, approved: boolean): DataSource {
+    const now = this.openSource(before.id);
+    if (!sameTarget(before, now)) fail(AGENT_MESSAGES.changedWhileWaiting(before.name));
+    if (!readOnly) {
+      if (effectiveAgentAccess(now) !== 'readwrite') fail(AGENT_MESSAGES.changedWhileWaiting(before.name));
+      if (now.color === 'prod' && !approved) fail(AGENT_MESSAGES.changedWhileWaiting(before.name));
+    }
+    return now;
+  }
+
+  private async openAndRun(
+    caller: AgentCaller, call: Call, ds: DataSource, sql: string, kind: StatementKind, readOnly: boolean, approved: boolean,
+  ): Promise<AgentRunResult> {
     let opts: DbConnectOptions | null;
     try {
       opts = this.deps.resolve(ds.id);
@@ -324,7 +416,9 @@ export class AgentDbService {
         await this.record(caller, ds.id, sql, kind, { outcome: 'error', error: AGENT_MESSAGES.cancelled });
         return fail(AGENT_MESSAGES.cancelled);
       }
-      return await this.runOn(caller, call, ds, session, password, sql, kind);
+      // Synchronous from here to session.run: nothing can change the source in between.
+      const now = this.afterOpen(ds, readOnly, approved);
+      return await this.runOn(caller, call, now, session, password, sql, kind);
     } finally {
       if (session.isOpen()) await session.close();
     }

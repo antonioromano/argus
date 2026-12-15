@@ -84,6 +84,9 @@ function harness(o: {
     resolveThrows: false,
     openError: null as unknown,
     historyFails: false,
+    /** While set, openSession waits for it (after counting the call in `opening`). */
+    openHold: null as Promise<void> | null,
+    opening: 0,
   };
   const opened: Array<{ opts: DbConnectOptions; init: DbSessionInit; session: FakeSession }> = [];
   const killed: Array<[string, number, boolean]> = [];
@@ -98,6 +101,7 @@ function harness(o: {
   const introCalls: unknown[][] = [];
   const pool = { serverVersion: () => '8.0' } as unknown as DbPool;
   let useImpl: <T>(id: string, fn: (pool: DbPool) => Promise<T>) => Promise<T> = async (id, fn) => { used.push(id); return fn(pool); };
+  let introHold: Promise<void> | null = null;
   const deps: AgentDbDeps = {
     isEnabled: () => state.enabled,
     dataSources: () => state.sources,
@@ -108,6 +112,8 @@ function harness(o: {
     },
     driver: {
       openSession: async (opts, init) => {
+        state.opening++;
+        if (state.openHold) await state.openHold;
         if (state.openError) throw state.openError;
         const session = fakeSession((...a) => state.behavior(...a), { canKill: o.canKill });
         opened.push({ opts, init, session });
@@ -125,7 +131,7 @@ function harness(o: {
     requestWrite: () => (state.gate ? (req, signal) => { gateCalls.push({ req, signal }); return state.gate!(req, signal); } : undefined),
     onWrite: (a) => { activity.push(a); },
     introspect: {
-      listSchemas: async (_p, offset) => { introCalls.push(['listSchemas', offset]); return { items: [{ name: 'app', system: false }], offset, hasMore: false }; },
+      listSchemas: async (_p, offset) => { introCalls.push(['listSchemas', offset]); if (introHold) await introHold; return { items: [{ name: 'app', system: false }], offset, hasMore: false }; },
       listObjects: async (_p, schema, kind, offset) => { introCalls.push(['listObjects', schema, kind, offset]); return { items: [{ name: kind === 'table' ? 't' : 'v', kind }], offset, hasMore: false }; },
       describeTable: async (_p, schema, table) => {
         introCalls.push(['describeTable', schema, table]);
@@ -140,6 +146,7 @@ function harness(o: {
     svc, state, opened, killed, history, activity, gateCalls, used, introCalls,
     setKill: (k: typeof killImpl) => { killImpl = k; },
     setUse: (u: typeof useImpl) => { useImpl = u; },
+    holdIntrospect: (p: Promise<void> | null) => { introHold = p; },
   };
 }
 
@@ -579,4 +586,152 @@ test('AgentDb: describe maps connection errors to safe text (F4)', async () => {
   await rejects(h.svc.describe(caller(), 'ds1'), AGENT_MESSAGES.notFound);
   h.setUse(async () => { throw new Error('internal'); });
   await assert.rejects(h.svc.describe(caller(), 'ds1'), (e: unknown) => e instanceof AgentDbError);
+});
+
+// ---- re-checked after the session opens (TOCTOU) ----
+
+/** A promise and its resolver. */
+const held = () => { let release!: () => void; const p = new Promise<void>((r) => { release = r; }); return { p, release }; };
+
+for (const [what, tool, sql, change, message] of [
+  ['agent access lowered to read', 'execute', 'UPDATE t SET a = 1', (h: ReturnType<typeof harness>) => { h.state.sources = [source({ agentAccess: 'read' })]; }, AGENT_MESSAGES.changedWhileWaiting('Dev')],
+  ['read only turned on', 'execute', 'UPDATE t SET a = 1', (h: ReturnType<typeof harness>) => { h.state.sources = [source({ readOnly: true })]; }, AGENT_MESSAGES.changedWhileWaiting('Dev')],
+  ['recolored to prod (never approved)', 'execute', 'UPDATE t SET a = 1', (h: ReturnType<typeof harness>) => { h.state.sources = [source({ color: 'prod' })]; }, AGENT_MESSAGES.changedWhileWaiting('Dev')],
+  ['the source deleted', 'execute', 'UPDATE t SET a = 1', (h: ReturnType<typeof harness>) => { h.state.sources = []; }, AGENT_MESSAGES.notFound],
+  ['a read on a source turned off', 'query', 'SELECT 1', (h: ReturnType<typeof harness>) => { h.state.sources = [source({ agentAccess: 'off' })]; }, AGENT_MESSAGES.notFound],
+  ['a read on a source deleted', 'query', 'SELECT 1', (h: ReturnType<typeof harness>) => { h.state.sources = []; }, AGENT_MESSAGES.notFound],
+  ['the beta turned off', 'query', 'SELECT 1', (h: ReturnType<typeof harness>) => { h.state.enabled = false; }, AGENT_MESSAGES.disabled],
+] as const) {
+  test(`AgentDb: re-checked after the session opens: nothing runs (${what})`, async () => {
+    const hold = held();
+    const h = harness({ behavior: ok(1) });
+    h.state.openHold = hold.p;
+    const p = tool === 'query' ? h.svc.query(caller(), 'ds1', sql) : h.svc.execute(caller(), 'ds1', sql);
+    await until(() => h.state.opening === 1);
+    change(h);
+    hold.release();
+    await rejects(p, message);
+    assert.equal(h.opened.length, 1);
+    const s = h.opened[0].session;
+    assert.deepEqual(s.calls, [], 'nothing ran');
+    assert.ok(s.closed || s.destroyed, 'the session is closed');
+    assert.ok(!h.history.some((e) => e.outcome === 'ok'));
+    assert.deepEqual(h.activity, []);
+  });
+}
+
+test('AgentDb: an approved prod write still runs when nothing changed while it opened', async () => {
+  const hold = held();
+  const h = harness({ sources: [prod()], gate: async () => ({ ok: true }), behavior: ok(1) });
+  h.state.openHold = hold.p;
+  const p = h.svc.execute(caller(), 'p1', 'UPDATE t SET a = 1');
+  await until(() => h.state.opening === 1);
+  hold.release();
+  assert.equal((await p).kind, 'ok');
+});
+
+test('AgentDb: a console-only change while the session opens does not stop a read (G13 untouched)', async () => {
+  const hold = held();
+  const h = harness();
+  h.state.openHold = hold.p;
+  const p = h.svc.query(caller(), 'ds1', 'SELECT 1');
+  await until(() => h.state.opening === 1);
+  h.state.sources = [source({ name: 'Renamed', color: 'test' })];
+  hold.release();
+  assert.equal((await p).kind, 'rows');
+});
+
+// ---- an approved write that finds no free slot ----
+
+test('AgentDb: an approved prod write with no free slot says so and is recorded', async () => {
+  let approve!: (d: DbWriteDecision) => void;
+  const h = harness({ sources: [prod()], behavior: hangs, gate: () => new Promise((r) => { approve = r; }) });
+  const write = h.svc.execute(caller(), 'p1', 'UPDATE t SET a = 1');
+  await until(() => h.gateCalls.length === 1);
+  const heldRuns = [1, 2, 3, 4].map(() => h.svc.query(caller(), 'p1', 'SELECT SLEEP(30)'));
+  await until(() => h.opened.length === 4);
+  approve({ ok: true });
+  await rejects(write, AGENT_MESSAGES.busyAfterApproval('Prod'));
+  assert.equal(h.opened.length, 4, 'the write never opened a session');
+  assert.deepEqual(h.history.map((e) => [e.kind, e.outcome, e.error]), [['write', 'error', AGENT_MESSAGES.busyAfterApproval('Prod')]]);
+  for (const x of h.opened) x.session.interrupt();
+  await Promise.allSettled(heldRuns);
+});
+
+// ---- describe is bounded too ----
+
+test('AgentDb: describe takes the per-source slot', async () => {
+  const hold = held();
+  const h = harness({ behavior: hangs });
+  const runs = [1, 2, 3].map(() => h.svc.query(caller(), 'ds1', 'SELECT SLEEP(30)'));
+  await until(() => h.opened.length === 3);
+  h.holdIntrospect(hold.p);
+  const d = h.svc.describe(caller(), 'ds1');
+  await until(() => h.introCalls.length === 1);
+  await rejects(h.svc.describe(caller(), 'ds1'), AGENT_MESSAGES.busy);
+  await rejects(h.svc.query(caller(), 'ds1', 'SELECT 1'), AGENT_MESSAGES.busy);
+  hold.release();
+  assert.equal((await d).level, 'schemas');
+  h.holdIntrospect(null);
+  assert.equal((await h.svc.describe(caller(), 'ds1')).level, 'schemas', 'the slot is given back');
+  for (const x of h.opened) x.session.interrupt();
+  await Promise.allSettled(runs);
+});
+
+test('AgentDb: describe honors the caller abort', async () => {
+  const h = harness();
+  const ac = new AbortController();
+  ac.abort();
+  await rejects(h.svc.describe(caller(ac.signal), 'ds1'), AGENT_MESSAGES.cancelled);
+  assert.deepEqual(h.used, []);
+  const hold = held();
+  h.holdIntrospect(hold.p);
+  const ac2 = new AbortController();
+  const d = h.svc.describe(caller(ac2.signal), 'ds1');
+  await until(() => h.introCalls.length === 1);
+  ac2.abort();
+  await rejects(d, AGENT_MESSAGES.cancelled);
+  hold.release();
+});
+
+test('AgentDb: closeAll withdraws a running describe, and nothing starts while the beta is on after it (quit)', async () => {
+  const h = harness();
+  const hold = held();
+  h.holdIntrospect(hold.p);
+  const d = h.svc.describe(caller(), 'ds1');
+  await until(() => h.introCalls.length === 1);
+  const closing = h.svc.closeAll();
+  await rejects(d, AGENT_MESSAGES.cancelled);
+  await closing;
+  hold.release();
+  h.holdIntrospect(null);
+  await rejects(h.svc.describe(caller(), 'ds1'), AGENT_MESSAGES.cancelled);
+  await rejects(h.svc.query(caller(), 'ds1', 'SELECT 1'), AGENT_MESSAGES.cancelled);
+});
+
+test('AgentDb: a beta-off closeAll does not block calls once the beta is back on', async () => {
+  const h = harness();
+  h.state.enabled = false;
+  await h.svc.closeAll();
+  await rejects(h.svc.describe(caller(), 'ds1'), AGENT_MESSAGES.disabled);
+  h.state.enabled = true;
+  assert.equal((await h.svc.describe(caller(), 'ds1')).level, 'schemas');
+  assert.equal((await h.svc.query(caller(), 'ds1', 'SELECT 1')).kind, 'rows');
+});
+
+test('AgentDb: calls on a source being closed are refused until its close ends', async () => {
+  const h = harness({ behavior: hangs });
+  let releaseKill!: () => void;
+  h.setKill((_id, _t, _m) => new Promise<void>((r) => { releaseKill = () => { r(); h.opened[0].session.interrupt(); }; }));
+  const run = h.svc.query(caller(), 'ds1', 'SELECT SLEEP(30)');
+  await until(() => h.opened.length === 1 && h.opened[0].session.calls.length === 1);
+  const closing = h.svc.closeForDataSource('ds1');
+  await until(() => typeof releaseKill === 'function');
+  await rejects(h.svc.describe(caller(), 'ds1'), AGENT_MESSAGES.cancelled);
+  await rejects(h.svc.query(caller(), 'ds1', 'SELECT 1'), AGENT_MESSAGES.cancelled);
+  releaseKill();
+  await closing;
+  await rejects(run, AGENT_MESSAGES.cancelled);
+  h.state.behavior = rows(1);
+  assert.equal((await h.svc.query(caller(), 'ds1', 'SELECT 1')).kind, 'rows', 'open again once the close ended');
 });

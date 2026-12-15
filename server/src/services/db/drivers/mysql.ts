@@ -201,7 +201,8 @@ export async function openMysqlSession(
     multipleStatements: false,
     // Pinned rather than left to mysql2's defaults: affectedRows counts matched rows, so a grid
     // edit that sets a cell to its stored value is 1 row, not 0 (which would roll the Submit back).
-    flags: ['FOUND_ROWS'],
+    // LOCAL_FILES off (defense in depth): `LOAD DATA LOCAL` can never make a session read a file here.
+    flags: ['FOUND_ROWS', '-LOCAL_FILES'],
   });
   let open = true;
   /** Settles the run in flight when the session is closed or destroyed under it. */
