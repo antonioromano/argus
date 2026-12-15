@@ -22,7 +22,7 @@ import { DatabaseSurface, DatabaseSurfaceError, DatabaseSurfaceLoading } from '.
 import type { EditStore } from './editStore.js';
 import { DbRunRegistry } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
-import { DbTxRegistry } from './txStore.js';
+import { DbTxRegistry, useTx } from './txStore.js';
 import { useDbSurface } from './useDbSurface.js';
 import { BETA_OFF_MESSAGE, CLOSE_TAB_MESSAGE, DISCONNECT_MESSAGE, RECONNECT_MESSAGE, useDiscardGuard } from './useDiscardGuard.js';
 import { saveReconnects } from './dataSourceForm.js';
@@ -364,10 +364,53 @@ export function useDatabasesUi(
     await openAndShow({ dataSourceId: ds.id, kind: 'console' });
   }, [connectSource, openAndShow]);
 
-  const closeDbTab = useCallback((tab: DbTab) => guard(() => {
+  const closeNow = useCallback((tab: DbTab) => {
     // Moving off a closed active tab is useDbSurface's job (nextActiveTab).
     closeTab(tab.id).then(() => dropRuns([tab.id]), (err: unknown) => toastError(err, 'Couldn’t close the tab'));
-  }, { ...scopeOf(() => [tab.id]), message: CLOSE_TAB_MESSAGE }), [guard, scopeOf, closeTab, dropRuns]);
+  }, [closeTab, dropRuns]);
+
+  // Closing a console whose transaction is open asks Commit / Roll back / Cancel (after the
+  // pending-changes question). The question belongs to the transaction it was asked about (its
+  // `since`): if that one ends some other way (the toolbar, a lost connection), the sheet goes
+  // and the tab closes as if nothing had been open. Only an ok answer closes the tab.
+  const [txClose, setTxClose] = useState<{ tab: DbTab; since: number | null } | null>(null);
+  const [txEnding, setTxEnding] = useState(false);
+  // Read by the sheet's handlers in the same click (the alt button calls onCancel right after).
+  const txEndingRef = useRef(false);
+  const txRegistryRef = useRef(txRegistry);
+  useEffect(() => { txRegistryRef.current = txRegistry; });
+  const askedTx = useTx(txRegistry, txClose?.tab.id ?? '');
+  useEffect(() => {
+    if (!txClose || txEnding) return;
+    // The beta went off or the tab left the list (closed elsewhere, its source deleted): just drop the question.
+    if (!txRegistry || !tabs.some((t) => t.id === txClose.tab.id)) { setTxClose(null); return; }
+    if (askedTx.open && askedTx.since === txClose.since) return;
+    setTxClose(null);
+    if (!askedTx.open) closeNow(txClose.tab);
+  }, [txClose, txEnding, txRegistry, tabs, askedTx, closeNow]);
+
+  const closeDbTab = useCallback((tab: DbTab) => guard(() => {
+    const tx = txRegistryRef.current?.get(tab.id);
+    if (tab.kind === 'console' && tx?.open) setTxClose({ tab, since: tx.since });
+    else closeNow(tab);
+  }, { ...scopeOf(() => [tab.id]), message: CLOSE_TAB_MESSAGE }), [guard, scopeOf, closeNow]);
+
+  const endAndClose = useCallback((action: 'commit' | 'rollback') => {
+    const r = txRegistryRef.current;
+    if (!txClose || !r || txEndingRef.current) return;
+    const { tab } = txClose;
+    txEndingRef.current = true;
+    setTxEnding(true);
+    // The sheet is the prod confirmation: Commit goes out confirmed.
+    void r.end(tab.id, action, action === 'commit' ? true : undefined).then((a) => {
+      txEndingRef.current = false;
+      setTxEnding(false);
+      setTxClose(null);
+      if (a.ok) closeNow(tab);
+      else toastError(new Error('error' in a ? a.error : ''), action === 'commit' ? 'Couldn’t commit the transaction' : 'Couldn’t roll back the transaction');
+    });
+  }, [txClose, closeNow]);
+  const cancelTxClose = useCallback(() => { if (!txEndingRef.current) setTxClose(null); }, []);
 
   const confirmDiscardAll = useCallback((): Promise<boolean> => new Promise((resolve) => {
     guard(() => resolve(true), { ...scopeOf(() => undefined), message: BETA_OFF_MESSAGE, onCancel: () => resolve(false) });
@@ -590,6 +633,8 @@ export function useDatabasesUi(
     ? `Its saved password is removed from the Keychain, and ${deleteLost} unsaved ${deleteLost === 1 ? 'change' : 'changes'} in its tabs are lost too. This can’t be undone.`
     : 'Its saved password is removed from the Keychain too. This can’t be undone.';
 
+  const txCloseDs = txClose ? dataSources.find((d) => d.id === txClose.tab.dataSourceId) : undefined;
+
   const overlays = (
     <>
       {sheet && (
@@ -642,6 +687,18 @@ export function useDatabasesUi(
         onCancel={() => setPendingDelete(null)}
       />
       {discardSheet}
+      <AlertSheet
+        isOpen={!!txClose}
+        title={`Close “${txClose?.tab.title ?? ''}”?`}
+        message={`A transaction on ${txCloseDs?.name ?? ''} is still open. Commit it or roll it back to close the console.`}
+        confirmLabel="Commit and close"
+        confirmDestructive={txCloseDs?.color === 'prod'}
+        confirmLoading={txEnding}
+        focusCancel
+        onConfirm={() => endAndClose('commit')}
+        altAction={{ label: 'Roll back and close', onClick: () => endAndClose('rollback') }}
+        onCancel={cancelTxClose}
+      />
     </>
   );
 

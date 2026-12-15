@@ -848,3 +848,172 @@ describe('useDatabasesUi', () => {
     expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
   });
 });
+
+describe('closing a console with an open transaction', () => {
+  const openTx = (seq = 1) => ({ open: true, since: 1000, manual: true, seq });
+  const closedTx = (seq: number) => ({ open: false, since: null, manual: true, seq });
+  const shop = (color: DataSourceView['color'] = 'none'): DataSourceView => ({ ...view('a'), name: 'Shop', color });
+  const sheet = () => document.querySelector('[role="alertdialog"]');
+  const sheetButton = (label: string) =>
+    [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+  type EndAck = (a: import('@argus/shared').DbTxAck) => void;
+  const ends = () => socket.emit.mock.calls.filter(([ev]) => ev === 'db:tx-end') as unknown as [string, object, EndAck][];
+  const closeX = (tabId: string) => container.querySelector(`[role="tablist"] [aria-label="Close ${tabId}"]`)!;
+
+  /** t1 (a console) shows, with `t1Tx` as its transaction state. */
+  const setup = async (t1Tx: object = openTx(), ds = shop()) => {
+    mocks.list.mockResolvedValue([ds]);
+    mocks.workspace.mockResolvedValue({ ...ws([tab('t1'), tab('t2')], ['a']), transactions: { t1: t1Tx } });
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+  };
+  const answer = async (ack: import('@argus/shared').DbTxAck, i = 0) => {
+    await act(async () => { ends()[i][2](ack); });
+    await flush();
+  };
+
+  it('a console without an open transaction closes at once', async () => {
+    await setup(closedTx(2));
+    await clickEl(closeX('t1'));
+    expect(sheet()).toBeNull();
+    expect(ends()).toHaveLength(0);
+    expect(mocks.close).toHaveBeenCalledWith('t1');
+  });
+
+  it('an open transaction asks first, naming the tab and the data source; focus starts on Cancel', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(sheet()!.getAttribute('aria-label')).toBe('Close “t1”?');
+    expect(sheet()!.textContent).toContain('A transaction on Shop is still open. Commit it or roll it back to close the console.');
+    expect(sheetButton('Commit and close')).toBeDefined();
+    expect(sheetButton('Roll back and close')).toBeDefined();
+    expect(sheetButton('Commit and close').style.background).toBe('var(--accent)');
+    await act(async () => { await new Promise((r) => requestAnimationFrame(() => r(undefined))); });
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
+  });
+
+  it('on a prod-colored source, Commit and close is destructive', async () => {
+    await setup(openTx(), shop('prod'));
+    await clickEl(closeX('t1'));
+    expect(sheetButton('Commit and close').style.background).toBe('var(--danger)');
+  });
+
+  it('Commit and close commits (the sheet is the prod confirmation), then closes on an ok answer', async () => {
+    await setup(openTx(), shop('prod'));
+    await clickEl(closeX('t1'));
+    await clickEl(sheetButton('Commit and close'));
+    expect(ends()).toHaveLength(1);
+    expect(ends()[0][1]).toEqual({ tabId: 't1', windowId: 'main', action: 'commit', confirmed: true });
+    expect(mocks.close).not.toHaveBeenCalled();
+    await answer({ ok: true, state: closedTx(2) });
+    expect(mocks.close).toHaveBeenCalledWith('t1');
+    expect(sheet()).toBeNull();
+  });
+
+  it('Roll back and close rolls back, then closes on an ok answer', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    await clickEl(sheetButton('Roll back and close'));
+    expect(ends()).toHaveLength(1);
+    expect(ends()[0][1]).toEqual({ tabId: 't1', windowId: 'main', action: 'rollback' });
+    // Still asking while the answer is out.
+    expect(sheet()).not.toBeNull();
+    expect(mocks.close).not.toHaveBeenCalled();
+    await answer({ ok: true, state: closedTx(2) });
+    expect(mocks.close).toHaveBeenCalledWith('t1');
+    expect(sheet()).toBeNull();
+  });
+
+  it('Cancel ends nothing and keeps the tab', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    await clickEl(sheetButton('Cancel'));
+    expect(sheet()).toBeNull();
+    expect(ends()).toHaveLength(0);
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('a failed answer toasts and keeps the tab', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    await clickEl(sheetButton('Commit and close'));
+    await answer({ ok: false, error: 'Lock wait timeout exceeded' });
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(sheet()).toBeNull();
+    expect(mocks.pushToast.mock.calls.find(([m]) => String(m).includes('Couldn’t commit the transaction'))?.[1]).toBe('danger');
+  });
+
+  it('a failed roll back toasts and keeps the tab, even once the transaction is gone', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    await clickEl(sheetButton('Roll back and close'));
+    act(() => socket.fire('db:tx', { tabId: 't1', state: closedTx(5) }));
+    await answer({ ok: false, error: 'The connection closed.' });
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.pushToast.mock.calls.find(([m]) => String(m).includes('Couldn’t roll back the transaction'))?.[1]).toBe('danger');
+  });
+
+  it('sends one end only: the buttons wait for the answer', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    const commit = sheetButton('Commit and close');
+    await clickEl(commit);
+    expect(sheetButton('Cancel').disabled).toBe(true);
+    expect(sheetButton('Roll back and close').disabled).toBe(true);
+    expect(commit.disabled).toBe(true);
+    // A click that lands anyway (and Escape) changes nothing.
+    await act(async () => { sheetButton('Roll back and close').dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    await flush();
+    expect(ends()).toHaveLength(1);
+    expect(sheet()).not.toBeNull();
+    await answer({ ok: true, state: closedTx(2) });
+    expect(mocks.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('a transaction that ends some other way while asking (toolbar Commit, lost) closes the sheet and the tab', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    act(() => socket.fire('db:tx', { tabId: 't1', state: closedTx(3) }));
+    await flush();
+    expect(sheet()).toBeNull();
+    expect(ends()).toHaveLength(0);
+    expect(mocks.close).toHaveBeenCalledWith('t1');
+  });
+
+  it('a new transaction in the same tab while asking is not the one asked about: the sheet goes, the tab stays', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    act(() => socket.fire('db:tx', { tabId: 't1', state: { ...openTx(4), since: 2000 } }));
+    await flush();
+    expect(sheet()).toBeNull();
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('a tab closed elsewhere while asking drops the sheet without closing it again', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    mocks.workspace.mockResolvedValue({ ...ws([tab('t2')], ['a']), transactions: {} });
+    await act(async () => { socket.fire('db:changed'); });
+    await flush();
+    expect(sheet()).toBeNull();
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('pending grid changes ask first, then the transaction', async () => {
+    await setup();
+    const edits = shown.get('t1')!.edits!('r1', 0);
+    act(() => edits.update((p) => addRow(p, 'x')));
+    await flush();
+    await clickEl(closeX('t1'));
+    expect(sheet()!.textContent).toContain('Discard 1 change?');
+    await clickEl(sheetButton('Discard changes'));
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(sheet()!.getAttribute('aria-label')).toBe('Close “t1”?');
+    await clickEl(sheetButton('Roll back and close'));
+    await answer({ ok: true, state: closedTx(2) });
+    expect(mocks.close).toHaveBeenCalledWith('t1');
+  });
+});
