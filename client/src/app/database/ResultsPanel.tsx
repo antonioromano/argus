@@ -18,7 +18,7 @@ import { ResultGrid, type GridEditActions, type ServerSort } from './ResultGrid.
 import { GridEditBar } from './GridEditBar.js';
 import { PreviewSqlSheet } from './PreviewSqlSheet.js';
 import type { EditStore } from './editStore.js';
-import { confirmCopy, useGridEdits, type LongEdit } from './useGridEdits.js';
+import { confirmCopy, useGridEdits, type GridTransaction, type LongEdit } from './useGridEdits.js';
 import { copyCells, copyTextNow, selectedData, type CopyCellsInput } from './copyCells.js';
 import { canCopyAsUpdate, columnNames, formatCopy, notCopiedAsUpdate, PRIMARY_KEY_NOT_LOADED, type CopyFormat, type UpdatePlan } from './copyFormats.js';
 import { fullValueRequest } from './fullValue.js';
@@ -73,6 +73,8 @@ export interface ResultsEditing {
    * string: not reloaded, for that reason (the bar shows it).
    */
   reload(result: StatementResult): boolean | string | void;
+  /** Consoles only: the console's transaction (see GridTransaction); absent for a table tab. */
+  transaction?: GridTransaction;
 }
 
 /** Where Copy as SQL UPDATE finds a table's primary key: the data source's schema tree. */
@@ -101,6 +103,7 @@ export function ResultsPanel({ dataSource, store, visible = true, tree, edit, se
   // The edits of a result belong to its run: a store only while it holds rows to edit.
   const editStore = edit && runId !== null && current?.status === 'rows' ? edit.storeFor(runId, current.index) : null;
   const reloadResult = edit?.reload;
+  const transaction = edit?.transaction;
   const exporter = useDbExport(dataSource, { key: store, paused: !visible });
   const dataSourceId = dataSource.id;
   // A question the server asked about the last run's result doesn't carry over to a new run.
@@ -167,6 +170,7 @@ export function ResultsPanel({ dataSource, store, visible = true, tree, edit, se
             onOpenCell={(row, col) => { setLongEdit(null); setOpen({ runId, index: current.index, row, col }); }}
             editStore={editStore}
             onReload={reloadResult}
+            transaction={transaction}
             onEditLong={(e) => { setOpen(null); setLongEdit({ runId, index: current.index, edit: e }); }}
             serverSort={serverSort}
           />
@@ -218,9 +222,10 @@ interface EditProps {
   editStore: EditStore | null;
   onReload: ((r: StatementResult) => boolean | string | void) | undefined;
   onEditLong(edit: LongEdit): void;
+  transaction?: GridTransaction;
 }
 
-function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, editStore, onReload, onEditLong, serverSort, ...exp }: ExportProps & EditProps & {
+function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, editStore, onReload, onEditLong, transaction, serverSort, ...exp }: ExportProps & EditProps & {
   result: StatementResult;
   visible: boolean;
   tree: TableDetails | undefined;
@@ -249,7 +254,7 @@ function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, editStor
   return (
     <RowsView
       result={r} visible={visible} tree={tree} onLoadMore={onLoadMore} onOpenCell={onOpenCell}
-      editStore={editStore} onReload={onReload} onEditLong={onEditLong} serverSort={serverSort} {...exp}
+      editStore={editStore} onReload={onReload} onEditLong={onEditLong} transaction={transaction} serverSort={serverSort} {...exp}
     />
   );
 }
@@ -298,7 +303,7 @@ function primaryKeyOf(
 type Preview = { open: false } | { open: true; loading: boolean; statements: string[] | null; error: unknown };
 
 /** A rowset: the toolbar with Copy as, the edit bar, and the grid with its selection and copy. */
-function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource, tabId, runId, exporter, editStore, onReload, onEditLong, serverSort }: ExportProps & EditProps & {
+function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource, tabId, runId, exporter, editStore, onReload, onEditLong, transaction, serverSort }: ExportProps & EditProps & {
   result: StatementResult;
   visible: boolean;
   tree: TableDetails | undefined;
@@ -323,7 +328,7 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
 
   // ---- Grid editing ----
   const edits = useGridEdits({
-    dataSource, result: r, store: editStore, order, onEditLong,
+    dataSource, result: r, store: editStore, order, onEditLong, transaction,
     reload: () => onReload?.(r),
   });
   const editActions = useRef<GridEditActions | null>(null);
@@ -580,6 +585,7 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
           submitting={submitting}
           failure={edits.failureText}
           notice={edits.notice}
+          inTransaction={edits.inTransaction}
           onSubmit={() => { void submit(); }}
           onRevert={revertAll}
           onPreview={openPreview}

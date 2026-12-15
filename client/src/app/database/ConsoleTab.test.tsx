@@ -408,7 +408,7 @@ describe('ConsoleTab', () => {
       ],
       indexes: [], foreignKeys: [], engine: 'InnoDB',
     };
-    async function twoResults(first = 'SELECT 1') {
+    async function twoResults(first = 'SELECT 1', transactions?: DbTxRegistry) {
       const stores = new Map<string, EditStore>();
       const edits = (runId: string, index: number) => {
         const k = `${runId}:${index}`;
@@ -416,7 +416,10 @@ describe('ConsoleTab', () => {
         return stores.get(k)!;
       };
       mocks.describe.mockResolvedValue(detail);
-      act(() => root.render(<ConsoleTab tab={tab} dataSource={{ ...ds, color: 'none' }} owner="w1" store={store} windowId="w1" edits={edits} />));
+      const show = (owner: string) => act(() => root.render(
+        <ConsoleTab tab={tab} dataSource={{ ...ds, color: 'none' }} owner={owner} store={store} windowId="w1" edits={edits} transactions={transactions} />,
+      ));
+      show('w1');
       await settle();
       act(() => editor().onRun('all', editor().value, null, 0));
       ackLastRun({ ok: true });
@@ -430,7 +433,7 @@ describe('ConsoleTab', () => {
         store.apply({ runId, type: 'end', cancelled: false });
       });
       await settle();
-      return { edits: (index: number) => edits(runId, index) };
+      return { edits: (index: number) => edits(runId, index), show };
     }
     async function submitFirst() {
       act(() => contributedCommands().find((c) => c.id === 'database:add-row')!.run());
@@ -459,6 +462,44 @@ describe('ConsoleTab', () => {
       const reruns = await submitFirst();
       expect(reruns).toEqual([]);
       expect(container.textContent).toContain(NOT_RERUN_MESSAGE);
+    });
+
+    describe('into an open transaction', () => {
+      let tx: DbTxRegistry;
+      beforeEach(() => { tx = new DbTxRegistry(socket as never, 'w1'); mocks.submit.mockReset(); });
+      afterEach(() => { tx.dispose(); });
+      const sentTab = () => (mocks.submit.mock.calls.at(-1)![1] as { tabId?: string }).tabId;
+
+      it('names the tab while its transaction is open here, and the bar says so', async () => {
+        await twoResults('SELECT 1', tx);
+        act(() => tx.seed({ t1: { open: true, since: 1, manual: true, seq: 1 } }));
+        expect(container.textContent).toContain('Changes go into the open transaction.');
+        await submitFirst();
+        expect(sentTab()).toBe('t1');
+      });
+
+      it('names no tab once the transaction is closed', async () => {
+        await twoResults('SELECT 1', tx);
+        act(() => tx.seed({ t1: { open: true, since: 1, manual: true, seq: 1 } }));
+        act(() => tx.seed({ t1: { open: false, since: null, manual: true, seq: 2 } }));
+        expect(container.textContent).not.toContain('Changes go into the open transaction.');
+        await submitFirst();
+        expect(mocks.submit).toHaveBeenCalledTimes(1);
+        expect(sentTab()).toBeUndefined();
+      });
+
+      it('names no tab when another window owns the console, even with its transaction open', async () => {
+        const { show } = await twoResults('SELECT 1', tx);
+        act(() => tx.seed({ t1: { open: true, since: 1, manual: true, seq: 1 } }));
+        expect(container.textContent).toContain('Changes go into the open transaction.');
+        show('w2');
+        await settle();
+        expect(container.textContent).toContain('Open in another window');
+        expect(container.textContent).not.toContain('Changes go into the open transaction.');
+        await submitFirst();
+        expect(mocks.submit).toHaveBeenCalledTimes(1);
+        expect(sentTab()).toBeUndefined();
+      });
     });
 
     it('another result with unsaved changes skips the reload and says so', async () => {

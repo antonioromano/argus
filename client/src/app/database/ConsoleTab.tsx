@@ -112,12 +112,19 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   const { text, setText, claim, flush } = saved;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const busy = state.running || state.results.some((r) => r.loadingMore);
+  const tx = useTx(transactions ?? null, tab.id);
+  const txOpen = !!transactions && tx.open;
+  // A grid Submit names this tab (and so goes into its transaction) only while the registry says
+  // the transaction is open and the console is this window's: the server can't tell which window
+  // owns a tab. A closed console is unmounted, so its results submit nothing more.
+  const submitIntoTx = txOpen && !saved.ownedElsewhere;
   // After a Submit the edited statement runs again alone (its result replaces the run's others),
   // unless another result of the run holds unsaved edits (the new run would drop them), or the
   // statement isn't a read: a CALL whose SELECT names one table would run the procedure again.
   const editing = useMemo<ResultsEditing | undefined>(() => {
     if (!edits) return undefined;
     return {
+      ...(transactions ? { transaction: { tabId: tab.id, open: submitIntoTx } } : {}),
       storeFor: edits,
       reload: (r) => {
         if (!rerunsSafely(r.sql)) return NOT_RERUN_MESSAGE;
@@ -129,7 +136,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         return true;
       },
     };
-  }, [edits, store]);
+  }, [edits, store, transactions, tab.id, submitIntoTx]);
 
   // The store must know the text the editor shows: loads included.
   useEffect(() => { store.setText(text); }, [store, text]);
@@ -203,8 +210,6 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   }, [store, setText]);
 
   // ---- transactions ----
-  const tx = useTx(transactions ?? null, tab.id);
-  const txOpen = !!transactions && tx.open;
   const now = useNow(1000, txOpen);
   // The Commit question: the data source it names and the transaction it was asked for (its
   // `since`), or null. It belongs to that transaction only: once it ends, the question goes.

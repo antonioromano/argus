@@ -43,6 +43,8 @@ export interface GridEdits {
   failureText: string | null;
   /** Saved but not reloaded (NOT_RELOADED_MESSAGE or the caller's reason), until the next edit; or null. */
   notice: string | null;
+  /** A Submit now goes into the console's open transaction (not committed by it). */
+  inTransaction: boolean;
   submit(): Promise<void>;
   preview(): Promise<string[]>;
   revertAll(): void;
@@ -101,6 +103,10 @@ export const UNDO_WHILE_SAVING_MESSAGE = 'The revert wasn’t undone because cha
 export const UNDO_GONE_MESSAGE = 'The revert can’t be undone: these rows were replaced.';
 /** Said when the caller didn't reload the result after a Submit (a console's other results hold edits). */
 export const NOT_RELOADED_MESSAGE = 'Saved. Other results have unsaved changes, so this result wasn’t reloaded.';
+/** The Submit toast: `inTransaction` when the server ran it inside the console's open transaction. */
+export function savedMessage(n: number, inTransaction: boolean): string {
+  return inTransaction ? `Saved ${changesLabel(n)} in the open transaction. Commit to keep them.` : `Saved ${changesLabel(n)}.`;
+}
 /** Said when the caller didn't reload the result because its statement isn't a read (a CALL…). */
 export const NOT_RERUN_MESSAGE = 'Saved. This statement may change data, so it wasn’t run again to reload the rows.';
 
@@ -123,7 +129,14 @@ export function failureLine(label: string | null, error: string): string {
 /** A finished describe of one (data source, schema, table, attempt); none yet = loading. */
 type DetailLoad = { key: string; status: 'ready'; detail: DbTableDetail } | { key: string; status: 'error'; error: unknown };
 
-export function useGridEdits({ dataSource, result, store, reload, order = null, onEditLong }: {
+/**
+ * A console result's transaction: `open` only while the window's registry says the console's
+ * transaction is open and the console is this window's. Then every Submit and preview names the
+ * tab (`tabId`) so the server runs it inside that transaction; otherwise nothing names it.
+ */
+export interface GridTransaction { tabId: string; open: boolean }
+
+export function useGridEdits({ dataSource, result, store, reload, order = null, onEditLong, transaction }: {
   dataSource: DataSourceView;
   result: StatementResult;
   /** null: this result isn't edited (no edit wiring). */
@@ -138,6 +151,8 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   order?: readonly number[] | null;
   /** The grid asked to edit a long value: the panel opens the cell viewer in edit mode. */
   onEditLong?(edit: LongEdit): void;
+  /** Console results only; absent for a table tab. */
+  transaction?: GridTransaction;
 }): GridEdits {
   const { columns, rows } = result;
   const dsId = dataSource.id;
@@ -180,8 +195,13 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   const count = pendingCount(pending);
 
   // Async work reads the latest values, never a closure's.
-  const latest = useRef({ e, rows, order, reload, onEditLong });
-  useEffect(() => { latest.current = { e, rows, order, reload, onEditLong }; });
+  const latest = useRef({ e, rows, order, reload, onEditLong, transaction });
+  useEffect(() => { latest.current = { e, rows, order, reload, onEditLong, transaction }; });
+  /** The tab to name in a request, read when it is sent: only while its transaction is open. */
+  const intoTx = useCallback((): { tabId?: string } => {
+    const tx = latest.current.transaction;
+    return tx?.open ? { tabId: tx.tabId } : {};
+  }, []);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
@@ -227,7 +247,9 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
     store.setSubmitting(true);
     let res: DbChangesetResponse;
     try {
-      res = await api.submitDbChanges(dsId, { schema: ed.schema, table: ed.table, changes, ...(confirmed ? { confirmed: true } : {}) });
+      res = await api.submitDbChanges(dsId, {
+        schema: ed.schema, table: ed.table, changes, ...(confirmed ? { confirmed: true } : {}), ...intoTx(),
+      });
     } catch (err) {
       store.setSubmitting(false);
       toastError(err, 'Couldn’t submit the changes');
@@ -238,7 +260,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
       // saved() reports the write even when the tab closed meanwhile (the table cache must go).
       const gone = store.isDisposed();
       store.saved();
-      pushToast(`Saved ${changesLabel(res.updated + res.inserted + res.deleted)}.`, 'ok');
+      pushToast(savedMessage(res.updated + res.inserted + res.deleted, res.inTransaction === true), 'ok');
       if (!gone && mounted.current) {
         const reloaded = latest.current.reload();
         if (reloaded === false || typeof reloaded === 'string') {
@@ -256,7 +278,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
         pushToast(`The changes weren’t saved: ${res.target} now asks before each submit. Submit them again.`, 'warn');
       }
     }
-  }, [store, dsId, changesToSend]);
+  }, [store, dsId, changesToSend, intoTx]);
 
   const submit = useCallback(async () => {
     if (!store || store.getSnapshot().submitting) return;
@@ -278,10 +300,12 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
     const built = changesNow();
     if (!built) return [];
     if ('refused' in built) throw new EditRefusedError(built.refused);
-    const res = await api.submitDbChanges(dsId, { schema: built.e.schema, table: built.e.table, changes: built.changes, dryRun: true });
+    const res = await api.submitDbChanges(dsId, {
+      schema: built.e.schema, table: built.e.table, changes: built.changes, dryRun: true, ...intoTx(),
+    });
     if (res.kind !== 'preview') throw new Error('The server didn’t return the SQL.');
     return res.statements;
-  }, [dsId, changesNow]);
+  }, [dsId, changesNow, intoTx]);
 
   const revertAll = useCallback(() => {
     if (!store) return;
@@ -379,7 +403,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   }, [e, store, pending, failed, failure, rows, columns, dsId, submit]);
 
   return {
-    editability, detailError, state, count, grid, failureText, notice,
+    editability, detailError, state, count, grid, failureText, notice, inTransaction: transaction?.open === true,
     submit, preview, revertAll, confirm, confirmSubmit, dismissConfirm,
   };
 }

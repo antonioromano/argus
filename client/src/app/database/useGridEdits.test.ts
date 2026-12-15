@@ -50,7 +50,10 @@ const ds = (over: Partial<DataSourceView> = {}) => ({ id: 'ds1', name: 'Staging'
 const box = {} as { cur: GridEdits };
 const reload = vi.fn();
 const onEditLong = vi.fn();
-function Probe(props: { dataSource: DataSourceView; result: StatementResult; store: EditStore | null; order?: readonly number[] | null }) {
+function Probe(props: {
+  dataSource: DataSourceView; result: StatementResult; store: EditStore | null; order?: readonly number[] | null;
+  transaction?: { tabId: string; open: boolean };
+}) {
   const v = useGridEdits({ ...props, reload, onEditLong });
   useEffect(() => { box.cur = v; });
   return null;
@@ -130,6 +133,60 @@ describe('useGridEdits', () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
     expect(mocks.pushToast).toHaveBeenCalledWith('Saved 2 changes.', 'ok');
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a console result with a transaction', () => {
+    it('an open transaction: Submit and Preview send the tab, and the in-transaction answer says Commit keeps them', async () => {
+      const store = new EditStore();
+      await mount({ store, transaction: { tabId: 'tab1', open: true } });
+      expect(box.cur.inTransaction).toBe(true);
+      twoUpdates(store);
+      mocks.submit.mockResolvedValue({ kind: 'preview', statements: [] });
+      await act(async () => { await box.cur.preview(); });
+      expect(mocks.submit.mock.calls[0]![1]).toMatchObject({ dryRun: true, tabId: 'tab1' });
+      mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0, inTransaction: true });
+      await act(() => box.cur.submit());
+      expect(mocks.submit.mock.calls[1]![1]).toMatchObject({ tabId: 'tab1' });
+      expect(mocks.pushToast).toHaveBeenCalledWith('Saved 2 changes in the open transaction. Commit to keep them.', 'ok');
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it('a closed transaction: nothing names the tab, and the answer is the usual one', async () => {
+      const store = new EditStore();
+      await mount({ store, transaction: { tabId: 'tab1', open: false } });
+      expect(box.cur.inTransaction).toBe(false);
+      twoUpdates(store);
+      mocks.submit.mockResolvedValue({ kind: 'preview', statements: [] });
+      await act(async () => { await box.cur.preview(); });
+      expect(mocks.submit.mock.calls[0]![1]).not.toHaveProperty('tabId');
+      mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0 });
+      await act(() => box.cur.submit());
+      expect(mocks.submit.mock.calls[1]![1]).not.toHaveProperty('tabId');
+      expect(mocks.pushToast).toHaveBeenCalledWith('Saved 2 changes.', 'ok');
+    });
+
+    it('a table tab (no transaction) never names a tab', async () => {
+      const store = new EditStore();
+      await mount({ store });
+      expect(box.cur.inTransaction).toBe(false);
+      twoUpdates(store);
+      mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0 });
+      await act(() => box.cur.submit());
+      expect(mocks.submit.mock.calls[0]![1]).not.toHaveProperty('tabId');
+    });
+
+    it('the tab goes with the transaction state at send time: a prod Submit confirmed after it closed sends none', async () => {
+      const store = new EditStore();
+      const { rerender } = await mount({ store, dataSource: ds({ color: 'prod' }), transaction: { tabId: 'tab1', open: true } });
+      twoUpdates(store);
+      await act(() => box.cur.submit());
+      expect(box.cur.confirm).not.toBeNull();
+      await rerender({ transaction: { tabId: 'tab1', open: false } });
+      mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0 });
+      await act(() => box.cur.confirmSubmit());
+      expect(mocks.submit.mock.calls[0]![1]).toMatchObject({ confirmed: true });
+      expect(mocks.submit.mock.calls[0]![1]).not.toHaveProperty('tabId');
+    });
   });
 
   it('nothing pending: Submit sends nothing', async () => {

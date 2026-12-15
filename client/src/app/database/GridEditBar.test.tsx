@@ -55,6 +55,20 @@ describe('GridEditBar', () => {
     expect(button('Preview SQL…')!.disabled).toBe(true);
   });
 
+  it('an open transaction shows the line; a notice or a failure takes its place', () => {
+    const line = 'Changes go into the open transaction.';
+    act(() => root.render(<GridEditBar count={1} submitting={false} failure={null} inTransaction {...handlers()} />));
+    expect(container.textContent).toContain(line);
+    act(() => root.render(<GridEditBar count={1} submitting={false} failure={null} notice="Saved. Not reloaded." inTransaction {...handlers()} />));
+    expect(container.textContent).not.toContain(line);
+    expect(container.textContent).toContain('Saved. Not reloaded.');
+    act(() => root.render(<GridEditBar count={1} submitting={false} failure="Row 1: Bad. Nothing was saved." inTransaction {...handlers()} />));
+    expect(container.textContent).not.toContain(line);
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe('Row 1: Bad. Nothing was saved.');
+    act(() => root.render(<GridEditBar count={1} submitting={false} failure={null} {...handlers()} />));
+    expect(container.textContent).not.toContain(line);
+  });
+
   it('one change is singular', () => {
     act(() => root.render(<GridEditBar count={1} submitting={false} failure={null} {...handlers()} />));
     expect(container.querySelector('[data-testid="db-edit-count"]')!.textContent).toBe('1 change');
