@@ -45,3 +45,28 @@ describe('AlertSheet loading', () => {
     expect(buttons()[1].hasAttribute('aria-busy')).toBe(false);
   });
 });
+
+describe('AlertSheet layout', () => {
+  const panel = () => container.querySelector<HTMLElement>('[role="alertdialog"]')!;
+
+  it('L2: action labels never wrap, and a sheet with an alt action is wider', () => {
+    act(() => root.render(<AlertSheet isOpen title="t" message="m" confirmLabel="OK" onConfirm={vi.fn()} onCancel={vi.fn()} />));
+    const plain = parseFloat(panel().style.width);
+    render({});
+    for (const b of buttons()) {
+      expect(b.style.whiteSpace).toBe('nowrap');
+      expect(b.style.minWidth).toBe('max-content');
+    }
+    expect(parseFloat(panel().style.width)).toBeGreaterThan(plain);
+  });
+
+  it('acknowledgeOnly: one OK button that answers onCancel', () => {
+    const onCancel = vi.fn();
+    const onConfirm = vi.fn();
+    act(() => root.render(<AlertSheet isOpen acknowledgeOnly title="t" message="m" confirmLabel="unused" onConfirm={onConfirm} onCancel={onCancel} />));
+    expect(texts()).toEqual(['OK']);
+    act(() => buttons()[0].click());
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+});
