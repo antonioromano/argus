@@ -1,10 +1,11 @@
+import type { Duplex } from 'stream';
 import type { DbResultColumn, TlsMode } from '@argus/shared';
 
 export interface DbConnectOptions {
   /**
    * The real DB host name. TLS verifies against it and the loopback exception
-   * reads it, so a future SSH tunnel must reach 127.0.0.1:<forward> some other
-   * way (e.g. mysql2's `stream` option), never by rewriting this field.
+   * reads it, so the SSH tunnel goes through `stream` (see withTunnel), never by
+   * rewriting this field.
    */
   host: string;
   port: number;
@@ -14,6 +15,23 @@ export interface DbConnectOptions {
   /** The effective mode (see effectiveTlsMode); never undefined here. */
   tls: TlsMode;
   connectTimeoutMs: number;
+  /** Reach the DB through this bastion (withTunnel turns it into `stream`). */
+  ssh?: DbSshTarget;
+  /** mysql2 `stream` factory: one Duplex per MySQL connection. Set only by withTunnel. */
+  stream?: () => Duplex;
+}
+
+export interface DbSshTarget {
+  dataSourceId: string;
+  /** Tunnels are shared by key: dataSourceId + host, port, user, keySource, keyPath, hostKeyFingerprint. */
+  shareKey: string;
+  host: string;
+  port: number;
+  user: string;
+  hostKeyFingerprint: string | null;
+  /** Reads the private key when a tunnel opens (the file, or the Argus key from the Keychain). */
+  loadKey: () => Promise<string | Buffer>;
+  passphrase: string | null;
 }
 
 export interface DbConnection {

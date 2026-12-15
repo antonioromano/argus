@@ -16,6 +16,7 @@ const bare = (reason: string): string => reason.trim().replace(/\.+$/, '');
 
 export const sshCopy = {
   keyRead: (path: string, reason: string) => `Can't read the private key file ${path}: ${bare(reason)}.`,
+  keyLoad: (reason: string) => `Can't read the SSH private key: ${bare(reason)}.`,
   keyParse: () => "Can't use the private key: the passphrase is wrong or the key format isn't supported.",
   keyPublic: () => 'That file is a public key. Choose the private key (the file without .pub).',
   unreachable: (host: string, port: number, reason: string) => `Can't reach the SSH bastion at ${host}:${port}: ${bare(reason)}.`,

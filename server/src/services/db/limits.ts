@@ -37,3 +37,5 @@ export const CHANGESET_TIMEOUT_MS = 60000;
 export const LOCK_WAIT_TIMEOUT_S = 15;
 /** A table tab's filter text, in characters. */
 export const FILTER_MAX_CHARS = 4096;
+/** A tunnel nobody holds a lease on is closed after this long (G18). */
+export const TUNNEL_IDLE_MS = 30000;

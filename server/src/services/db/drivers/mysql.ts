@@ -20,8 +20,11 @@ export const METADATA_TIMEOUT_MS = 30000;
  * server's RSA public key over a plain connection only for a loopback host
  * (local dev MySQL). mysql2 refuses both with PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED /
  * MYSQL_CLEAR_PASSWORD_NOT_ENABLED; describeDbError maps those to the TLS message.
+ * Throws for an SSH source without its tunnel `stream` (G1).
  */
 export function buildMysqlConfig(opts: DbConnectOptions): ConnectionOptions {
+  // G1: an SSH source must never fall back to dialing the DB host directly.
+  if (opts.ssh && !opts.stream) throw new Error('An SSH data source needs its tunnel.');
   return {
     host: opts.host,
     port: opts.port,
@@ -32,6 +35,8 @@ export function buildMysqlConfig(opts: DbConnectOptions): ConnectionOptions {
     ssl: mysqlSslOptions(opts.tls, opts.host),
     enableCleartextPlugin: false,
     allowPublicKeyRetrieval: opts.tls === 'off' && isLoopbackHost(opts.host),
+    // Through the tunnel: `host` stays the real DB host (TLS servername, RDS CA), only the socket changes.
+    ...(opts.stream ? { stream: opts.stream } : {}),
   };
 }
 

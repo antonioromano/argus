@@ -5,7 +5,8 @@ import { EventEmitter } from 'node:events';
 import { createConnection, type Pool, type PoolOptions } from 'mysql2/promise';
 import type { Connection, ConnectionOptions } from 'mysql2';
 import type { DbResultColumn } from '@argus/shared';
-import type { DbConnectOptions, DbRowSink } from './types.js';
+import { PassThrough } from 'node:stream';
+import type { DbConnectOptions, DbRowSink, DbSshTarget } from './types.js';
 import { buildMysqlConfig, METADATA_TIMEOUT_MS, mysqlDriver, openMysqlPool, openMysqlSession, toResultColumn } from './mysql.js';
 
 const opts = (over: Partial<DbConnectOptions> = {}): DbConnectOptions => ({
@@ -38,6 +39,32 @@ test('buildMysqlConfig verify: chain and host name checked; encrypt: no checks',
   assert.deepEqual(buildMysqlConfig(opts({ tls: 'verify' })).ssl, { rejectUnauthorized: true, verifyIdentity: true });
   assert.deepEqual(buildMysqlConfig(opts({ tls: 'encrypt' })).ssl, { rejectUnauthorized: false });
   assert.equal(buildMysqlConfig(opts({ tls: 'verify' })).allowPublicKeyRetrieval, false);
+});
+
+const sshTarget: DbSshTarget = {
+  dataSourceId: 'ds1', shareKey: 'ds1|bastion', host: 'bastion.example.com', port: 22, user: 'ec2-user',
+  hostKeyFingerprint: 'SHA256:x', loadKey: async () => 'not used', passphrase: null,
+};
+
+test('buildMysqlConfig passes stream and keeps host', () => {
+  const stream = () => new PassThrough();
+  const c = buildMysqlConfig(opts({ host: 'db.rds.amazonaws.com', tls: 'verify', stream, ssh: sshTarget }));
+  assert.equal(c.host, 'db.rds.amazonaws.com');
+  assert.equal(c.stream, stream);
+  // The RDS CA is still chosen from the real host name, and the host name is still verified.
+  assert.ok(Array.isArray(c.ssl && typeof c.ssl === 'object' ? (c.ssl as { ca?: unknown }).ca : undefined));
+  assert.equal((c.ssl as { verifyIdentity?: boolean }).verifyIdentity, true);
+  assert.equal('stream' in buildMysqlConfig(opts({ tls: 'verify' })), false);
+});
+
+test('ssh without stream refuses to connect (G1)', async () => {
+  const o = opts({ ssh: sshTarget });
+  assert.throws(() => buildMysqlConfig(o), /An SSH data source needs its tunnel\./);
+  let created = 0;
+  await assert.rejects(openMysqlPool(o, () => { created++; throw new Error('a pool was created'); }), /needs its tunnel/);
+  await assert.rejects(openMysqlSession(o, { maxExecutionMs: 1000, readOnly: false }, () => { created++; throw new Error('a connection was created'); }), /needs its tunnel/);
+  await assert.rejects(mysqlDriver.connect(o), /needs its tunnel/);
+  assert.equal(created, 0);
 });
 
 // ---- A fake MySQL server: just enough handshake to reach the auth step. ----
