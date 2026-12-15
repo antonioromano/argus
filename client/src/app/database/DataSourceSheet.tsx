@@ -19,7 +19,8 @@ interface DataSourceSheetProps {
   /** The saved source to edit; omitted for a new one. */
   initial?: DataSourceView;
   create: (input: DataSourceInput) => Promise<DataSourceView>;
-  update: (id: string, input: DataSourceInput) => Promise<DataSourceView>;
+  /** null: not saved (the user kept pending grid changes a reconnect would drop); the sheet stays open. */
+  update: (id: string, input: DataSourceInput) => Promise<DataSourceView | null>;
   onClose: () => void;
   onSaved: (ds: DataSourceView) => void;
   /** Run Test connection as soon as the sheet opens (the row menu's Test Connection). */
@@ -116,7 +117,7 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
     try {
       const input = toInput(form);
       const ds = initial ? await update(initial.id, input) : await create(input);
-      onSaved(ds);
+      if (ds) onSaved(ds);
     } catch (err) {
       if (err instanceof ApiError && err.status === 503) setPasswordError(KEYCHAIN_UNAVAILABLE);
       else toastError(err, 'Couldn’t save the data source');

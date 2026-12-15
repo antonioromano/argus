@@ -1,6 +1,6 @@
 import type { SessionInfo, CreateSessionRequest, RestartSessionRequest, PathCompletionResponse, DirectoryChildrenResponse, FileContentResponse, FileSearchResponse, FindInFilesResponse, GitDiffResponse, GitFileStatusResponse, NgrokStatus, NgrokStartResponse, AppConfig, AgentDetectionResponse, AuthStatus, AuthLoginResponse, UpdateStatus, UpdateApplyResponse, PatchSelectionRequest, PatchOperationResponse, CommitRequest, CommitResponse, GitLogResponse, WriteFileRequest, WriteFileResponse, GitBranchesResponse, DiffFileResponse, GitPullAndBranchResponse, StructuredDiffResponse, BlameResponse, ChangelistStateResponse, CommitSelectionState, FileCrudResponse, SessionGroup, WorktreeMergePreviewResponse, DefinitionResponse, ReferencesResponse, ResolveImportResponse, KeepAwakeStatus, ArgusWindow, WindowRegistryState, OrphanReport, OrphanKillResponse, SearchResponse, AutoApprovalFolder, AutoApprovalFolderState, AutoApprovalRule, AddAutoApprovalRuleRequest, WorktreeFinishInfo, WorktreeFinishResponse, WorktreeFinishStep, HandoffRequest, HandoffPreviewResponse, HandoffResponse, ActivityListResponse, SessionTemplate, SaveTemplateRequest, TemplateErrorResponse, TemplateListResponse, LaunchTemplateResponse , SessionChain, CreateChainRequest, ChainListResponse, ChainAuditResponse, ChainFire, PlanUsageMap, GitSummaryResponse, SessionPrsResponse, ProfilesResponse, ProfilesState } from '@argus/shared';
 // Databases beta — its own line too, for the same reason.
-import type { DataSourceView, DataSourceInput, DataSourceListResponse, TestConnectionResult } from '@argus/shared';
+import type { DataSourceView, DataSourceInput, DataSourceListResponse, DataSourceUpdateResponse, TestConnectionResult } from '@argus/shared';
 import type { DbWorkspace, DbOpenTabRequest, DbTab, DbConnectionState, DbPage, DbSchemaInfo, DbObjectInfo, DbObjectKind, DbTableDetail } from '@argus/shared';
 import type { DbConsoleState, DbCellRequest, DbCellValue, DbExportRequest, DbExportStart, DbExportStatus } from '@argus/shared';
 import type { DbChangesetRequest, DbChangesetResponse } from '@argus/shared';
@@ -1090,7 +1090,7 @@ export const api = {
     return (await requireOk(res)).json();
   },
 
-  updateDataSource: async (id: string, input: DataSourceInput): Promise<DataSourceView> => {
+  updateDataSource: async (id: string, input: DataSourceInput): Promise<DataSourceUpdateResponse> => {
     const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

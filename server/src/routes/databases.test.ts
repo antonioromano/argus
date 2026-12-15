@@ -564,6 +564,17 @@ test('update closes the pool', async () => {
   assert.deepEqual(connections.state(), []);
 });
 
+test('update answers whether it reconnected: a target change does, a rename does not', async () => {
+  saved();
+  const moved = await (await call('PUT', '/abc', input({ host: 'other.local' }))).json();
+  assert.equal(moved.reconnected, true);
+  assert.equal(moved.host, 'other.local');
+  const after = items.find((d) => d.id === 'abc')!;
+  const { id: _id, hasPassword: _p, hasSshPassphrase: _s, ...same } = after;
+  const renamed = await (await call('PUT', '/abc', { ...same, name: 'Renamed' })).json();
+  assert.equal(renamed.reconnected, false);
+});
+
 test('a failed update leaves the pool open', async () => {
   saved();
   await call('POST', '/abc/connect');

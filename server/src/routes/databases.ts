@@ -1,6 +1,6 @@
 import express, { Router, type Response } from 'express';
 import type {
-  DataSource, DataSourceInput, DataSourceListResponse, DbCellRequest, DbConnectionState, DbObjectKind, DbOpenTabRequest,
+  DataSource, DataSourceInput, DataSourceListResponse, DataSourceUpdateResponse, DbCellRequest, DbConnectionState, DbObjectKind, DbOpenTabRequest,
   DbWorkspace, TestConnectionResult,
 } from '@argus/shared';
 import { asyncHandler } from '../middleware/errorHandler.js';
@@ -103,6 +103,9 @@ function canonical(v: unknown): string {
  * Does an update change what the open pool, console sessions and exports were made for (ruling
  * G13)? The target and its options, the SSH hop, read-only, or a password / passphrase in the
  * body (any value, '' included). Name and color never close anything.
+ *
+ * The renderer keeps a copy (client/src/app/database/dataSourceForm.ts, pinned with `canonical` by
+ * check-dep-sync) to ask before a save that would drop pending grid changes; this one decides.
  */
 export function needsReconnect(before: DataSource, after: DataSource, body: DataSourceInput): boolean {
   const carries = (k: 'password' | 'sshPassphrase') => !!body && typeof body === 'object' && Object.hasOwn(body, k);
@@ -354,11 +357,12 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     }
     // The open pool, sessions and exports were made for the old target, password and read-only
     // setting: a session must never outlive a readOnly turned on. A rename or recolor keeps them.
-    if (!before || needsReconnect(before, r.dataSource, req.body as DataSourceInput)) {
-      await closeDataSource(req.params.id);
-    }
+    // `reconnected` tells the renderer its runs and grid edits for this source are gone.
+    const reconnected = !before || needsReconnect(before, r.dataSource, req.body as DataSourceInput);
+    if (reconnected) await closeDataSource(req.params.id);
     dataSourcesChanged();
-    res.json(r.dataSource);
+    const body: DataSourceUpdateResponse = { ...r.dataSource, reconnected };
+    res.json(body);
   }));
 
   router.delete('/:id', asyncHandler(async (req, res) => {

@@ -141,3 +141,35 @@ export function needsPasswordToTest(form: DataSourceForm, saved: DataSourceView 
   if (!saved?.hasPassword || form.password !== '' || form.clearPassword) return false;
   return targetChanged(form, saved);
 }
+
+/** Canonical JSON: keys sorted, undefined dropped, so two equal objects compare equal as text. */
+function canonical(v: unknown): string {
+  const sort = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(sort);
+    if (x && typeof x === 'object') {
+      return Object.fromEntries(Object.entries(x as Record<string, unknown>)
+        .filter(([, val]) => val !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, val]) => [k, sort(val)]));
+    }
+    return x;
+  };
+  return JSON.stringify(sort(v) ?? null);
+}
+
+/**
+ * A copy of the server's `needsReconnect` (server/src/routes/databases.ts; check-dep-sync pins
+ * both functions): will saving `body` over `before` close the source's pool and sessions? The
+ * renderer only uses it to ask before a save that would drop pending grid changes; the PUT's
+ * `reconnected` decides what is dropped.
+ */
+export function needsReconnect(before: DataSource, after: DataSource, body: DataSourceInput): boolean {
+  const carries = (k: 'password' | 'sshPassphrase') => !!body && typeof body === 'object' && Object.hasOwn(body, k);
+  return before.engine !== after.engine || before.host !== after.host || before.port !== after.port
+    || before.user !== after.user || (before.database ?? null) !== (after.database ?? null)
+    || canonical(before.options) !== canonical(after.options) || canonical(before.ssh) !== canonical(after.ssh)
+    || before.readOnly !== after.readOnly || carries('password') || carries('sshPassphrase');
+}
+
+/** needsReconnect for the sheet: the saved source against the body it is about to send. */
+export function saveReconnects(before: DataSourceView, body: DataSourceInput): boolean {
+  return needsReconnect(before, { ...body, id: before.id }, body);
+}

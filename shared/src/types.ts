@@ -2227,6 +2227,8 @@ export type TestConnectionStepId = 'ssh' | 'connect' | 'login' | 'query';
 export interface TestConnectionStep { id: TestConnectionStepId; ok: boolean; ms: number; error?: string }
 export interface TestConnectionResult { ok: boolean; steps: TestConnectionStep[]; serverVersion?: string }
 export interface DataSourceListResponse { dataSources: DataSourceView[] }
+/** PUT answer: `reconnected` — the update closed the source's pool and sessions (runs and grid edits are gone). */
+export interface DataSourceUpdateResponse extends DataSourceView { reconnected: boolean }
 export type DbTabKind = 'table' | 'console';
 export interface DbTab { id: string; dataSourceId: string; kind: DbTabKind; title: string; schema?: string; table?: string; createdAt: number }
 export interface DbOpenTabRequest { dataSourceId: string; kind: DbTabKind; schema?: string; table?: string }

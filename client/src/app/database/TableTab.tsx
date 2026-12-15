@@ -12,7 +12,7 @@ import type { EditStore } from './editStore.js';
 import type { ServerSort } from './ResultGrid.js';
 import { FILTER_MAX_CHARS, type RunStore } from './runStore.js';
 import type { SortDir } from './gridSort.js';
-import { pendingInRun, useDiscardGuard, type GuardOptions } from './useDiscardGuard.js';
+import { pendingInRun, submittingInRun, useDiscardGuard, type GuardOptions } from './useDiscardGuard.js';
 
 /*
  * Databases beta: a table tab. A toolbar with the WHERE filter and Refresh, then the rows of the
@@ -70,7 +70,10 @@ export function TableTab({ tab, dataSource, store, paused = false, tree, edits }
       else setRefused({ store, message: ack.error });
     });
   }, [store]);
-  const { guard, sheet: discardSheet } = useDiscardGuard(() => pendingInRun(store, edits));
+  const { guard, sheet: discardSheet } = useDiscardGuard(
+    () => pendingInRun(store, edits),
+    () => submittingInRun(store, edits),
+  );
   const load = useCallback((query?: DbTableQuery, options?: GuardOptions) => {
     guard(() => { setRefused(null); start(query); }, options);
   }, [guard, start]);

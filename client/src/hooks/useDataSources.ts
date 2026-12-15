@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import type { Socket } from 'socket.io-client';
-import type { ClientToServerEvents, DataSourceInput, DataSourceView, ServerToClientEvents } from '@argus/shared';
+import type { ClientToServerEvents, DataSourceInput, DataSourceUpdateResponse, DataSourceView, ServerToClientEvents } from '@argus/shared';
 import { api } from '../services/api.js';
 import { useDbLoad } from './useDbLoad.js';
 
@@ -25,10 +25,13 @@ export function useDataSources(enabled: boolean, socket: Socket<ServerToClientEv
     return ds;
   }, [apply]);
 
-  const update = useCallback(async (id: string, input: DataSourceInput) => {
-    const ds = await api.updateDataSource(id, input);
+  /** The saved source, and whether the save reconnected it (its runs and grid edits are gone). */
+  const update = useCallback(async (id: string, input: DataSourceInput): Promise<DataSourceUpdateResponse> => {
+    const res = await api.updateDataSource(id, input);
+    const { reconnected, ...ds } = res;
+    void reconnected; // the list holds views only
     apply((l) => l.map((x) => (x.id === id ? ds : x)));
-    return ds;
+    return res;
   }, [apply]);
 
   const remove = useCallback(async (id: string) => {

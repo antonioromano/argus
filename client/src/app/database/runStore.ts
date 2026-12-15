@@ -471,6 +471,15 @@ export class DbRunRegistry {
     return n;
   }
 
+  /** A Submit of one of the given tabs' results is in flight (any tab when none are given). */
+  submitting(tabIds?: readonly string[]): boolean {
+    for (const [tabId, tab] of this.edits) {
+      if (tabIds && !tabIds.includes(tabId)) continue;
+      for (const { store } of tab.stores.values()) if (store.getSnapshot().submitting) return true;
+    }
+    return false;
+  }
+
   /** The tabs with at least one pending change; the same set object until that changes. */
   pendingTabs = (): ReadonlySet<string> => this.pending;
 

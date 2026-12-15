@@ -18,7 +18,7 @@ import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
 import { splitSql, statementAt } from './sqlStatements.js';
 import { useConsoleText } from './useConsoleText.js';
-import { pendingInRun, useDiscardGuard } from './useDiscardGuard.js';
+import { pendingInRun, submittingInRun, useDiscardGuard } from './useDiscardGuard.js';
 
 /*
  * Databases beta: a console tab. A toolbar (Run, Run all, Cancel while running, the timing), the
@@ -117,7 +117,10 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   const textRef = useRef(text);
   useEffect(() => { textRef.current = text; }, [text]);
 
-  const { guard, sheet: discardSheet } = useDiscardGuard(() => pendingInRun(store, edits));
+  const { guard, sheet: discardSheet } = useDiscardGuard(
+    () => pendingInRun(store, edits),
+    () => submittingInRun(store, edits),
+  );
   const send = useCallback((statements: string[]) => {
     guard(() => { void store.run(statements).then(reportAck); });
   }, [store, guard]);

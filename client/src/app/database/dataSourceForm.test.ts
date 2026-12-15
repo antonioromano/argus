@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { DataSourceView } from '@argus/shared';
 import {
-  defaultTlsMode, emptyForm, formFromView, needsPasswordToTest, setHost, tlsWarning, toInput, validateForm,
+  defaultTlsMode, emptyForm, formFromView, needsPasswordToTest, saveReconnects, setHost, tlsWarning, toInput, validateForm,
 } from './dataSourceForm.js';
 
 const view = (over: Partial<DataSourceView> = {}): DataSourceView => ({
@@ -108,5 +108,25 @@ describe('needsPasswordToTest', () => {
   it('treats a missing saved TLS mode as the host default', () => {
     const saved = view({ host: 'localhost' });
     expect(needsPasswordToTest(formFromView(saved), saved)).toBe(false);
+  });
+});
+
+describe('saveReconnects (the copy of the server’s needsReconnect)', () => {
+  const saved: DataSourceView = {
+    id: 'a', name: 'A', engine: 'mysql', host: 'db.example', port: 3306, user: 'u', color: 'none', readOnly: false,
+    options: { tls: 'verify' }, hasPassword: true, hasSshPassphrase: false,
+  };
+  const body = toInput(formFromView(saved));
+
+  it('a rename or recolor does not reconnect', () => {
+    expect(saveReconnects(saved, body)).toBe(false);
+    expect(saveReconnects(saved, { ...body, name: 'B', color: 'prod' })).toBe(false);
+  });
+
+  it('a new target, read-only, TLS or a password in the body does', () => {
+    expect(saveReconnects(saved, { ...body, host: 'other' })).toBe(true);
+    expect(saveReconnects(saved, { ...body, readOnly: true })).toBe(true);
+    expect(saveReconnects(saved, { ...body, options: { tls: 'off' } })).toBe(true);
+    expect(saveReconnects(saved, { ...body, password: '' })).toBe(true);
   });
 });

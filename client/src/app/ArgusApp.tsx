@@ -90,6 +90,7 @@ import { ChainHost } from './overlays/ChainSheet.js';
 import { useDatabasesUi } from './database/useDatabasesUi.js';
 import { useChains } from '../hooks/useChains.js';
 import { isBetaEnabled } from '../utils/betaFlags.js';
+import { guardedConfigSave } from './database/guardedConfigSave.js';
 import { SessionPickerSheet } from './overlays/SessionPickerSheet.js';
 import { useAppView } from './state/useAppView.js';
 import { consumeFreshLaunch, loadGroupFilter, persistGroupFilter } from './state/windowUiState.js';
@@ -306,16 +307,9 @@ function DesktopInner() {
     shortcut: formatCombo(shortcuts.resolved['toggle-database']),
   });
   // Turning the Databases beta off (Settings, the palette, Reset all) drops its pending grid
-  // changes: it asks first. Cancel keeps the beta on and saves the rest of the patch.
+  // changes: it asks first. Cancel aborts the whole save (null: nothing was written).
   const { confirmDiscardAll } = databases;
-  const configRef = useRef(config);
-  useEffect(() => { configRef.current = config; });
-  const saveConfig = useCallback(async (patch: Partial<AppConfig>): Promise<AppConfig> => {
-    if (patch.betaDatabase !== false || await confirmDiscardAll()) return updateConfig(patch);
-    const rest = { ...patch };
-    delete rest.betaDatabase;
-    return Object.keys(rest).length > 0 ? updateConfig(rest) : (configRef.current as AppConfig);
-  }, [confirmDiscardAll, updateConfig]);
+  const saveConfig = useMemo(() => guardedConfigSave(updateConfig, confirmDiscardAll), [updateConfig, confirmDiscardAll]);
   // Opening or selecting a session (and a notification click) brings Sessions back.
   const { showSessions, toggle: toggleDatabase } = databases.surface;
   const databaseShown = databases.surface.surface === 'database';

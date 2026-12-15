@@ -23,7 +23,8 @@ import type { EditStore } from './editStore.js';
 import { DbRunRegistry } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
 import { useDbSurface } from './useDbSurface.js';
-import { BETA_OFF_MESSAGE, CLOSE_TAB_MESSAGE, DISCONNECT_MESSAGE, useDiscardGuard } from './useDiscardGuard.js';
+import { BETA_OFF_MESSAGE, CLOSE_TAB_MESSAGE, DISCONNECT_MESSAGE, RECONNECT_MESSAGE, useDiscardGuard } from './useDiscardGuard.js';
+import { saveReconnects } from './dataSourceForm.js';
 
 /** `opening` counts openings, so reopening the same source (Test Connection again) remounts the sheet. */
 type SheetState = { initial?: DataSourceView; autoTest?: boolean; opening: number };
@@ -219,6 +220,8 @@ export function useDatabasesUi(
       if (id) stores.current.get(id)?.forgetTables();
     });
     setRegistry(r);
+    // A new socket or window id rebuilds the registry: every run and pending grid edit of the
+    // old one is disposed without asking (it is the app's wiring changing, not a user action).
     // Closing the window cancels what its tabs are running.
     const onPageHide = () => r.dispose();
     window.addEventListener('pagehide', onPageHide);
@@ -258,8 +261,16 @@ export function useDatabasesUi(
   }, [dropRuns, sourceTabIds]);
   /** The pending grid changes of these tabs (every tab when none are given). */
   const pendingOf = useCallback((tabIds?: readonly string[]) => registryRef.current?.pendingCount(tabIds) ?? 0, []);
+  /** A Submit of one of these tabs (every tab when none are given) is in flight. */
+  const submittingOf = useCallback((tabIds?: readonly string[]) => registryRef.current?.submitting(tabIds) ?? false, []);
+  /** The guard's scope for some tabs: their pending count and Submits, read when asked and on Discard. */
+  const scopeOf = useCallback((tabIds: () => readonly string[] | undefined) => ({
+    count: () => pendingOf(tabIds()),
+    submitting: () => submittingOf(tabIds()),
+  }), [pendingOf, submittingOf]);
   const { guard, sheet: discardSheet } = useDiscardGuard(() => 0);
-  // A tab that left the list (closed in another window, its source deleted) drops its runs.
+  // A tab that left the list (closed in another window, its source deleted) drops its runs, and
+  // its pending grid edits, without asking: nothing in this window closed it.
   const listedTabs = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     const now = new Set(tabs.map((t) => t.id));
@@ -315,11 +326,11 @@ export function useDatabasesUi(
   const closeDbTab = useCallback((tab: DbTab) => guard(() => {
     // Moving off a closed active tab is useDbSurface's job (nextActiveTab).
     closeTab(tab.id).then(() => dropRuns([tab.id]), (err: unknown) => toastError(err, 'Couldn’t close the tab'));
-  }, { count: pendingOf([tab.id]), message: CLOSE_TAB_MESSAGE }), [guard, pendingOf, closeTab, dropRuns]);
+  }, { ...scopeOf(() => [tab.id]), message: CLOSE_TAB_MESSAGE }), [guard, scopeOf, closeTab, dropRuns]);
 
   const confirmDiscardAll = useCallback((): Promise<boolean> => new Promise((resolve) => {
-    guard(() => resolve(true), { count: pendingOf(), message: BETA_OFF_MESSAGE, onCancel: () => resolve(false) });
-  }), [guard, pendingOf]);
+    guard(() => resolve(true), { ...scopeOf(() => undefined), message: BETA_OFF_MESSAGE, onCancel: () => resolve(false) });
+  }), [guard, scopeOf]);
 
   const doDisconnect = useCallback(async (ds: DataSourceView) => {
     try {
@@ -335,14 +346,29 @@ export function useDatabasesUi(
   }, [disconnect, dropStore, dropSourceRuns]);
   const disconnectSource = useCallback((ds: DataSourceView) => guard(
     () => { void doDisconnect(ds); },
-    { count: pendingOf(sourceTabIds(ds.id)), message: DISCONNECT_MESSAGE },
-  ), [guard, pendingOf, sourceTabIds, doDisconnect]);
+    { ...scopeOf(() => sourceTabIds(ds.id)), message: DISCONNECT_MESSAGE },
+  ), [guard, scopeOf, sourceTabIds, doDisconnect]);
 
-  const updateSource = useCallback(async (id: string, input: DataSourceInput) => {
-    const ds = await update(id, input);
-    dropStore(id);
-    return ds;
-  }, [update, dropStore]);
+  // A save the server will reconnect for (needsReconnect, mirrored) drops the source's runs and
+  // grid edits: it asks first. The PUT's `reconnected` decides what is actually dropped.
+  // null: the user kept the changes, so nothing was saved and the sheet stays open.
+  const sourcesRef = useRef(dataSources);
+  useEffect(() => { sourcesRef.current = dataSources; });
+  const updateSource = useCallback((id: string, input: DataSourceInput) => new Promise<DataSourceView | null>((resolve, reject) => {
+    const before = sourcesRef.current.find((d) => d.id === id);
+    const save = async () => {
+      const { reconnected, ...ds } = await update(id, input);
+      dropStore(id);
+      if (reconnected) dropSourceRuns(id);
+      return ds;
+    };
+    if (before && !saveReconnects(before, input)) { save().then(resolve, reject); return; }
+    guard(() => { save().then(resolve, reject); }, {
+      ...scopeOf(() => sourceTabIds(id)),
+      message: RECONNECT_MESSAGE,
+      onCancel: () => resolve(null),
+    });
+  }), [update, dropStore, dropSourceRuns, guard, scopeOf, sourceTabIds]);
 
   const openNew = useCallback(() => setSheet((p) => ({ opening: (p?.opening ?? 0) + 1 })), []);
   const openEdit = useCallback((ds: DataSourceView) => setSheet((p) => ({ initial: ds, opening: (p?.opening ?? 0) + 1 })), []);
@@ -559,6 +585,7 @@ export function useDatabasesUi(
         confirmLabel="Delete"
         confirmDestructive
         confirmLoading={deleting}
+        focusCancel={deleteLost > 0}
         onConfirm={() => { void confirmDelete(); }}
         onCancel={() => setPendingDelete(null)}
       />

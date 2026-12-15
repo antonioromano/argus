@@ -9,14 +9,14 @@ import { addRow } from './editModel.js';
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(), remove: vi.fn(), test: vi.fn(), workspace: vi.fn(), open: vi.fn(), close: vi.fn(),
-  connect: vi.fn(), disconnect: vi.fn(), schemas: vi.fn(),
+  connect: vi.fn(), disconnect: vi.fn(), schemas: vi.fn(), update: vi.fn(),
 }));
 vi.mock('../../services/api.js', async (orig) => ({
   ...(await orig<typeof import('../../services/api.js')>()),
   api: {
     listDataSources: mocks.list, deleteDataSource: mocks.remove, testDataSourceInput: mocks.test,
     getDbWorkspace: mocks.workspace, openDbTab: mocks.open, closeDbTab: mocks.close,
-    connectDataSource: mocks.connect, disconnectDataSource: mocks.disconnect,
+    connectDataSource: mocks.connect, disconnectDataSource: mocks.disconnect, updateDataSource: mocks.update,
     listDbSchemas: mocks.schemas, listDbObjects: vi.fn(), describeDbTable: vi.fn(),
   },
 }));
@@ -83,6 +83,7 @@ beforeEach(() => {
   mocks.close.mockReset().mockResolvedValue(undefined);
   mocks.connect.mockReset().mockImplementation(async (id: string) => ({ dataSourceId: id, serverVersion: '8.0.36' }));
   mocks.disconnect.mockReset().mockResolvedValue(undefined);
+  mocks.update.mockReset();
   mocks.schemas.mockReset().mockResolvedValue({ items: [], offset: 0, hasMore: false });
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
@@ -595,5 +596,82 @@ describe('useDatabasesUi', () => {
       await clickEl(sheetButton('Discard changes'));
       expect(await asked).toBe(true);
     });
+  });
+  describe('a data source save', () => {
+    const sheet = () => document.querySelector('[role="alertdialog"]');
+    const sheetButton = (label: string) => [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+    // The form always sends a TLS mode: a source that has one saved compares equal on a rename.
+    const saved = { ...view('a'), options: { tls: 'verify' as const } };
+    const field = (label: string) => [...document.querySelectorAll('label')]
+      .find((l) => l.querySelector('.eyebrow')?.textContent?.replace('*', '').replace('required', '').trim() === label)!.querySelector('input')!;
+    const typeInto = (label: string, value: string) => {
+      const el = field(label);
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      act(() => { setter.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); });
+    };
+    async function editWithPending(change: () => void) {
+      mocks.list.mockResolvedValue([saved]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+      await mount();
+      act(() => ui().surface.showDatabase('t1'));
+      await flush();
+      const edits = shown.get('t1')!.edits!('r1', 0);
+      act(() => edits.update((p) => addRow(p, 'x')));
+      await flush();
+      await menuItem('Edit…');
+      change();
+      await clickEl(button('Save')!);
+      return edits;
+    }
+
+    it('that reconnects asks first; Cancel leaves the source unsaved and the sheet open', async () => {
+      const edits = await editWithPending(() => typeInto('Host', 'other.local'));
+      expect(sheet()!.textContent).toContain('Discard 1 change?');
+      expect(sheet()!.textContent).toContain('Saving reconnects, so these changes will be lost.');
+      expect(mocks.update).not.toHaveBeenCalled();
+      await clickEl(sheetButton('Cancel'));
+      expect(mocks.update).not.toHaveBeenCalled();
+      expect(edits.isDisposed()).toBe(false);
+      expect(document.body.textContent).toContain('Edit data source');
+    });
+
+    it('that reconnects, once discarded, saves and drops the source’s runs and edits', async () => {
+      mocks.update.mockImplementation(async (id: string, input: object) => ({ ...saved, ...input, id, reconnected: true }));
+      const edits = await editWithPending(() => typeInto('Host', 'other.local'));
+      const store = shown.get('t1')!.store;
+      await clickEl(sheetButton('Discard changes'));
+      expect(mocks.update).toHaveBeenCalledWith('a', expect.objectContaining({ host: 'other.local' }));
+      expect(edits.isDisposed()).toBe(true);
+      expect(await disposed(store)).toBe(true);
+    });
+
+    it('a rename does not ask, and keeps the edits while the server didn’t reconnect', async () => {
+      mocks.update.mockImplementation(async (id: string, input: object) => ({ ...saved, ...input, id, reconnected: false }));
+      const edits = await editWithPending(() => typeInto('Name', 'Renamed'));
+      expect(sheet()).toBeNull();
+      expect(mocks.update).toHaveBeenCalledWith('a', expect.objectContaining({ name: 'Renamed' }));
+      expect(edits.isDisposed()).toBe(false);
+      expect(edits.getSnapshot().pending.added).toHaveLength(1);
+    });
+
+    it('the server decides: a save it reconnected for drops the edits even when the copy said no', async () => {
+      mocks.update.mockImplementation(async (id: string, input: object) => ({ ...saved, ...input, id, reconnected: true }));
+      const edits = await editWithPending(() => typeInto('Name', 'Renamed'));
+      expect(edits.isDisposed()).toBe(true);
+    });
+  });
+
+  it('the delete question starts on Cancel while changes would be lost', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+    act(() => shown.get('t1')!.edits!('r1', 0).update((p) => addRow(p, 'x')));
+    await flush();
+    act(() => { sourceRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 1, clientY: 1 })); });
+    await clickEl([...document.querySelectorAll('[role="menuitem"]')].find((e) => e.textContent?.trim() === 'Delete')!);
+    await act(async () => { await new Promise((r) => requestAnimationFrame(() => r(undefined))); });
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
   });
 });

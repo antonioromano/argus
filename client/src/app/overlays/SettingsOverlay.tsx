@@ -42,7 +42,8 @@ interface SettingsOverlayProps {
   config: AppConfig;
   sessions?: SessionInfo[];
   onClose: () => void;
-  onSave: (data: Partial<AppConfig>) => Promise<AppConfig>;
+  /** null: the save was cancelled (turning the Databases beta off with pending grid changes); nothing was written. */
+  onSave: (data: Partial<AppConfig>) => Promise<AppConfig | null>;
   onSaveFlag: (agentId: string, flag: AgentFlag) => Promise<void>;
   onDeleteFlag: (agentId: string, flagId: string) => Promise<void>;
   ngrokStatus: NgrokStatus | null;
@@ -178,7 +179,8 @@ export function SettingsOverlay({
     if (keys.length === 0) return;
     const before = snapshotKeys(config, keys);
     void onSave(patch).then(
-      () => { offerUndo({ message, durationMs, undo: async () => { await onSave(before); } }); },
+      // Cancelled (null): nothing was reset, so there is nothing to undo.
+      (saved) => { if (saved !== null) offerUndo({ message, durationMs, undo: async () => { await onSave(before); } }); },
       (err: unknown) => { toastError(err, 'Couldn’t reset'); },
     );
   };

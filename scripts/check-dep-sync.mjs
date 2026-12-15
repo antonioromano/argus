@@ -230,6 +230,9 @@ function functionSource(file, name) {
 // Functions copied across the boundary: the renderer's check must accept exactly what the server does.
 const DUPLICATED_FUNCTIONS = [
   { name: 'validDelimiters', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/export/writers.ts' },
+  // The data source sheet asks before a save the server will reconnect for (pending grid edits are dropped).
+  { name: 'canonical', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
+  { name: 'needsReconnect', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
 ];
 
 const functionDrift = DUPLICATED_FUNCTIONS.filter((f) => {
