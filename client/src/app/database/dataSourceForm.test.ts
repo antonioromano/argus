@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { DataSourceView } from '@argus/shared';
 import {
-  defaultTlsMode, emptyForm, formFromView, needsPasswordToTest, saveReconnects, setHost, tlsWarning, toInput, validateForm,
+  defaultTlsMode, emptyForm, formFromView, needsSecretsToTest, saveReconnects, setHost, setSshEndpoint, tlsWarning, toInput, trustHostKey, validateForm,
 } from './dataSourceForm.js';
 
 const view = (over: Partial<DataSourceView> = {}): DataSourceView => ({
@@ -93,21 +93,114 @@ describe('tlsWarning', () => {
   });
 });
 
-describe('needsPasswordToTest', () => {
+describe('needsSecretsToTest', () => {
   it('is false for an unchanged saved source', () => {
-    expect(needsPasswordToTest(formFromView(view()), view())).toBe(false);
+    expect(needsSecretsToTest(formFromView(view()), view())).toBe(false);
   });
   it('is true when a target field changed and no password was typed', () => {
-    expect(needsPasswordToTest(setHost(formFromView(view()), 'db2.example.com'), view())).toBe(true);
-    expect(needsPasswordToTest({ ...formFromView(view()), tls: 'encrypt', tlsChosen: true }, view())).toBe(true);
+    expect(needsSecretsToTest(setHost(formFromView(view()), 'db2.example.com'), view())).toBe(true);
+    expect(needsSecretsToTest({ ...formFromView(view()), tls: 'encrypt', tlsChosen: true }, view())).toBe(true);
   });
   it('is false once a password is typed, or when nothing is saved', () => {
-    expect(needsPasswordToTest({ ...setHost(formFromView(view()), 'x'), password: 'p' }, view())).toBe(false);
-    expect(needsPasswordToTest(setHost(formFromView(view({ hasPassword: false })), 'x'), view({ hasPassword: false }))).toBe(false);
+    expect(needsSecretsToTest({ ...setHost(formFromView(view()), 'x'), password: 'p' }, view())).toBe(false);
+    expect(needsSecretsToTest(setHost(formFromView(view({ hasPassword: false })), 'x'), view({ hasPassword: false }))).toBe(false);
   });
   it('treats a missing saved TLS mode as the host default', () => {
     const saved = view({ host: 'localhost' });
-    expect(needsPasswordToTest(formFromView(saved), saved)).toBe(false);
+    expect(needsSecretsToTest(formFromView(saved), saved)).toBe(false);
+  });
+
+  const fileHop = { host: 'bastion', port: 22, user: 'jump', keySource: 'file' as const, keyPath: '/k', hostKeyFingerprint: 'SHA256:old' };
+  it('is true when only sshHost changed on a source with a saved passphrase', () => {
+    const saved = view({ hasPassword: false, hasSshPassphrase: true, ssh: fileHop });
+    expect(needsSecretsToTest(formFromView(saved), saved)).toBe(false);
+    expect(needsSecretsToTest({ ...formFromView(saved), sshHost: 'bastion2' }, saved)).toBe(true);
+    expect(needsSecretsToTest({ ...formFromView(saved), sshHost: 'bastion2', sshPassphrase: 'pp' }, saved)).toBe(false);
+  });
+  it('a legacy hop with no keySource is the same key target as a file one', () => {
+    const legacy = { ...fileHop, keySource: undefined };
+    const saved = view({ hasSshPassphrase: true, ssh: legacy });
+    expect(needsSecretsToTest(formFromView(saved), saved)).toBe(false);
+  });
+  it('after trustHostKey (G3): never the passphrase or the Argus key; the password unless TLS verifies', () => {
+    const pp = view({ hasPassword: false, hasSshPassphrase: true, ssh: fileHop });
+    expect(needsSecretsToTest(trustHostKey(formFromView(pp), 'SHA256:new'), pp)).toBe(false);
+    const argus = view({ hasPassword: false, ssh: { host: 'bastion', port: 22, user: 'jump', keySource: 'argus', publicKey: 'ssh-ed25519 AAAA' } });
+    expect(needsSecretsToTest(trustHostKey(formFromView(argus), 'SHA256:new'), argus)).toBe(false);
+    const encrypt = view({ ssh: fileHop, options: { tls: 'encrypt' } });
+    expect(needsSecretsToTest(trustHostKey(formFromView(encrypt), 'SHA256:new'), encrypt)).toBe(true);
+    const verify = view({ ssh: fileHop, options: { tls: 'verify' } });
+    expect(needsSecretsToTest(trustHostKey(formFromView(verify), 'SHA256:new'), verify)).toBe(false);
+  });
+});
+
+describe('SSH tunnel', () => {
+  const ssh = (over = {}) => ({ ...filled(), useSsh: true, sshHost: ' bastion ', sshUser: 'jump', keyPath: '/Users/x/.ssh/id_ed25519', ...over });
+
+  it('a new form has SSH off, port 22 and a key file', () => {
+    expect(emptyForm()).toMatchObject({ useSsh: false, sshPort: '22', keySource: 'file', sshPassphrase: '', clearSshPassphrase: false, regenerateSshKey: false });
+  });
+
+  it('toInput with ssh file', () => {
+    const input = toInput(ssh());
+    expect(input.ssh).toEqual({ host: 'bastion', port: 22, user: 'jump', keySource: 'file', keyPath: '/Users/x/.ssh/id_ed25519' });
+    expect(input.ssh && 'publicKey' in input.ssh).toBe(false);
+    expect('regenerateSshKey' in input).toBe(false);
+  });
+
+  it('toInput with argus', () => {
+    const input = toInput(ssh({ keySource: 'argus', publicKey: 'ssh-ed25519 AAAA' }));
+    expect(input.ssh).toEqual({ host: 'bastion', port: 22, user: 'jump', keySource: 'argus', publicKey: 'ssh-ed25519 AAAA' });
+    expect('regenerateSshKey' in input).toBe(false);
+    expect(toInput(ssh({ keySource: 'argus', regenerateSshKey: true })).regenerateSshKey).toBe(true);
+  });
+
+  it('useSsh off gives no ssh', () => {
+    expect('ssh' in toInput(ssh({ useSsh: false }))).toBe(false);
+  });
+
+  it('formFromView round-trips a legacy { keyPath } as keySource file, and saves it unchanged', () => {
+    const legacy = { host: 'bastion', port: 2222, user: 'jump', keyPath: '/k' };
+    const saved = view({ ssh: legacy, options: { tls: 'verify' } });
+    const f = formFromView(saved);
+    expect(f).toMatchObject({ useSsh: true, sshHost: 'bastion', sshPort: '2222', sshUser: 'jump', keySource: 'file', keyPath: '/k' });
+    // No keySource added: the server would see a changed hop and close the pool.
+    expect(toInput(f).ssh).toEqual(legacy);
+    expect(saveReconnects(saved, toInput(f))).toBe(false);
+    expect(toInput({ ...f, keySource: 'argus' }).ssh).toMatchObject({ keySource: 'argus' });
+  });
+
+  it('carries the fingerprint and, for an Argus key, the public key', () => {
+    const hop = { host: 'b', port: 22, user: 'u', keySource: 'argus' as const, publicKey: 'ssh-ed25519 AAAA', hostKeyFingerprint: 'SHA256:x' };
+    const f = formFromView(view({ ssh: hop }));
+    expect(f.publicKey).toBe('ssh-ed25519 AAAA');
+    expect(toInput(f).ssh).toEqual(hop);
+  });
+
+  it('validateForm requires the bastion host, user and (for a file) the key file, and a port 1–65535', () => {
+    const errors = validateForm(ssh({ sshHost: ' ', sshUser: '', keyPath: '', sshPort: '0' }));
+    expect(Object.keys(errors).sort()).toEqual(['keyPath', 'sshHost', 'sshPort', 'sshUser']);
+    expect(validateForm(ssh({ keySource: 'argus', keyPath: '' }))).toEqual({});
+    expect(validateForm(ssh({ sshPort: '65536' })).sshPort).toBeTruthy();
+    expect(validateForm({ ...filled(), sshHost: '' })).toEqual({});
+  });
+
+  it('trustHostKey sets the fingerprint', () => {
+    expect(trustHostKey(ssh(), 'SHA256:abc').hostKeyFingerprint).toBe('SHA256:abc');
+    expect(toInput(trustHostKey(ssh(), 'SHA256:abc')).ssh?.hostKeyFingerprint).toBe('SHA256:abc');
+  });
+
+  it('a new bastion host or port drops the fingerprint trusted for the old one', () => {
+    const trusted = trustHostKey(ssh(), 'SHA256:abc');
+    expect(setSshEndpoint(trusted, { sshHost: 'b2' })).toMatchObject({ sshHost: 'b2' });
+    expect('hostKeyFingerprint' in setSshEndpoint(trusted, { sshHost: 'b2' })).toBe(false);
+    expect('hostKeyFingerprint' in setSshEndpoint(trusted, { sshPort: '2222' })).toBe(false);
+  });
+
+  it('maps a typed or cleared passphrase like the password', () => {
+    expect('sshPassphrase' in toInput(ssh())).toBe(false);
+    expect(toInput(ssh({ sshPassphrase: 'pp' })).sshPassphrase).toBe('pp');
+    expect(toInput(ssh({ clearSshPassphrase: true })).sshPassphrase).toBe('');
   });
 });
 

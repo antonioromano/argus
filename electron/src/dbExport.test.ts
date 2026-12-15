@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDialogQueue, dbExportDialogOptions, dialogParent } from './dbExport.js';
+import { createDialogQueue, dbExportDialogOptions, dialogParent, sshKeyDialogOptions } from './dbExport.js';
 
 test('dbExportDialogOptions: titled Export Data, defaults into Documents, one filter for the extension', () => {
   assert.deepEqual(dbExportDialogOptions('users.csv', 'csv', '/Users/me/Documents'), {
@@ -43,4 +43,12 @@ test('dialogParent: the requesting window, else the focused one, else none', () 
   assert.equal(dialogParent('gone', lookup, () => f), f, 'closed since: the focused window');
   assert.equal(dialogParent(undefined, lookup, () => f), f);
   assert.equal(dialogParent(undefined, lookup, () => null), null);
+});
+
+test('sshKeyDialogOptions: one file, dotfiles shown, opens in ~/.ssh', () => {
+  assert.deepEqual(sshKeyDialogOptions('/Users/me'), {
+    title: 'Choose Private Key File',
+    defaultPath: '/Users/me/.ssh',
+    properties: ['openFile', 'showHiddenFiles'],
+  });
 });

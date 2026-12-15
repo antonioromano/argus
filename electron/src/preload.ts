@@ -233,6 +233,11 @@ contextBridge.exposeInMainWorld('electronDbAuth', {
   secret: (() => { try { const s = ipcRenderer.sendSync('db:renderer-secret'); return typeof s === 'string' ? s : undefined; } catch { return undefined; } })(),
 });
 
+// Databases dialogs. The SSH key picker hands back a path only; the server reads the key when it connects.
+contextBridge.exposeInMainWorld('electronDatabases', {
+  pickSshKeyFile: () => ipcRenderer.invoke('db:pick-ssh-key'),
+});
+
 // Deep-link launch approvals. Approval/launcher writes are validated in main
 // (sender must be a focused Argus window's main frame).
 contextBridge.exposeInMainWorld('electronLaunch', {

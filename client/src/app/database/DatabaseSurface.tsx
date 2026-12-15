@@ -168,7 +168,7 @@ export function DatabaseSurface({
       </div>
       <Row gap={2} className="argus-db-statusrow" data-testid="db-status">
         <Text size="caption" tone="muted" mono truncate>
-          {`${dataSource.user}@${dataSource.host}:${dataSource.port} · ${version ? `MySQL ${version}` : 'MySQL'} · TLS ${effectiveTls(dataSource)}`}
+          {`${dataSource.ssh ? `SSH ${dataSource.ssh.user}@${dataSource.ssh.host}:${dataSource.ssh.port} → ` : ''}${dataSource.user}@${dataSource.host}:${dataSource.port} · ${version ? `MySQL ${version}` : 'MySQL'} · TLS ${effectiveTls(dataSource)}`}
         </Text>
       </Row>
     </div>

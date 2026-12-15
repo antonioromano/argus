@@ -5,12 +5,16 @@ import type { DataSourceView, TestConnectionResult } from '@argus/shared';
 import { ApiError } from '../../services/api.js';
 import { DataSourceSheet } from './DataSourceSheet.js';
 
-const mocks = vi.hoisted(() => ({ testInput: vi.fn(), toastError: vi.fn() }));
+const mocks = vi.hoisted(() => ({ testInput: vi.fn(), toastError: vi.fn(), pushToast: vi.fn() }));
 vi.mock('../../services/api.js', async (orig) => ({
   ...(await orig<typeof import('../../services/api.js')>()),
   api: { testDataSourceInput: mocks.testInput },
 }));
 vi.mock('../../errors/toastError.js', () => ({ toastError: mocks.toastError }));
+vi.mock('../../components/primitives/Toast.js', async (orig) => ({
+  ...(await orig<typeof import('../../components/primitives/Toast.js')>()),
+  pushToast: mocks.pushToast,
+}));
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -28,10 +32,11 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   mocks.testInput.mockReset().mockResolvedValue(OK);
   mocks.toastError.mockReset();
+  mocks.pushToast.mockReset();
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); });
+afterEach(() => { act(() => root.unmount()); container.remove(); delete window.electronDatabases; });
 
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
 
@@ -59,6 +64,22 @@ const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
 const radio = (label: string) =>
   [...document.querySelectorAll('[role="radio"]')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+
+/** The input inside the Field labelled `label` in the SSH tunnel group. */
+function sshInput(label: string): HTMLInputElement {
+  const group = document.querySelector('[role="group"][aria-label="SSH tunnel"]')!;
+  const field = [...group.querySelectorAll('label')].find((l) => l.querySelector('.eyebrow')?.textContent?.replace('*', '').replace('required', '').trim() === label);
+  return field!.querySelector('input')!;
+}
+function typeSsh(label: string, value: string) {
+  const el = sshInput(label);
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  act(() => { setter.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+function toggle(label: string) {
+  const l = [...document.querySelectorAll('label')].find((x) => x.lastElementChild?.textContent === label)!;
+  act(() => (l.firstElementChild as HTMLElement).click());
+}
 
 function fillNew() {
   type('Name', 'Local');
@@ -158,6 +179,149 @@ describe('DataSourceSheet', () => {
     expect(radio('Off').getAttribute('aria-checked')).toBe('true');
     type('Host', 'db.example.com');
     expect(radio('Verify').getAttribute('aria-checked')).toBe('true');
+  });
+
+  describe('SSH tunnel', () => {
+    const HOP = { host: 'bastion', port: 22, user: 'jump', keySource: 'file' as const, keyPath: '/k', hostKeyFingerprint: 'SHA256:old' };
+    const ARGUS: DataSourceView = {
+      ...SAVED, hasPassword: false,
+      ssh: { host: 'bastion', port: 22, user: 'jump', keySource: 'argus', publicKey: 'ssh-ed25519 AAAAC3Nz argus-ds1' },
+    };
+
+    it('sits under Read only and above Test connection', () => {
+      render();
+      const text = document.body.textContent!;
+      expect(text.indexOf('Read only')).toBeLessThan(text.indexOf('Use SSH tunnel'));
+      expect(text.indexOf('Use SSH tunnel')).toBeLessThan(text.indexOf('Test connection'));
+      expect(document.querySelector('[role="group"][aria-label="SSH tunnel"]')).not.toBeNull();
+    });
+
+    it('Choose… fills the key path', async () => {
+      const pickSshKeyFile = vi.fn(async () => '/Users/x/.ssh/id_ed25519');
+      window.electronDatabases = { pickSshKeyFile };
+      render();
+      toggle('Use SSH tunnel');
+      await act(async () => { button('Choose…')!.click(); });
+      await flush();
+      expect(pickSshKeyFile).toHaveBeenCalledTimes(1);
+      expect(sshInput('Private key file').value).toBe('/Users/x/.ssh/id_ed25519');
+    });
+
+    it('hides Choose… without the Electron bridge', () => {
+      render();
+      toggle('Use SSH tunnel');
+      expect(button('Choose…')).toBeUndefined();
+      expect(sshInput('Private key file')).toBeTruthy();
+    });
+
+    it('sends the hop on save', async () => {
+      const h = render();
+      fillNew();
+      toggle('Use SSH tunnel');
+      typeSsh('Bastion host', 'bastion');
+      typeSsh('User', 'jump');
+      typeSsh('Private key file', '/k');
+      typeSsh('Passphrase', 'pp');
+      await act(async () => { button('Save')!.click(); });
+      await flush();
+      expect(h.create.mock.calls[0][0]).toMatchObject({
+        ssh: { host: 'bastion', port: 22, user: 'jump', keySource: 'file', keyPath: '/k' }, sshPassphrase: 'pp',
+      });
+    });
+
+    it('public key Copy', async () => {
+      const writeText = vi.fn(async () => {});
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+      render(ARGUS);
+      expect(radio('Argus key').getAttribute('aria-checked')).toBe('true');
+      expect(document.body.textContent).toContain('ssh-ed25519 AAAAC3Nz argus-ds1');
+      expect(document.body.textContent).toContain('Add this line to ~/.ssh/authorized_keys for jump on the bastion.');
+      await act(async () => { button('Copy')!.click(); });
+      await flush();
+      expect(writeText).toHaveBeenCalledWith('ssh-ed25519 AAAAC3Nz argus-ds1');
+      expect(mocks.pushToast).toHaveBeenCalledWith('Public key copied', 'ok');
+    });
+
+    it('Create a new key pair asks for a new one on save', async () => {
+      const h = render(ARGUS);
+      act(() => button('Create a new key pair')!.click());
+      expect(document.body.textContent).toContain('A new key pair is created when you save. The old key stops working.');
+      await act(async () => { button('Save')!.click(); });
+      await flush();
+      expect(h.update.mock.calls[0][1].regenerateSshKey).toBe(true);
+    });
+
+    it('an unsaved Argus key says one is created on save', () => {
+      render();
+      toggle('Use SSH tunnel');
+      act(() => radio('Argus key').click());
+      expect(document.body.textContent).toContain('Argus creates a key pair when you save. Then copy its public key to the bastion.');
+    });
+
+    it('unknown host key → Trust host key reruns the test with the fingerprint', async () => {
+      mocks.testInput.mockResolvedValueOnce({
+        ok: false, hostKey: { status: 'unknown', fingerprint: 'SHA256:abc' },
+        steps: [{ id: 'ssh', ok: false, ms: 9, error: 'Host key not trusted' }],
+      } satisfies TestConnectionResult);
+      render(ARGUS);
+      await act(async () => { button('Test connection')!.click(); });
+      await flush();
+      expect(document.body.textContent).toContain('First connection to bastion. Trust it only if its host key fingerprint is:');
+      expect(document.body.textContent).toContain('SHA256:abc');
+      expect(document.body.textContent).not.toContain('Enter the');
+      await act(async () => { button('Trust host key')!.click(); });
+      await flush();
+      expect(mocks.testInput).toHaveBeenCalledTimes(2);
+      const second = mocks.testInput.mock.calls[1][0];
+      expect(second.ssh.hostKeyFingerprint).toBe('SHA256:abc');
+      expect(second.id).toBe('ds1');
+      expect(second.sshPassphrase).toBeUndefined();
+    });
+
+    it('mismatch shows Expected/Got and a danger Trust new key', async () => {
+      mocks.testInput.mockResolvedValueOnce({
+        ok: false, hostKey: { status: 'mismatch', fingerprint: 'SHA256:new', expected: 'SHA256:old' },
+        steps: [{ id: 'ssh', ok: false, ms: 9 }],
+      } satisfies TestConnectionResult);
+      render({ ...SAVED, ssh: HOP });
+      await act(async () => { button('Test connection')!.click(); });
+      await flush();
+      const panel = document.querySelector('[data-testid="host-key"]')!;
+      expect(panel.textContent).toContain('The host key of bastion has changed. Someone could be intercepting the connection.');
+      expect(panel.textContent).toContain('Expected');
+      expect(panel.textContent).toContain('SHA256:old');
+      expect(panel.textContent).toContain('Got');
+      expect(panel.textContent).toContain('SHA256:new');
+      expect(button('Trust new key')!.style.color).toBe('var(--danger)');
+      await act(async () => { button('Trust new key')!.click(); });
+      await flush();
+      expect(mocks.testInput.mock.calls[1][0].ssh.hostKeyFingerprint).toBe('SHA256:new');
+    });
+
+    it('5 hop rows render with their labels', async () => {
+      mocks.testInput.mockResolvedValueOnce({
+        ok: true, serverVersion: '8.0.36',
+        steps: [
+          { id: 'ssh', ok: true, ms: 5 }, { id: 'sshAuth', ok: true, ms: 6 },
+          { id: 'connect', ok: true, ms: 7 }, { id: 'login', ok: true, ms: 8 }, { id: 'query', ok: true, ms: 9 },
+        ],
+      } satisfies TestConnectionResult);
+      render({ ...SAVED, ssh: HOP });
+      await act(async () => { button('Test connection')!.click(); });
+      await flush();
+      const steps = [...document.querySelectorAll('[data-testid="test-step"]')].map((s) => s.textContent);
+      expect(steps).toHaveLength(5);
+      expect(steps[0]).toContain('Reach the SSH bastion');
+      expect(steps[1]).toContain('SSH key accepted');
+    });
+
+    it('a failed bastion hop shows its title', async () => {
+      mocks.testInput.mockResolvedValueOnce({ ok: false, steps: [{ id: 'ssh', ok: false, ms: 5 }] } satisfies TestConnectionResult);
+      render({ ...SAVED, ssh: HOP });
+      await act(async () => { button('Test connection')!.click(); });
+      await flush();
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t reach the SSH bastion');
+    });
   });
 
   describe('editing a saved source', () => {

@@ -233,6 +233,9 @@ const DUPLICATED_FUNCTIONS = [
   // The data source sheet asks before a save the server will reconnect for (pending grid edits are dropped).
   { name: 'canonical', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
   { name: 'needsReconnect', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
+  // The sheet asks for a secret before a test the server won't pair a saved one with (G3).
+  { name: 'sameSshKeyTarget', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
+  { name: 'sameTarget', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
 ];
 
 const functionDrift = DUPLICATED_FUNCTIONS.filter((f) => {

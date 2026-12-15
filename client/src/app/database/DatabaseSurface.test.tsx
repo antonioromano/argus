@@ -61,17 +61,17 @@ const tabs = [
   tab('orders', { dataSourceId: 'prod', kind: 'table', schema: 'shop', table: 'orders' }),
 ];
 
-async function render(activeId: string, connection?: DbConnectionState, list: DbTab[] = tabs, pending: string[] = []) {
+async function render(activeId: string, connection?: DbConnectionState, list: DbTab[] = tabs, pending: string[] = [], srcs: DataSourceView[] = sources) {
   const h = { onSelectTab: vi.fn(), onCloseTab: vi.fn(), onOpenTable: vi.fn(), onNewConsole: vi.fn() };
   const active = list.find((t) => t.id === activeId)!;
   await act(async () => {
     root.render(
       <DatabaseSurface
         tabs={list}
-        dataSources={sources}
+        dataSources={srcs}
         activeTab={active}
         pendingTabIds={new Set(pending)}
-        dataSource={sources.find((s) => s.id === active.dataSourceId)!}
+        dataSource={srcs.find((s) => s.id === active.dataSourceId)!}
         connection={connection}
         treeStore={store()}
         storeFor={storeFor}
@@ -244,6 +244,13 @@ describe('DatabaseSurface', () => {
     expect(footer.textContent).toContain('app@db.example:3306');
     expect(footer.textContent).toContain('MySQL 8.0.36');
     expect(footer.textContent).toContain('TLS verify');
+  });
+
+  it('status row shows the SSH hop', async () => {
+    const viaSsh = [ds('local', { host: 'db', ssh: { host: 'bastion', port: 22, user: 'jump', keySource: 'file', keyPath: '/k' } }), sources[1]];
+    await render('users', undefined, tabs, [], viaSsh);
+    const footer = container.querySelector('[data-testid="db-status"]')!;
+    expect(footer.textContent).toContain('SSH jump@bastion:22 → app@db:3306 · ');
   });
 
   it('the footer leaves the version blank until connected', async () => {

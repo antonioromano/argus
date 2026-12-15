@@ -4,7 +4,7 @@
  * the server asks main for one, and Reveal in Finder goes by export id.
  */
 import { basename, join } from 'path';
-import type { SaveDialogOptions } from 'electron';
+import type { OpenDialogOptions, SaveDialogOptions } from 'electron';
 
 const FILTER_NAMES: Record<string, string> = {
   csv: 'CSV', tsv: 'TSV', json: 'JSON', jsonl: 'JSON Lines', sql: 'SQL', md: 'Markdown', xlsx: 'Excel Workbook',
@@ -39,4 +39,16 @@ export function createDialogQueue(): <T>(open: () => Promise<T>) => Promise<T> {
  */
 export function dialogParent<W>(windowId: string | undefined, lookup: (id: string) => W | null, focused: () => W | null): W | null {
   return (windowId ? lookup(windowId) : null) ?? focused();
+}
+
+/**
+ * The data source sheet's private key picker: opens in ~/.ssh with dotfiles shown. Main answers
+ * the chosen path only; the file is never read here.
+ */
+export function sshKeyDialogOptions(homeDir: string): OpenDialogOptions {
+  return {
+    title: 'Choose Private Key File',
+    defaultPath: join(homeDir, '.ssh'),
+    properties: ['openFile', 'showHiddenFiles'],
+  };
 }

@@ -1,18 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Check, X } from 'lucide-react';
-import type { DataSourceColor, DataSourceInput, DataSourceView, TestConnectionResult, TestConnectionStepId, TlsMode } from '@argus/shared';
+import type {
+  DataSourceColor, DataSourceInput, DataSourceView, SshHostKeyCheck, SshKeySource, TestConnectionResult, TestConnectionStepId, TlsMode,
+} from '@argus/shared';
 import { Sheet } from '../../components/primitives/Sheet.js';
 import { Field, TextInput, Toggle } from '../../components/primitives/Form.js';
 import { Segmented } from '../../components/primitives/Segmented.js';
 import { Button } from '../../components/primitives/Button.js';
 import { Icon } from '../../components/primitives/Icon.js';
 import { InlineErrorState } from '../../components/primitives/States.js';
+import { pushToast } from '../../components/primitives/Toast.js';
 import { Row, Stack, Text } from '../../components/primitives/Layout.js';
 import { api, ApiError } from '../../services/api.js';
 import { toastError } from '../../errors/toastError.js';
 import {
-  emptyForm, formFromView, needsPasswordToTest, setHost, tlsWarning, toInput, validateForm, type DataSourceForm,
+  emptyForm, formFromView, needsSecretsToTest, setHost, setSshEndpoint, tlsWarning, toInput, trustHostKey, validateForm,
+  type DataSourceForm,
 } from './dataSourceForm.js';
 
 interface DataSourceSheetProps {
@@ -39,8 +43,13 @@ const COLOR_OPTIONS: readonly { value: DataSourceColor; label: string }[] = [
   { value: 'prod', label: 'Prod' },
 ];
 
+const KEY_SOURCE_OPTIONS: readonly { value: SshKeySource; label: string }[] = [
+  { value: 'file', label: 'Key file' },
+  { value: 'argus', label: 'Argus key' },
+];
+
 const STEP_LABEL: Record<TestConnectionStepId, string> = {
-  ssh: 'SSH tunnel',
+  ssh: 'Reach the SSH bastion',
   sshAuth: 'SSH key accepted',
   connect: 'Connect',
   login: 'Log in',
@@ -48,7 +57,7 @@ const STEP_LABEL: Record<TestConnectionStepId, string> = {
 };
 
 const STEP_FAILED: Record<TestConnectionStepId, string> = {
-  ssh: 'Couldn’t open the SSH tunnel',
+  ssh: 'Couldn’t reach the SSH bastion',
   sshAuth: 'The bastion rejected the key',
   connect: 'Couldn’t reach the server',
   login: 'Couldn’t log in',
@@ -102,6 +111,29 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
     }
   };
 
+  /** Pin the bastion's host key, then test again with it. */
+  const trust = (fingerprint: string) => {
+    const next = trustHostKey(form, fingerprint);
+    setForm(next);
+    void runTest(next);
+  };
+
+  const pickKeyFile = async () => {
+    try {
+      const path = await window.electronDatabases?.pickSshKeyFile();
+      if (path) edit({ keyPath: path });
+    } catch (err) {
+      toastError(err, 'Couldn’t open the key file picker');
+    }
+  };
+
+  const copyPublicKey = (publicKey: string) => {
+    navigator.clipboard.writeText(publicKey).then(
+      () => pushToast('Public key copied', 'ok'),
+      (err: unknown) => toastError(err, 'Couldn’t copy the public key'),
+    );
+  };
+
   const autoTested = useRef(false);
   useEffect(() => {
     if (!autoTest || autoTested.current) return;
@@ -130,7 +162,15 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
 
   const savedPassword = !!initial?.hasPassword && !form.clearPassword;
   const warning = tlsWarning(form);
-  const askPassword = needsPasswordToTest(form, initial);
+  const savedPassphrase = !!initial?.hasSshPassphrase && !form.clearSshPassphrase;
+  const askSecrets = needsSecretsToTest(form, initial);
+  // Which secret is missing: the same check with a passphrase typed leaves only the password.
+  const askPassword = askSecrets && needsSecretsToTest({ ...form, sshPassphrase: form.sshPassphrase || ' ' }, initial);
+  const askPassphrase = askSecrets && needsSecretsToTest({ ...form, password: form.password || ' ' }, initial);
+  const askText = askPassword && askPassphrase ? 'Enter the password and passphrase to test changed connection details.'
+    : askPassphrase ? 'Enter the passphrase to test changed connection details.'
+      : 'Enter the password to test changed connection details.';
+  const pickerAvailable = !!window.electronDatabases;
 
   return (
     <Sheet
@@ -208,34 +248,133 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
 
         <Toggle label="Read only" checked={form.readOnly} onChange={(readOnly) => edit({ readOnly })} />
 
+        <Group label="SSH tunnel">
+          <Toggle label="Use SSH tunnel" checked={form.useSsh} onChange={(useSsh) => edit({ useSsh })} />
+          {form.useSsh && (
+            <Stack gap={4}>
+              <Row gap={3} align="start">
+                <Stack grow>
+                  <Field label="Bastion host" required error={shown.sshHost}>
+                    <TextInput value={form.sshHost} onChange={(sshHost) => edit((f) => setSshEndpoint(f, { sshHost }))} mono
+                      placeholder="bastion.example.com" spellCheck={false} autoCapitalize="off" error={!!shown.sshHost} />
+                  </Field>
+                </Stack>
+                <div className="argus-db-port">
+                  <Field label="Port" error={shown.sshPort}>
+                    <TextInput value={form.sshPort} onChange={(sshPort) => edit((f) => setSshEndpoint(f, { sshPort }))} mono error={!!shown.sshPort} />
+                  </Field>
+                </div>
+              </Row>
+
+              <Field label="User" required error={shown.sshUser}>
+                <TextInput value={form.sshUser} onChange={(sshUser) => edit({ sshUser })} mono spellCheck={false} autoCapitalize="off" error={!!shown.sshUser} />
+              </Field>
+
+              <Group label="Key">
+                <Segmented label="Key" options={KEY_SOURCE_OPTIONS} value={form.keySource} onChange={(keySource) => edit({ keySource })} />
+              </Group>
+
+              {form.keySource === 'file' ? (
+                <>
+                  <Row gap={3} align="end">
+                    <Stack grow>
+                      <Field label="Private key file" required error={shown.keyPath}>
+                        <TextInput value={form.keyPath} onChange={(keyPath) => edit({ keyPath })} mono placeholder="~/.ssh/id_ed25519"
+                          spellCheck={false} autoCapitalize="off" error={!!shown.keyPath} />
+                      </Field>
+                    </Stack>
+                    {pickerAvailable && (
+                      <Button variant="outline" onClick={() => { void pickKeyFile(); }}>Choose…</Button>
+                    )}
+                  </Row>
+                  <Stack gap={1}>
+                    <Field label="Passphrase">
+                      <TextInput
+                        type="password"
+                        value={form.sshPassphrase}
+                        onChange={(sshPassphrase) => edit({ sshPassphrase })}
+                        placeholder={savedPassphrase ? 'Saved in Keychain' : undefined}
+                        autoComplete="off"
+                      />
+                    </Field>
+                    {initial?.hasSshPassphrase && (
+                      <Row>
+                        <button
+                          type="button"
+                          className="argus-tree-empty-action argus-db-link"
+                          onClick={() => edit({ clearSshPassphrase: !form.clearSshPassphrase, sshPassphrase: '' })}
+                        >
+                          {form.clearSshPassphrase ? 'Keep saved passphrase' : 'Clear passphrase'}
+                        </button>
+                        {form.clearSshPassphrase && <Text size="caption" tone="faint">&nbsp;· Removed from the Keychain when you save</Text>}
+                      </Row>
+                    )}
+                  </Stack>
+                </>
+              ) : form.publicKey ? (
+                <Group label="Public key">
+                  <Text as="div" size="caption" mono className="argus-db-pubkey" data-testid="public-key">{form.publicKey}</Text>
+                  <Row gap={3}>
+                    <Button variant="outline" size="sm" onClick={() => copyPublicKey(form.publicKey!)}>Copy</Button>
+                  </Row>
+                  <Text as="div" size="caption" tone="muted">
+                    {`Add this line to ~/.ssh/authorized_keys for ${form.sshUser.trim()} on the bastion.`}
+                  </Text>
+                  {form.regenerateSshKey ? (
+                    <Text as="div" size="caption" tone="warn">A new key pair is created when you save. The old key stops working.</Text>
+                  ) : (
+                    <Row>
+                      <button type="button" className="argus-tree-empty-action argus-db-link" onClick={() => edit({ regenerateSshKey: true })}>
+                        Create a new key pair
+                      </button>
+                    </Row>
+                  )}
+                </Group>
+              ) : (
+                <Text as="div" size="caption" tone="muted">Argus creates a key pair when you save. Then copy its public key to the bastion.</Text>
+              )}
+            </Stack>
+          )}
+        </Group>
+
         <Stack gap={2} className="argus-db-test">
           <Row gap={3}>
             <Button variant="outline" size="sm" loading={test.phase === 'running'} onClick={() => { void runTest(); }}>
               Test connection
             </Button>
-            {askPassword && <Text size="caption" tone="muted">Enter the password to test changed connection details.</Text>}
+            {askSecrets && <Text size="caption" tone="muted">{askText}</Text>}
           </Row>
           {test.phase === 'error' && (
             <InlineErrorState error={test.error} fallbackTitle="Couldn’t test the connection" onRetry={() => { void runTest(); }} />
           )}
-          {test.phase === 'done' && <TestResult result={test.result} onRetry={() => { void runTest(); }} />}
+          {test.phase === 'done' && (
+            <TestResult result={test.result} sshHost={form.sshHost.trim()} onTrust={trust} onRetry={() => { void runTest(); }} />
+          )}
         </Stack>
       </Stack>
     </Sheet>
   );
 }
 
-function TestResult({ result, onRetry }: { result: TestConnectionResult; onRetry: () => void }) {
+function TestResult({ result, sshHost, onTrust, onRetry }: {
+  result: TestConnectionResult;
+  sshHost: string;
+  onTrust: (fingerprint: string) => void;
+  onRetry: () => void;
+}) {
   const failed = result.steps.find((s) => !s.ok);
+  // The host-key panel says what went wrong at the bastion; the step's own error would repeat it.
+  if (result.hostKey) {
+    return (
+      <Stack gap={1}>
+        <Steps result={result} />
+        <HostKeyPanel check={result.hostKey} sshHost={sshHost} onTrust={onTrust} />
+      </Stack>
+    );
+  }
   return (
     <Stack gap={1}>
-      {result.steps.map((s) => (
-        <Row key={s.id} gap={2} data-testid="test-step" data-ok={String(s.ok)}>
-          <Icon icon={s.ok ? Check : X} size="sm" color={s.ok ? 'var(--ok)' : 'var(--danger)'} />
-          <Text size="small" tone={s.ok ? 'default' : 'danger'}>{STEP_LABEL[s.id]}</Text>
-          <Text size="caption" tone="faint" mono>{`${s.ms} ms`}</Text>
-        </Row>
-      ))}
+      <Steps result={result} />
       {result.ok && result.serverVersion && (
         <Text size="caption" tone="muted">{`Connected · MySQL ${result.serverVersion}`}</Text>
       )}
@@ -247,6 +386,53 @@ function TestResult({ result, onRetry }: { result: TestConnectionResult; onRetry
           onRetry={onRetry}
         />
       )}
+    </Stack>
+  );
+}
+
+function Steps({ result }: { result: TestConnectionResult }) {
+  return (
+    <>
+      {result.steps.map((s) => (
+        <Row key={s.id} gap={2} data-testid="test-step" data-ok={String(s.ok)}>
+          <Icon icon={s.ok ? Check : X} size="sm" color={s.ok ? 'var(--ok)' : 'var(--danger)'} />
+          <Text size="small" tone={s.ok ? 'default' : 'danger'}>{STEP_LABEL[s.id]}</Text>
+          <Text size="caption" tone="faint" mono>{`${s.ms} ms`}</Text>
+        </Row>
+      ))}
+    </>
+  );
+}
+
+/** An unknown bastion host key to trust on first use, or a changed one to refuse unless trusted again. */
+function HostKeyPanel({ check, sshHost, onTrust }: { check: SshHostKeyCheck; sshHost: string; onTrust: (fingerprint: string) => void }) {
+  if (check.status === 'unknown') {
+    return (
+      <Stack gap={1.5} className="argus-db-hostkey" data-testid="host-key">
+        <Text as="div" size="small">{`First connection to ${sshHost}. Trust it only if its host key fingerprint is:`}</Text>
+        <Text as="div" size="caption" mono className="argus-db-pubkey">{check.fingerprint}</Text>
+        <Row>
+          <Button variant="outline" size="sm" onClick={() => onTrust(check.fingerprint)}>Trust host key</Button>
+        </Row>
+      </Stack>
+    );
+  }
+  return (
+    <Stack gap={1.5} className="argus-db-hostkey" data-testid="host-key" role="alert">
+      <Text as="div" size="small" tone="danger">
+        {`The host key of ${sshHost} has changed. Someone could be intercepting the connection.`}
+      </Text>
+      <Row gap={2}>
+        <Text size="caption" tone="muted">Expected</Text>
+        <Text size="caption" mono>{check.expected ?? ''}</Text>
+      </Row>
+      <Row gap={2}>
+        <Text size="caption" tone="muted">Got</Text>
+        <Text size="caption" mono>{check.fingerprint}</Text>
+      </Row>
+      <Row>
+        <Button variant="danger" size="sm" onClick={() => onTrust(check.fingerprint)}>Trust new key</Button>
+      </Row>
     </Stack>
   );
 }

@@ -1,4 +1,4 @@
-import type { DataSource, DataSourceColor, DataSourceInput, DataSourceSsh, DataSourceView, TlsMode } from '@argus/shared';
+import type { DataSource, DataSourceColor, DataSourceInput, DataSourceSsh, DataSourceView, SshKeySource, TlsMode } from '@argus/shared';
 
 /**
  * The data source sheet's form state and its mapping to `DataSourceInput`.
@@ -20,12 +20,35 @@ export interface DataSourceForm {
   tlsChosen: boolean;
   color: DataSourceColor;
   readOnly: boolean;
-  /** Not edited by this form; carried through so a save keeps them. */
-  ssh?: DataSourceSsh;
+  /** The SSH tunnel: off sends no `ssh` at all. */
+  useSsh: boolean;
+  sshHost: string;
+  /** Text, like `port`. */
+  sshPort: string;
+  sshUser: string;
+  keySource: SshKeySource;
+  /** Only sent for a key file. */
+  keyPath: string;
+  /** What the user typed; '' means "unchanged" on an edit, like `password`. */
+  sshPassphrase: string;
+  clearSshPassphrase: boolean;
+  /** "Create a new key pair": the server replaces the Argus key pair on save. */
+  regenerateSshKey: boolean;
+  /** Set by "Trust host key"; carried through otherwise. */
+  hostKeyFingerprint?: string;
+  /** The server's Argus public key, carried through so a plain save is not a changed hop. */
+  publicKey?: string;
+  /**
+   * The saved hop had no `keySource` (saved before Argus keys existed). It means 'file'; a save
+   * that keeps 'file' leaves it out, so the stored hop is unchanged and the pool stays open.
+   */
+  legacyKeySource?: boolean;
+  /** Not edited by this form; carried through so a save keeps it. */
   connectTimeoutMs?: number;
 }
 
 export const DEFAULT_PORT = 3306;
+export const DEFAULT_SSH_PORT = 22;
 
 // The client's copy of the server's rule (server/src/services/db/tls.ts):
 // the renderer must not import server code.
@@ -50,8 +73,14 @@ export function emptyForm(): DataSourceForm {
     password: '', clearPassword: false,
     tls: defaultTlsMode(''), tlsChosen: false,
     color: 'none', readOnly: false,
+    ...NO_SSH,
   };
 }
+
+const NO_SSH = {
+  useSsh: false, sshHost: '', sshPort: String(DEFAULT_SSH_PORT), sshUser: '', keySource: 'file' as SshKeySource, keyPath: '',
+  sshPassphrase: '', clearSshPassphrase: false, regenerateSshKey: false,
+};
 
 export function formFromView(ds: DataSourceView): DataSourceForm {
   const form: DataSourceForm = {
@@ -59,8 +88,17 @@ export function formFromView(ds: DataSourceView): DataSourceForm {
     password: '', clearPassword: false,
     tls: effectiveTls(ds), tlsChosen: ds.options?.tls !== undefined,
     color: ds.color, readOnly: ds.readOnly,
+    ...NO_SSH,
   };
-  if (ds.ssh) form.ssh = ds.ssh;
+  if (ds.ssh) {
+    Object.assign(form, {
+      useSsh: true, sshHost: ds.ssh.host, sshPort: String(ds.ssh.port), sshUser: ds.ssh.user,
+      keySource: ds.ssh.keySource ?? 'file', keyPath: ds.ssh.keyPath ?? '',
+    });
+    if (ds.ssh.keySource === undefined) form.legacyKeySource = true;
+    if (ds.ssh.hostKeyFingerprint !== undefined) form.hostKeyFingerprint = ds.ssh.hostKeyFingerprint;
+    if (ds.ssh.publicKey !== undefined) form.publicKey = ds.ssh.publicKey;
+  }
   if (ds.options?.connectTimeoutMs !== undefined) form.connectTimeoutMs = ds.options.connectTimeoutMs;
   return form;
 }
@@ -85,7 +123,45 @@ export function validateForm(form: DataSourceForm): Record<string, string> {
   if (!form.host.trim()) errors.host = 'Enter a host';
   if (parsePort(form.port) === null) errors.port = 'Use a port from 1 to 65535';
   if (!form.user.trim()) errors.user = 'Enter a user';
+  if (form.useSsh) {
+    if (!form.sshHost.trim()) errors.sshHost = 'Enter the bastion host';
+    if (parsePort(form.sshPort) === null) errors.sshPort = 'Use a port from 1 to 65535';
+    if (!form.sshUser.trim()) errors.sshUser = 'Enter a user';
+    if (form.keySource === 'file' && !form.keyPath.trim()) errors.keyPath = 'Choose a private key file';
+  }
   return errors;
+}
+
+/**
+ * Change the bastion host or port. The trusted fingerprint belonged to the old one, so it goes: the
+ * next test asks to trust the new host's key instead of reporting it as changed.
+ */
+export function setSshEndpoint(form: DataSourceForm, patch: { sshHost?: string; sshPort?: string }): DataSourceForm {
+  const next = { ...form, ...patch };
+  delete next.hostKeyFingerprint;
+  return next;
+}
+
+/** "Trust host key" / "Trust new key": the next test and save pin this fingerprint. */
+export function trustHostKey(form: DataSourceForm, fingerprint: string): DataSourceForm {
+  return { ...form, hostKeyFingerprint: fingerprint };
+}
+
+function sshInput(form: DataSourceForm): DataSourceSsh {
+  const ssh: DataSourceSsh = {
+    host: form.sshHost.trim(),
+    port: parsePort(form.sshPort) ?? DEFAULT_SSH_PORT,
+    user: form.sshUser.trim(),
+  };
+  if (form.keySource === 'argus') {
+    ssh.keySource = 'argus';
+    if (form.publicKey !== undefined) ssh.publicKey = form.publicKey;
+  } else {
+    if (!form.legacyKeySource) ssh.keySource = 'file';
+    ssh.keyPath = form.keyPath.trim();
+  }
+  if (form.hostKeyFingerprint !== undefined) ssh.hostKeyFingerprint = form.hostKeyFingerprint;
+  return ssh;
 }
 
 /**
@@ -109,9 +185,14 @@ export function toInput(form: DataSourceForm): DataSourceInput {
   };
   const database = form.database.trim();
   if (database) input.database = database;
-  if (form.ssh) input.ssh = form.ssh;
+  if (form.useSsh) {
+    input.ssh = sshInput(form);
+    if (form.keySource === 'argus' && form.regenerateSshKey) input.regenerateSshKey = true;
+  }
   if (form.password !== '') input.password = form.password;
   else if (form.clearPassword) input.password = '';
+  if (form.sshPassphrase !== '') input.sshPassphrase = form.sshPassphrase;
+  else if (form.clearSshPassphrase) input.sshPassphrase = '';
   return input;
 }
 
@@ -122,24 +203,36 @@ export function tlsWarning(form: Pick<DataSourceForm, 'host' | 'tls'>): string |
   return null;
 }
 
-/** True when anything a saved password would be sent to differs from the saved source. */
-function targetChanged(form: DataSourceForm, saved: DataSource): boolean {
-  const ssh = (s?: DataSourceSsh) => (s ? [s.host, s.port, s.user, s.keyPath ?? null] : null);
-  const input = toInput(form);
-  return input.host !== saved.host || input.port !== saved.port || input.user !== saved.user
-    || (input.database ?? null) !== (saved.database ?? null)
-    || form.tls !== effectiveTls(saved)
-    || JSON.stringify(ssh(input.ssh)) !== JSON.stringify(ssh(saved.ssh));
+// The renderer's copies of the server's pairing rules (server/src/routes/databases.ts; check-dep-sync
+// pins both): a saved secret is reused only for the target it was saved for (G3).
+const effectiveTlsMode = effectiveTls;
+
+function sameSshKeyTarget(a: DataSource, b: DataSource): boolean {
+  const ssh = (d: DataSource) => (d.ssh ? [d.ssh.host, d.ssh.port, d.ssh.user, d.ssh.keySource ?? 'file', d.ssh.keyPath ?? null] : null);
+  return JSON.stringify(ssh(a)) === JSON.stringify(ssh(b));
+}
+
+function sameTarget(a: DataSource, b: DataSource): boolean {
+  return a.host === b.host && a.port === b.port && a.user === b.user
+    && (a.database ?? null) === (b.database ?? null)
+    && effectiveTlsMode(a) === effectiveTlsMode(b)
+    && sameSshKeyTarget(a, b)
+    && ((a.ssh?.hostKeyFingerprint ?? null) === (b.ssh?.hostKeyFingerprint ?? null) || effectiveTlsMode(b) === 'verify');
 }
 
 /**
- * The server reuses a saved password only for the exact target it was saved
- * for. True when a test would go out without one: the connection details
- * changed and no password was typed.
+ * True when a test would go out without a saved secret the server won't pair with the changed form:
+ * the password when its target changed (a new host key counts unless TLS verifies), the passphrase
+ * when the SSH key target changed, and nothing was typed. A new host key alone never costs the
+ * passphrase or the Argus key.
  */
-export function needsPasswordToTest(form: DataSourceForm, saved: DataSourceView | undefined): boolean {
-  if (!saved?.hasPassword || form.password !== '' || form.clearPassword) return false;
-  return targetChanged(form, saved);
+export function needsSecretsToTest(form: DataSourceForm, saved: DataSourceView | undefined): boolean {
+  if (!saved) return false;
+  const after: DataSource = { ...toInput(form), id: saved.id };
+  const password = saved.hasPassword && form.password === '' && !form.clearPassword && !sameTarget(saved, after);
+  const passphrase = saved.hasSshPassphrase && form.sshPassphrase === '' && !form.clearSshPassphrase
+    && !!after.ssh && (after.ssh.keySource ?? 'file') === 'file' && !sameSshKeyTarget(saved, after);
+  return password || passphrase;
 }
 
 /** Canonical JSON: keys sorted, undefined dropped, so two equal objects compare equal as text. */

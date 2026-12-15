@@ -3700,6 +3700,11 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-port { width: 96px; flex-shrink: 0; }
 .argus-db-link { font-size: var(--t-caption); }
 .argus-db-test { padding-top: var(--s-2); border-top: 1px solid var(--line-1); }
+/* The Argus public key and host key fingerprints: one selectable block that wraps anywhere. */
+.argus-db-pubkey {
+  padding: var(--s-1-5) var(--s-2); border: 1px solid var(--line-1); border-radius: var(--r-2);
+  background: var(--bg-1); color: var(--fg-1); overflow-wrap: anywhere; user-select: all;
+}
 /* Schema tree: each level indents by one step; leaves (columns, indexes) are
    not interactive, so they get no hover. System schemas are muted. */
 .argus-db-tree { display: flex; flex-direction: column; min-height: 0; }

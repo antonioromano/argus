@@ -39,7 +39,7 @@ import { appEnvironment, appInfo, readBuildStamp, type AppFacts } from './appInf
 import { DOCS_URL, REPO_URL, buildIssueUrl } from './helpLinks.js';
 import { createLogRing, installConsoleCapture, readTail } from './logRing.js';
 import { mintDbRendererSecret, answerDbRendererSecret } from './dbRendererSecret.js';
-import { createDialogQueue, dbExportDialogOptions, dialogParent } from './dbExport.js';
+import { createDialogQueue, dbExportDialogOptions, dialogParent, sshKeyDialogOptions } from './dbExport.js';
 
 // The warn/error tail behind Help → Copy Diagnostics. Installed before the
 // server is imported so its warnings land here too (it logs to a stdout a
@@ -1479,6 +1479,16 @@ async function main() {
     for (const old of backupsToPrune(await readdir(dir))) await unlink(join(dir, old)).catch(() => {});
     lastSettingsFile.backup = file;
     return { ok: true, path: file };
+  });
+  // The data source sheet's SSH key picker: same gate as the settings dialogs. Answers a path only,
+  // never the file's content (the server reads the key when it connects); null when refused or canceled.
+  ipcMain.handle('db:pick-ssh-key', async (e) => {
+    const w = settingsSender(e);
+    if (!w) return null;
+    const opts = sshKeyDialogOptions(app.getPath('home'));
+    const win = getAppWindow(w);
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    return res.canceled ? null : res.filePaths[0] ?? null;
   });
   ipcMain.handle('settings:reveal', (e, which: unknown) => {
     if (!settingsSender(e)) return false;

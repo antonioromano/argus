@@ -91,9 +91,15 @@ export interface ElectronDbAuthBridge {
   readonly secret?: string;
 }
 
+/** Databases dialogs. The SSH key picker answers a path only, never the file's content; null when canceled. */
+export interface ElectronDatabasesBridge {
+  pickSshKeyFile(): Promise<string | null>;
+}
+
 declare global {
   interface Window {
     electronDbAuth?: ElectronDbAuthBridge;
+    electronDatabases?: ElectronDatabasesBridge;
     electronApp?: ElectronAppBridge;
     electronHelp?: ElectronHelpBridge;
     electronNotifications?: ElectronNotificationsBridge;
