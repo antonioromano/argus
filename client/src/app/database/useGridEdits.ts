@@ -105,7 +105,8 @@ export const UNDO_GONE_MESSAGE = 'The revert can’t be undone: these rows were 
 export const NOT_RELOADED_MESSAGE = 'Saved. Other results have unsaved changes, so this result wasn’t reloaded.';
 /** The Submit toast: `inTransaction` when the server ran it inside the console's open transaction. */
 export function savedMessage(n: number, inTransaction: boolean): string {
-  return inTransaction ? `Saved ${changesLabel(n)} in the open transaction. Commit to keep them.` : `Saved ${changesLabel(n)}.`;
+  if (!inTransaction) return `Saved ${changesLabel(n)}.`;
+  return `Saved ${changesLabel(n)} in the open transaction. Commit to keep ${n === 1 ? 'it' : 'them'}.`;
 }
 /** Said when the caller didn't reload the result because its statement isn't a read (a CALL…). */
 export const NOT_RERUN_MESSAGE = 'Saved. This statement may change data, so it wasn’t run again to reload the rows.';
@@ -131,10 +132,14 @@ type DetailLoad = { key: string; status: 'ready'; detail: DbTableDetail } | { ke
 
 /**
  * A console result's transaction: `open` only while the window's registry says the console's
- * transaction is open and the console is this window's. Then every Submit and preview names the
- * tab (`tabId`) so the server runs it inside that transaction; otherwise nothing names it.
+ * transaction is open and the console is this window's; `since` tells one transaction from the
+ * next. Then every Submit and preview names the tab (`tabId`) so the server runs it inside that
+ * transaction; otherwise nothing names it.
  */
-export interface GridTransaction { tabId: string; open: boolean }
+export interface GridTransaction { tabId: string; open: boolean; since: number | null }
+
+/** Which transaction a Submit would go into: null for its own. */
+const txKey = (t: GridTransaction | undefined): string | null => (t?.open ? `${t.tabId}\u0000${t.since}` : null);
 
 export function useGridEdits({ dataSource, result, store, reload, order = null, onEditLong, transaction }: {
   dataSource: DataSourceView;
@@ -205,9 +210,14 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
-  // The question belongs to the changes it counted: editing them meanwhile closes it.
-  const [asked, setConfirm] = useState<{ counts: SubmitConfirm; pending: PendingEdits } | null>(null);
-  const confirm = asked && asked.pending === pending ? asked.counts : null;
+  // The question belongs to the changes it counted and to the transaction it was asked under
+  // (txKey): editing the changes, or that transaction ending (or another opening), closes it, so
+  // a Yes can never commit changes the user meant to send into a transaction, nor the reverse.
+  const [asked, setConfirm] = useState<{ counts: SubmitConfirm; pending: PendingEdits; tx: string | null } | null>(null);
+  const liveTx = txKey(transaction);
+  const confirm = asked && asked.pending === pending && asked.tx === liveTx ? asked.counts : null;
+  const askedRef = useRef(asked);
+  useEffect(() => { askedRef.current = asked; });
   // Saved without a reload: said until the edits change (a new edit, or Undo of a revert).
   const [unreloaded, setUnreloaded] = useState<{ pending: PendingEdits; message: string } | null>(null);
   const notice = unreloaded !== null && unreloaded.pending === pending ? unreloaded.message : null;
@@ -244,6 +254,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
     if (!built) return;
     const { e: ed, changes } = built;
     const sent = store.getSnapshot().pending;
+    const sentTx = txKey(latest.current.transaction);
     store.setSubmitting(true);
     let res: DbChangesetResponse;
     try {
@@ -273,7 +284,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
       else store.setFailure({ change: res.change, message: res.error });
     } else if (res.kind === 'confirm') {
       if (mounted.current && !store.isDisposed()) {
-        setConfirm({ counts: { target: res.target, updates: res.updates, inserts: res.inserts, deletes: res.deletes }, pending: sent });
+        setConfirm({ counts: { target: res.target, updates: res.updates, inserts: res.inserts, deletes: res.deletes }, pending: sent, tx: sentTx });
       } else {
         pushToast(`The changes weren’t saved: ${res.target} now asks before each submit. Submit them again.`, 'warn');
       }
@@ -284,16 +295,20 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
     if (!store || store.getSnapshot().submitting) return;
     if (dataSource.color === 'prod') {
       const built = changesToSend();
-      if (built) setConfirm({ counts: countsOf(built.changes, dataSource.name), pending: store.getSnapshot().pending });
+      if (built) setConfirm({ counts: countsOf(built.changes, dataSource.name), pending: store.getSnapshot().pending, tx: txKey(latest.current.transaction) });
       return;
     }
     await send(false);
   }, [store, dataSource.color, dataSource.name, changesToSend, send]);
 
   const confirmSubmit = useCallback(async () => {
+    const q = askedRef.current;
     setConfirm(null);
+    // A Yes for a question that is no longer live (its transaction ended or another opened, or a
+    // late click) sends nothing.
+    if (!q || !store || q.pending !== store.getSnapshot().pending || q.tx !== txKey(latest.current.transaction)) return;
     await send(true);
-  }, [send]);
+  }, [send, store]);
   const dismissConfirm = useCallback(() => setConfirm(null), []);
 
   const preview = useCallback(async (): Promise<string[]> => {

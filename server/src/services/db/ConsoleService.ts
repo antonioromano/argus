@@ -455,9 +455,10 @@ export class ConsoleService {
    * statements (each exactly one row), `RELEASE SAVEPOINT` on the tab's own session, held busy like
    * a run; any failure runs `ROLLBACK TO SAVEPOINT`, so the Submit is all-or-nothing without
    * touching the user's own work. Null when the tab is not a console of that data source with an
-   * open transaction (the Submit then runs its own). Bounded by the changeset timeout through the
-   * console stop path: after a KILL the savepoint is rolled back and the answer is the timeout;
-   * when that can't be done or the session went, the answer is `closed` and the loss is reported.
+   * open transaction, or its session is gone (the Submit then fails and runs nothing). Bounded by
+   * the changeset timeout through the console stop path: after a KILL the savepoint is rolled back
+   * and the answer is the timeout; when that can't be done or the session went, the answer is
+   * `closed` and the loss is reported.
    */
   async applyInTransaction(
     tabId: string, dataSourceId: string, plan: { statements: PlannedChange[]; counts: { updates: number; inserts: number; deletes: number } },

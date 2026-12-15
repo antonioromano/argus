@@ -52,7 +52,7 @@ const reload = vi.fn();
 const onEditLong = vi.fn();
 function Probe(props: {
   dataSource: DataSourceView; result: StatementResult; store: EditStore | null; order?: readonly number[] | null;
-  transaction?: { tabId: string; open: boolean };
+  transaction?: { tabId: string; open: boolean; since: number | null };
 }) {
   const v = useGridEdits({ ...props, reload, onEditLong });
   useEffect(() => { box.cur = v; });
@@ -138,7 +138,7 @@ describe('useGridEdits', () => {
   describe('a console result with a transaction', () => {
     it('an open transaction: Submit and Preview send the tab, and the in-transaction answer says Commit keeps them', async () => {
       const store = new EditStore();
-      await mount({ store, transaction: { tabId: 'tab1', open: true } });
+      await mount({ store, transaction: { tabId: 'tab1', open: true, since: 100 } });
       expect(box.cur.inTransaction).toBe(true);
       twoUpdates(store);
       mocks.submit.mockResolvedValue({ kind: 'preview', statements: [] });
@@ -153,7 +153,7 @@ describe('useGridEdits', () => {
 
     it('a closed transaction: nothing names the tab, and the answer is the usual one', async () => {
       const store = new EditStore();
-      await mount({ store, transaction: { tabId: 'tab1', open: false } });
+      await mount({ store, transaction: { tabId: 'tab1', open: false, since: null } });
       expect(box.cur.inTransaction).toBe(false);
       twoUpdates(store);
       mocks.submit.mockResolvedValue({ kind: 'preview', statements: [] });
@@ -175,17 +175,69 @@ describe('useGridEdits', () => {
       expect(mocks.submit.mock.calls[0]![1]).not.toHaveProperty('tabId');
     });
 
-    it('the tab goes with the transaction state at send time: a prod Submit confirmed after it closed sends none', async () => {
+    it('one change in the transaction says so in the singular', async () => {
       const store = new EditStore();
-      const { rerender } = await mount({ store, dataSource: ds({ color: 'prod' }), transaction: { tabId: 'tab1', open: true } });
+      await mount({ store, transaction: { tabId: 'tab1', open: true, since: 100 } });
+      act(() => store.update((p) => setCell(p, 0, 1, 'a', 'n1', editable())));
+      mocks.submit.mockResolvedValue({ kind: 'applied', updated: 1, inserted: 0, deleted: 0, inTransaction: true });
+      await act(() => box.cur.submit());
+      expect(mocks.pushToast).toHaveBeenCalledWith('Saved 1 change in the open transaction. Commit to keep it.', 'ok');
+    });
+
+    it('the prod question belongs to the transaction it was asked under: it closes when that one ends, and a late confirm sends nothing', async () => {
+      const store = new EditStore();
+      const open = { tabId: 'tab1', open: true, since: 100 };
+      const { rerender } = await mount({ store, dataSource: ds({ color: 'prod' }), transaction: open });
       twoUpdates(store);
       await act(() => box.cur.submit());
       expect(box.cur.confirm).not.toBeNull();
-      await rerender({ transaction: { tabId: 'tab1', open: false } });
-      mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0 });
+      const lateConfirm = box.cur.confirmSubmit;
+      await rerender({ transaction: { tabId: 'tab1', open: false, since: null } });
+      expect(box.cur.confirm).toBeNull();
+      await act(() => lateConfirm());
       await act(() => box.cur.confirmSubmit());
-      expect(mocks.submit.mock.calls[0]![1]).toMatchObject({ confirmed: true });
-      expect(mocks.submit.mock.calls[0]![1]).not.toHaveProperty('tabId');
+      expect(mocks.submit).not.toHaveBeenCalled();
+      // The changes stay pending; a new Submit asks again, now as its own transaction.
+      expect(store.getSnapshot().pending.updates.size).toBe(2);
+    });
+
+    it('a new transaction (another since), or one opening after the question, closes it too', async () => {
+      const store = new EditStore();
+      const { rerender } = await mount({ store, dataSource: ds({ color: 'prod' }), transaction: { tabId: 'tab1', open: true, since: 100 } });
+      twoUpdates(store);
+      await act(() => box.cur.submit());
+      await rerender({ transaction: { tabId: 'tab1', open: true, since: 200 } });
+      expect(box.cur.confirm).toBeNull();
+      await rerender({ transaction: { tabId: 'tab1', open: false, since: null } });
+      await act(() => box.cur.submit());
+      expect(box.cur.confirm).not.toBeNull();
+      await rerender({ transaction: { tabId: 'tab1', open: true, since: 300 } });
+      expect(box.cur.confirm).toBeNull();
+      await act(() => box.cur.confirmSubmit());
+      expect(mocks.submit).not.toHaveBeenCalled();
+    });
+
+    it('a confirm answer from the server is tied to the transaction the Submit was sent under', async () => {
+      const store = new EditStore();
+      const { rerender } = await mount({ store, transaction: { tabId: 'tab1', open: true, since: 100 } });
+      twoUpdates(store);
+      mocks.submit.mockResolvedValue({ kind: 'confirm', target: 'Staging', updates: 2, inserts: 0, deletes: 0 });
+      await act(() => box.cur.submit());
+      expect(box.cur.confirm).not.toBeNull();
+      await rerender({ transaction: { tabId: 'tab1', open: false, since: null } });
+      expect(box.cur.confirm).toBeNull();
+      await act(() => box.cur.confirmSubmit());
+      expect(mocks.submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('a question asked and confirmed under the same open transaction sends the tab with confirmed', async () => {
+      const store = new EditStore();
+      await mount({ store, dataSource: ds({ color: 'prod' }), transaction: { tabId: 'tab1', open: true, since: 100 } });
+      twoUpdates(store);
+      await act(() => box.cur.submit());
+      mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0, inTransaction: true });
+      await act(() => box.cur.confirmSubmit());
+      expect(mocks.submit.mock.calls[0]![1]).toMatchObject({ confirmed: true, tabId: 'tab1' });
     });
   });
 

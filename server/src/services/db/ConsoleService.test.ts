@@ -1457,7 +1457,7 @@ test('grid into tx: SAVEPOINT, the statements, RELEASE on the console session; a
   assert.deepEqual(h.lost, []);
 });
 
-test('grid into tx: null without an open transaction there (the Submit runs its own)', async () => {
+test('grid into tx: null without an open transaction there (the Submit then fails, running nothing)', async () => {
   const h = setup();
   assert.equal(await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1)])), null, 'no session');
   await runOn(h, ['SELECT n']);
@@ -1467,6 +1467,18 @@ test('grid into tx: null without an open transaction there (the Submit runs its 
   assert.equal(await h.svc.applyInTransaction('t1', 'ds1', gridPlan([upd(0, 1)])), null, 'a table tab');
   assert.equal(await h.svc.applyInTransaction('nope', 'ds1', gridPlan([upd(0, 1)])), null, 'no such tab');
   assert.equal(h.sessions[0].runs.length, 2, 'nothing ran');
+});
+
+test('grid into tx: a dead session (connection lost with the transaction open) is null and runs nothing', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  assert.equal(h.svc.txState('c1').open, true);
+  s.lose();
+  const before = s.runs.length;
+  assert.equal(await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1)])), null);
+  assert.equal(s.runs.length, before, 'nothing ran on the dead session');
+  assert.equal(h.sessions.length, 1, 'no session opened for it');
 });
 
 test('grid into tx: a 0-row update rolls back to the savepoint; the transaction stays open', async () => {

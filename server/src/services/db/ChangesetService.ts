@@ -17,6 +17,7 @@ export const CHANGESET_MESSAGES = {
   closed: 'The connection was closed, so nothing was saved.',
   busy: 'A save is already running for this table.',
   txRolledBack: 'The server rolled back the open transaction.',
+  txNotOpen: 'The console’s transaction is no longer open, so nothing was saved.',
 } as const;
 
 type PlannedCounts = { updates: number; inserts: number; deletes: number };
@@ -58,7 +59,8 @@ export interface ChangesetServiceDeps {
   /**
    * A Submit that names a console tab (`tabId`): when that tab has an open transaction on this
    * data source, the changes go into it (ConsoleService.applyInTransaction). Null: no open
-   * transaction there, so the Submit runs its own.
+   * transaction there (closed, or its session gone), so the Submit fails with `txNotOpen` and runs
+   * nothing: the user sent it into a transaction, so it never falls back to committing on its own.
    */
   intoTransaction?: (tabId: string, dataSourceId: string, plan: { statements: PlannedChange[]; counts: PlannedCounts }) => Promise<DbChangesetResponse | null>;
 }
@@ -142,10 +144,13 @@ export class ChangesetService {
       if (this.saving.has(table)) return { status: 409, error: CHANGESET_MESSAGES.busy };
       this.saving.add(table);
       held = table;
-      if (req.tabId && this.deps.intoTransaction) {
-        const answer = await this.deps.intoTransaction(req.tabId, dataSourceId, { statements: plan.statements, counts: plan.counts });
+      if (req.tabId !== undefined) {
+        const answer = this.deps.intoTransaction
+          ? await this.deps.intoTransaction(req.tabId, dataSourceId, { statements: plan.statements, counts: plan.counts })
+          : null;
         if (answer) return { status: 200, body: answer };
         if (run.stop) return { status: 200, body: failed(null, CHANGESET_MESSAGES.closed) };
+        return { status: 200, body: failed(null, CHANGESET_MESSAGES.txNotOpen) };
       }
       let opts: DbConnectOptions | null;
       try {

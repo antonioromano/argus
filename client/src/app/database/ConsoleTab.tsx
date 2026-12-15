@@ -124,7 +124,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   const editing = useMemo<ResultsEditing | undefined>(() => {
     if (!edits) return undefined;
     return {
-      ...(transactions ? { transaction: { tabId: tab.id, open: submitIntoTx } } : {}),
+      ...(transactions ? { transaction: { tabId: tab.id, open: submitIntoTx, since: submitIntoTx ? tx.since : null } } : {}),
       storeFor: edits,
       reload: (r) => {
         if (!rerunsSafely(r.sql)) return NOT_RERUN_MESSAGE;
@@ -136,7 +136,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         return true;
       },
     };
-  }, [edits, store, transactions, tab.id, submitIntoTx]);
+  }, [edits, store, transactions, tab.id, submitIntoTx, tx.since]);
 
   // The store must know the text the editor shows: loads included.
   useEffect(() => { store.setText(text); }, [store, text]);

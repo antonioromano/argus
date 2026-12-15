@@ -290,16 +290,37 @@ test('changeset: a Submit naming a console tab with an open transaction goes int
   assert.equal(h.state.opened, 0, 'no new session');
 });
 
-test('changeset: with no open transaction on the named tab it runs its own, as before', async () => {
+test('changeset: a Submit naming a tab whose transaction is not open (closed, or its session gone) runs nothing and fails', async () => {
   let called = 0;
   const h = harness({ into: async () => { called++; return null; } });
   const r = await h.svc.submit('ds1', req([upd(1, 'a')], { tabId: 'c1' }));
-  assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
+  assert.deepEqual(failed(r), { kind: 'failed', change: null, error: CHANGESET_MESSAGES.txNotOpen });
+  assert.equal(CHANGESET_MESSAGES.txNotOpen, 'The console’s transaction is no longer open, so nothing was saved.');
   assert.equal(called, 1);
+  assert.deepEqual(h.runs, [], 'no START TRANSACTION, no COMMIT: never an autocommit fallback');
+  assert.equal(h.state.opened, 0, 'no session of its own');
+  // The table is free again, and without a tabId the Submit runs its own transaction, as before.
+  const own = await h.svc.submit('ds1', req([upd(1, 'a')]));
+  assert.deepEqual(own, { status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
+  assert.equal(called, 1, 'without a tabId the console is never asked');
   assert.ok(h.runs.includes('START TRANSACTION') && h.runs.includes('COMMIT'));
-  // Without a tabId the console is never asked.
-  await h.svc.submit('ds1', req([upd(1, 'a')]));
-  assert.equal(called, 1);
+});
+
+test('changeset: a tabId with no transaction wiring at all fails the same way, never commits', async () => {
+  const h = harness();
+  const r = await h.svc.submit('ds1', req([upd(1, 'a')], { tabId: 'c1' }));
+  assert.deepEqual(failed(r), { kind: 'failed', change: null, error: CHANGESET_MESSAGES.txNotOpen });
+  assert.deepEqual(h.runs, []);
+  assert.equal(h.state.opened, 0);
+});
+
+test('changeset: a preview naming a tab is unaffected by its transaction', async () => {
+  let called = 0;
+  const h = harness({ into: async () => { called++; return null; } });
+  const r = await h.svc.submit('ds1', req([upd(1, 'a')], { tabId: 'c1', dryRun: true }));
+  assert.equal(r.status, 200);
+  assert.equal(r.status === 200 && r.body.kind, 'preview');
+  assert.equal(called, 0);
 });
 
 test('changeset: prod without confirmed still answers confirm before going into a transaction; preview too', async () => {
