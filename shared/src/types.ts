@@ -2278,8 +2278,13 @@ export interface DbHistoryEntry {
   rowCount?: number; affectedRows?: number; error?: string;
 }
 export interface DbHistoryResponse { entries: DbHistoryEntry[] }
-/** An agent write that changed rows; the renderer shows a toast. */
-export interface DbAgentActivity { dataSourceName: string; sessionName: string; affectedRows: number }
+/**
+ * An agent write that ran, or (`notRun`, a short reason) a prod write the user approved that
+ * didn't run after all; the renderer shows a toast for each. Never carries the statement.
+ */
+export type DbAgentActivity =
+  | { dataSourceName: string; sessionName: string; affectedRows: number; notRun?: undefined }
+  | { dataSourceName: string; sessionName: string; notRun: string };
 export interface DbPage<T> { items: T[]; offset: number; hasMore: boolean }
 export interface DbSchemaInfo { name: string; system: boolean }
 export type DbObjectKind = 'table' | 'view';

@@ -73,6 +73,7 @@ export function PendingDbWriteCard({ view, index = 0, onApprove, onDeny }: Props
           data-testid="dbwrite-run"
           type="button"
           aria-disabled={!armed || busy}
+          aria-busy={busy || undefined}
           onClick={() => void run()}
           style={{
             position: 'relative', overflow: 'hidden', padding: 'var(--s-1) var(--s-4)', borderRadius: 'var(--r-3)',
@@ -80,7 +81,8 @@ export function PendingDbWriteCard({ view, index = 0, onApprove, onDeny }: Props
             cursor: armed && !busy ? 'pointer' : 'not-allowed', opacity: armed && !busy ? 1 : 0.6,
           }}
         >
-          Run
+          {/* As the Button primitive's `loading`: the label says it is in flight. */}
+          {busy ? 'Running…' : 'Run'}
           {!armed && !busy && (
             <span data-testid="dbwrite-arm-bar" aria-hidden="true" style={{ position: 'absolute', left: 0, bottom: 0, height: 2, background: 'var(--danger)', animation: `launch-arm ${START_DELAY_MS}ms linear forwards` }} />
           )}

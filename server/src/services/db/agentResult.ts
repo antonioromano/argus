@@ -24,9 +24,14 @@ const DEFAULT_CAPS: AgentResultCaps = {
   minCellBytes: AGENT_MIN_CELL_BYTES,
 };
 
-/** Backslash, tab, newline and carriage return as `\\`, `\t`, `\n`, `\r`: one TSV line per row. */
+const TSV_ESCAPES: Record<string, string> = { '\\': '\\\\', '\t': '\\t', '\n': '\\n', '\r': '\\r' };
+
+/**
+ * Backslash, tab, newline and carriage return as `\\`, `\t`, `\n`, `\r`, and the other Unicode
+ * line breaks (U+0085, U+2028, U+2029) as `\u0085` etc.: one TSV line per row, whatever splits lines.
+ */
 export function escapeTsv(s: string): string {
-  return s.replace(/[\\\t\n\r]/g, (ch) => (ch === '\\' ? '\\\\' : ch === '\t' ? '\\t' : ch === '\n' ? '\\n' : '\\r'));
+  return s.replace(/[\\\t\n\r\u0085\u2028\u2029]/g, (ch) => TSV_ESCAPES[ch] ?? `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 /** A cell as TSV text. A cut value is its escaped preview, then `… [N bytes, cut]`. */

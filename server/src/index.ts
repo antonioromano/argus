@@ -352,13 +352,13 @@ export async function hostLaunch(v: ValidatedLaunch, windowId: string, launcherI
   return session;
 }
 /** F10: the Electron launch gate's entry for MCP start_session (approval card). */
-type McpLaunchHook = (v: ValidatedLaunch, caller: Pick<McpCaller, 'sessionId' | 'name'>, signal?: AbortSignal) => Promise<LaunchDecision>;
+export type McpLaunchHook = (v: ValidatedLaunch, caller: Pick<McpCaller, 'sessionId' | 'name'>, signal?: AbortSignal) => Promise<LaunchDecision>;
 let mcpLaunchHook: McpLaunchHook | undefined;
 export function setMcpLaunchHook(fn: McpLaunchHook): void {
   mcpLaunchHook = fn;
 }
 /** The Electron DB write gate (approval card) for an agent's prod write; unset → such writes are refused. */
-type McpDbWriteHook = (req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>;
+export type McpDbWriteHook = (req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>;
 let mcpDbWriteHook: McpDbWriteHook | undefined;
 export function setMcpDbWriteHook(fn: McpDbWriteHook): void {
   mcpDbWriteHook = fn;

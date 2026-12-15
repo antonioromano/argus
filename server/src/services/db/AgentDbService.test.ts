@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DataSource, DbAgentActivity, DbHistoryEntry, DbWriteApprovalRequest, DbWriteDecision } from '@argus/shared';
-import { AGENT_MESSAGES, AgentDbError, AgentDbService, type AgentCaller, type AgentDbDeps } from './AgentDbService.js';
+import { AGENT_MESSAGES, AgentDbError, AgentDbService, NOT_RUN_REASONS, type AgentCaller, type AgentDbDeps } from './AgentDbService.js';
 import { DbConnectError } from './ConnectionManager.js';
 import { SshTunnelError, sshCopy } from './ssh/errors.js';
 import type { DbConnectOptions, DbPool, DbRowSink, DbRunOutcome, DbSession, DbSessionInit } from './drivers/types.js';
@@ -287,13 +287,14 @@ test('AgentDb: no host without a database in the target', async () => {
   assert.equal(h.gateCalls[0].req.target, 'Prod (db.example.com)');
 });
 
-for (const [what, change, message] of [
-  ['agent access lowered to read', (h: ReturnType<typeof harness>) => { h.state.sources = [prod({ agentAccess: 'read' })]; }, AGENT_MESSAGES.changedWhileWaiting('Prod')],
-  ['read only turned on', (h: ReturnType<typeof harness>) => { h.state.sources = [prod({ readOnly: true })]; }, AGENT_MESSAGES.changedWhileWaiting('Prod')],
-  ['agent access turned off', (h: ReturnType<typeof harness>) => { h.state.sources = [prod({ agentAccess: 'off' })]; }, AGENT_MESSAGES.notFound],
-  ['the source deleted', (h: ReturnType<typeof harness>) => { h.state.sources = []; }, AGENT_MESSAGES.notFound],
-  ['the target host changed', (h: ReturnType<typeof harness>) => { h.state.sources = [prod({ host: 'other.example.com' })]; }, AGENT_MESSAGES.changedWhileWaiting('Prod')],
-  ['the beta turned off', (h: ReturnType<typeof harness>) => { h.state.enabled = false; }, AGENT_MESSAGES.disabled],
+for (const [what, change, message, reason] of [
+  ['agent access lowered to read', (h: ReturnType<typeof harness>) => { h.state.sources = [prod({ agentAccess: 'read' })]; }, AGENT_MESSAGES.changedWhileWaiting('Prod'), NOT_RUN_REASONS.changed],
+  ['read only turned on', (h: ReturnType<typeof harness>) => { h.state.sources = [prod({ readOnly: true })]; }, AGENT_MESSAGES.changedWhileWaiting('Prod'), NOT_RUN_REASONS.changed],
+  ['agent access turned off', (h: ReturnType<typeof harness>) => { h.state.sources = [prod({ agentAccess: 'off' })]; }, AGENT_MESSAGES.notFound, NOT_RUN_REASONS.changed],
+  ['the source deleted', (h: ReturnType<typeof harness>) => { h.state.sources = []; }, AGENT_MESSAGES.notFound, NOT_RUN_REASONS.changed],
+  ['the target host changed', (h: ReturnType<typeof harness>) => { h.state.sources = [prod({ host: 'other.example.com' })]; }, AGENT_MESSAGES.changedWhileWaiting('Prod'), NOT_RUN_REASONS.changed],
+  // index.ts emits nothing while the beta is off; the service still reports it.
+  ['the beta turned off', (h: ReturnType<typeof harness>) => { h.state.enabled = false; }, AGENT_MESSAGES.disabled, NOT_RUN_REASONS.other],
 ] as const) {
   test(`AgentDb: settings changed during the approval wait: nothing runs (${what})`, async () => {
     let approve!: (d: DbWriteDecision) => void;
@@ -305,8 +306,42 @@ for (const [what, change, message] of [
     await rejects(p, message);
     assert.equal(h.opened.length, 0);
     assert.ok(!h.history.some((e) => e.outcome === 'ok'));
+    assert.deepEqual(h.activity, [{ dataSourceName: 'Prod', sessionName: 'Fixer', notRun: reason }], 'the user is told it didn\u2019t run');
   });
 }
+
+test('AgentDb: a denied or withdrawn card tells the user nothing more', async () => {
+  const h = harness({ sources: [prod()], gate: async () => ({ ok: false, error: 'Denied.' }) });
+  await rejects(h.svc.execute(caller(), 'p1', 'UPDATE t SET a = 1'), 'Denied.');
+  const ac = new AbortController();
+  h.state.gate = () => new Promise(() => {});
+  const p = h.svc.execute(caller(ac.signal), 'p1', 'UPDATE t SET a = 1');
+  await until(() => h.gateCalls.length === 2);
+  ac.abort();
+  await rejects(p, AGENT_MESSAGES.cancelled);
+  assert.deepEqual(h.activity, []);
+});
+
+test('AgentDb: an approved write that fails to connect tells the user, without the error text', async () => {
+  const h = harness({ sources: [prod()], gate: async () => ({ ok: true }), password: 's3cret' });
+  h.state.openError = new Error("Access denied for user 'app' (using password: s3cret)");
+  await assert.rejects(h.svc.execute(caller(), 'p1', 'UPDATE t SET a = 1'));
+  assert.deepEqual(h.activity, [{ dataSourceName: 'Prod', sessionName: 'Fixer', notRun: NOT_RUN_REASONS.connect }]);
+});
+
+test('AgentDb: an approved write whose password can\u2019t be read tells the user', async () => {
+  const h = harness({ sources: [prod()], gate: async () => ({ ok: true }) });
+  h.state.resolveThrows = true;
+  await rejects(h.svc.execute(caller(), 'p1', 'UPDATE t SET a = 1'), AGENT_MESSAGES.secretUnavailable);
+  assert.deepEqual(h.activity, [{ dataSourceName: 'Prod', sessionName: 'Fixer', notRun: NOT_RUN_REASONS.secret }]);
+});
+
+test('AgentDb: an approved write whose statement fails is the statement\u2019s error, not a refusal', async () => {
+  const h = harness({ sources: [prod()], gate: async () => ({ ok: true }), behavior: async () => { throw new Error('Duplicate entry'); } });
+  await assert.rejects(h.svc.execute(caller(), 'p1', 'UPDATE t SET a = 1'));
+  assert.equal(h.opened.length, 1);
+  assert.deepEqual(h.activity, []);
+});
 
 test('AgentDb: the timeout starts with the statement, not the approval wait', async () => {
   let approve!: (d: DbWriteDecision) => void;
@@ -654,6 +689,7 @@ test('AgentDb: an approved prod write with no free slot says so and is recorded'
   await rejects(write, AGENT_MESSAGES.busyAfterApproval('Prod'));
   assert.equal(h.opened.length, 4, 'the write never opened a session');
   assert.deepEqual(h.history.map((e) => [e.kind, e.outcome, e.error]), [['write', 'error', AGENT_MESSAGES.busyAfterApproval('Prod')]]);
+  assert.deepEqual(h.activity, [{ dataSourceName: 'Prod', sessionName: 'Fixer', notRun: NOT_RUN_REASONS.busy }]);
   for (const x of h.opened) x.session.interrupt();
   await Promise.allSettled(heldRuns);
 });

@@ -13,6 +13,9 @@ test('cellText renders every cell kind', () => {
   assert.equal(cellText(null), 'NULL');
   assert.equal(cellText(12.5), '12.5');
   assert.equal(cellText('a\tb\nc\\'), 'a\\tb\\nc\\\\');
+  // The other Unicode line breaks can't act as line breaks either; a literal `\u2028` stays text.
+  assert.equal(cellText('a\u2028b\u2029c\u0085d'), 'a\\u2028b\\u2029c\\u0085d');
+  assert.equal(cellText('\\u2028'), '\\\\u2028');
   assert.equal(cellText('a\r\nb'), 'a\\r\\nb');
   assert.equal(cellText({ kind: 'text', preview: 'é'.repeat(512), bytes: 1200, truncated: true }), 'é'.repeat(512) + '… [1200 bytes, cut]');
   assert.equal(cellText({ kind: 'binary', preview: '0x00ff', bytes: 2, truncated: false }), '0x00ff');

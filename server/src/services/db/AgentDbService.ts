@@ -34,11 +34,33 @@ export type AgentRunResult =
 
 /** Message is safe to show the agent (no secret, no internals). */
 export class AgentDbError extends Error {
-  constructor(message: string) {
+  /** Why an approved write didn't run, short enough for the user's toast (`notRunReason`). */
+  readonly reason?: string;
+  constructor(message: string, reason?: string) {
     super(message);
     this.name = 'AgentDbError';
+    this.reason = reason;
   }
 }
+
+/** The toast's short reasons for an approved write that didn't run (no statement, no secret). */
+export const NOT_RUN_REASONS = {
+  changed: 'the data source changed while it waited',
+  busy: 'too many agent statements were running on it',
+  cancelled: 'it was cancelled',
+  secret: 'Argus couldn’t read its password from the Keychain',
+  connect: 'Argus couldn’t connect to it',
+  other: 'it couldn’t start',
+} as const;
+
+const notRunReason = (err: unknown): string => {
+  if (!(err instanceof AgentDbError)) return NOT_RUN_REASONS.other;
+  if (err.reason) return err.reason;
+  if (err.message === AGENT_MESSAGES.cancelled) return NOT_RUN_REASONS.cancelled;
+  // openSource: the source went, or agent access was turned off.
+  if (err.message === AGENT_MESSAGES.notFound) return NOT_RUN_REASONS.changed;
+  return NOT_RUN_REASONS.other;
+};
 
 export const AGENT_MESSAGES = {
   disabled: 'Databases are turned off in Argus.',
@@ -78,7 +100,7 @@ export interface AgentDbDeps {
   history: Pick<DbHistoryService, 'append'>;
   /** Electron's DB write gate; undefined when no approval UI is attached. Read at call time. */
   requestWrite: () => WriteGate | undefined;
-  /** An agent write that ran (the renderer toasts it). */
+  /** An agent write that ran, or an approved one that didn't (the renderer toasts both). */
   onWrite: (a: DbAgentActivity) => void;
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   timeoutMs?: number;
@@ -101,12 +123,14 @@ interface Call {
   timer: ReturnType<typeof setTimeout> | null;
   /** Settles when the call has ended (session closed, history written). */
   done: Promise<void>;
+  /** The statement was sent: from here an error is the statement's own, not a refusal. */
+  started: boolean;
 }
 
 type Tool = 'query' | 'execute';
 
 const isName = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= MAX_IDENT_CHARS;
-const fail = (message: string): never => { throw new AgentDbError(message); };
+const fail = (message: string, reason?: string): never => { throw new AgentDbError(message, reason); };
 
 /**
  * The MCP db tools' access to data sources. Every call checks the beta and the source's effective
@@ -277,7 +301,7 @@ export class AgentDbService {
     let finish!: () => void;
     const call: Call = {
       dataSourceId, abort: new AbortController(), closing: false, stop: null, running: null,
-      killing: Promise.resolve(), timer: null, done: new Promise<void>((r) => { finish = r; }),
+      killing: Promise.resolve(), timer: null, started: false, done: new Promise<void>((r) => { finish = r; }),
     };
     const onCallerAbort = () => call.abort.abort();
     caller.signal?.addEventListener('abort', onCallerAbort, { once: true });
@@ -309,21 +333,26 @@ export class AgentDbService {
 
     const { call, end } = this.register(caller, dataSourceId);
     try {
-      let target = ds;
-      const approved = writes && ds.color === 'prod';
-      if (approved) target = await this.approve(caller, call, ds, sql);
-      return await this.runApproved(caller, call, target, sql, kind, !writes, approved);
+      if (!(writes && ds.color === 'prod')) return await this.runApproved(caller, call, ds, sql, kind, !writes, false);
+      await this.approve(caller, call, ds, sql);
+      try {
+        const target = this.recheck(ds);
+        return await this.runApproved(caller, call, target, sql, kind, false, true);
+      } catch (err) {
+        // The card vanished as if it ran: tell the user it didn't, not only the agent.
+        if (!call.started) this.emitActivity({ dataSourceName: ds.name, sessionName: caller.name, notRun: notRunReason(err) });
+        throw err;
+      }
     } finally {
       end();
     }
   }
 
   /**
-   * Waits for the user's approval card, then reads the source again: anything that changed what
-   * may run (access, read only, the target, the source itself, the beta) means nothing runs.
-   * Returns the source as it is now.
+   * Waits for the user's approval card; returns only once it is approved. The caller then reads
+   * the source again (`recheck`).
    */
-  private async approve(caller: AgentCaller, call: Call, ds: DataSource, sql: string): Promise<DataSource> {
+  private async approve(caller: AgentCaller, call: Call, ds: DataSource, sql: string): Promise<void> {
     const gate = this.deps.requestWrite();
     if (!gate) fail(AGENT_MESSAGES.noApprovalUi);
     const req: DbWriteApprovalRequest = {
@@ -347,13 +376,18 @@ export class AgentDbService {
       await this.record(caller, ds.id, sql, 'write', { outcome: 'denied', error });
       fail(error);
     }
-    return this.recheck(ds);
   }
 
-  /** After the approval wait: the source as it is now, still writable at the same target. */
+  /**
+   * After the approval wait: the source as it is now, still writable at the same target. Anything
+   * that changed what may run (access, read only, the target, the source itself, the beta) means
+   * nothing runs.
+   */
   private recheck(before: DataSource): DataSource {
     const now = this.openSource(before.id);
-    if (effectiveAgentAccess(now) !== 'readwrite' || !sameTarget(before, now)) fail(AGENT_MESSAGES.changedWhileWaiting(before.name));
+    if (effectiveAgentAccess(now) !== 'readwrite' || !sameTarget(before, now)) {
+      fail(AGENT_MESSAGES.changedWhileWaiting(before.name), NOT_RUN_REASONS.changed);
+    }
     return now;
   }
 
@@ -366,7 +400,7 @@ export class AgentDbService {
       // The user approved it: say so, and record it (the card was real, nothing ran).
       const error = AGENT_MESSAGES.busyAfterApproval(ds.name);
       await this.record(caller, ds.id, sql, kind, { outcome: 'error', error });
-      fail(error);
+      fail(error, NOT_RUN_REASONS.busy);
     }
     this.takeSlot(ds.id, AGENT_MESSAGES.busy);
     try {
@@ -383,10 +417,11 @@ export class AgentDbService {
    */
   private afterOpen(before: DataSource, readOnly: boolean, approved: boolean): DataSource {
     const now = this.openSource(before.id);
-    if (!sameTarget(before, now)) fail(AGENT_MESSAGES.changedWhileWaiting(before.name));
+    const changed = () => fail(AGENT_MESSAGES.changedWhileWaiting(before.name), NOT_RUN_REASONS.changed);
+    if (!sameTarget(before, now)) changed();
     if (!readOnly) {
-      if (effectiveAgentAccess(now) !== 'readwrite') fail(AGENT_MESSAGES.changedWhileWaiting(before.name));
-      if (now.color === 'prod' && !approved) fail(AGENT_MESSAGES.changedWhileWaiting(before.name));
+      if (effectiveAgentAccess(now) !== 'readwrite') changed();
+      if (now.color === 'prod' && !approved) changed();
     }
     return now;
   }
@@ -398,7 +433,7 @@ export class AgentDbService {
     try {
       opts = this.deps.resolve(ds.id);
     } catch {
-      return fail(AGENT_MESSAGES.secretUnavailable);
+      return fail(AGENT_MESSAGES.secretUnavailable, NOT_RUN_REASONS.secret);
     }
     if (!opts) fail(AGENT_MESSAGES.notFound);
     const password = opts!.password;
@@ -407,9 +442,10 @@ export class AgentDbService {
     try {
       session = await this.deps.driver.openSession(opts!, { maxExecutionMs: this.timeoutMs, readOnly });
     } catch (err) {
-      const error = call.abort.signal.aborted ? AGENT_MESSAGES.cancelled : describeDbError(err, password);
+      const aborted = call.abort.signal.aborted;
+      const error = aborted ? AGENT_MESSAGES.cancelled : describeDbError(err, password);
       await this.record(caller, ds.id, sql, kind, { outcome: 'error', error });
-      return fail(error);
+      return fail(error, aborted ? NOT_RUN_REASONS.cancelled : NOT_RUN_REASONS.connect);
     }
     try {
       if (call.abort.signal.aborted) {
@@ -430,6 +466,7 @@ export class AgentDbService {
     const collector = new AgentResultCollector();
     const t0 = Date.now();
     call.running = session;
+    call.started = true;
     // The timeout starts with the statement, never during the approval wait.
     call.timer = setTimeout(() => { void this.stop(call, 'timeout'); }, this.timeoutMs);
     call.timer.unref?.();
@@ -458,13 +495,7 @@ export class AgentDbService {
     if (outcome.kind === 'ok') {
       // It ran (a stop that came too late does not undo a write): report it.
       await this.record(caller, ds.id, sql, kind, { outcome: 'ok', affectedRows: outcome.affectedRows });
-      if (kind === 'write') {
-        try {
-          this.deps.onWrite({ dataSourceName: ds.name, sessionName: caller.name, affectedRows: outcome.affectedRows });
-        } catch (err) {
-          console.warn('[db] agent activity event failed:', (err as Error).message);
-        }
-      }
+      if (kind === 'write') this.emitActivity({ dataSourceName: ds.name, sessionName: caller.name, affectedRows: outcome.affectedRows });
       return { kind: 'ok', affectedRows: outcome.affectedRows, info: outcome.info, elapsedMs };
     }
     if (call.stop) {
@@ -476,6 +507,15 @@ export class AgentDbService {
     const rows = collector.result();
     await this.record(caller, ds.id, sql, kind, { outcome: 'ok', rowCount: rows.rowCount });
     return { kind: 'rows', elapsedMs, ...rows };
+  }
+
+  /** The renderer's toast; a failing listener never fails the call. */
+  private emitActivity(a: DbAgentActivity): void {
+    try {
+      this.deps.onWrite(a);
+    } catch (err) {
+      console.warn('[db] agent activity event failed:', (err as Error).message);
+    }
   }
 
   /** KILL QUERY on the side connection, bounded as a whole; a close path never opens a pool (F2). */

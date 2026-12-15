@@ -210,12 +210,13 @@ export function useDatabasesUi(
     });
   }, [connected, connecting, connectErrors]);
 
-  // An agent's write that ran (MCP db_execute): one toast per write. Listening only while the
-  // beta is on; the server emits nothing while it is off either.
+  // An agent's write that ran (MCP db_execute): one toast per write; an approved prod write that
+  // didn't run after all gets a warning, since its card vanished as if it ran. Listening only
+  // while the beta is on; the server emits nothing while it is off either.
   useEffect(() => {
     if (!enabled) return;
     const onActivity = (a: DbAgentActivity) => {
-      pushToast(`${a.sessionName} changed ${a.affectedRows === 1 ? '1 row' : `${a.affectedRows} rows`} in ${a.dataSourceName}`, 'ok');
+      pushToast(agentActivityMessage(a), a.notRun !== undefined ? 'warn' : 'ok');
     };
     socket.on('db:agent-activity', onActivity);
     return () => { socket.off('db:agent-activity', onActivity); };
@@ -619,4 +620,11 @@ export function useDatabasesUi(
   );
 
   return { section, overlays, surface, databaseView, switcher, available: tabs.length > 0, confirmDiscardAll };
+}
+
+/** The toast for a `db:agent-activity` event. DDL and the like report 0 rows: say it ran. */
+export function agentActivityMessage(a: DbAgentActivity): string {
+  if (a.notRun !== undefined) return `${a.sessionName}’s approved write to ${a.dataSourceName} didn’t run: ${a.notRun}`;
+  if (a.affectedRows === 0) return `${a.sessionName} ran a write on ${a.dataSourceName}`;
+  return `${a.sessionName} changed ${a.affectedRows === 1 ? '1 row' : `${a.affectedRows} rows`} in ${a.dataSourceName}`;
 }

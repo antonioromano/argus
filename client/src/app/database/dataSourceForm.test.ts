@@ -276,6 +276,7 @@ describe('agentAccessNote', () => {
   const L1 = 'Claude sessions in Argus can use this data source through the Argus MCP server. Rows an agent reads become part of that session’s conversation.';
   const L2 = 'This data source is read-only, so agents can only read.';
   const L3 = 'Each agent write waits for your approval in Argus.';
+  const L3W = 'Agent writes run without asking for approval.';
   const L4 = 'The Argus MCP server is off in Settings, so sessions can’t reach this data source yet.';
   const note = (agentAccess: 'off' | 'read' | 'readwrite', over: { readOnly?: boolean; color?: 'none' | 'test' | 'prod' } = {}, mcp = true) =>
     agentAccessNote({ agentAccess, readOnly: false, color: 'none', ...over }, mcp);
@@ -297,7 +298,11 @@ describe('agentAccessNote', () => {
   });
   it('readwrite + prod: writes wait for approval', () => {
     expect(note('readwrite', { color: 'prod' })).toEqual([L1, L3]);
-    expect(note('readwrite', { color: 'test' })).toEqual([L1]);
+  });
+  it('readwrite on a data source not marked prod: writes run without approval', () => {
+    expect(note('readwrite')).toEqual([L1, L3W]);
+    expect(note('readwrite', { color: 'test' })).toEqual([L1, L3W]);
+    expect(note('readwrite', { color: 'test' }, false)).toEqual([L1, L3W, L4]);
   });
   it('any non-Off access with the MCP server off adds the Settings line last', () => {
     expect(note('read', {}, false)).toEqual([L1, L4]);

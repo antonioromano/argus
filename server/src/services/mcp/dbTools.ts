@@ -60,13 +60,14 @@ function listResult(sources: AgentDataSource[]): ToolResult {
 
 /** Most items of each kind db_describe lists (the introspect page size). */
 const MAX_ITEMS = METADATA_PAGE;
-/** A column default longer than this is cut. */
+/** A column default or type longer than this is cut (an ENUM / SET type can list many values). */
 const MAX_DEFAULT_CHARS = 200;
 
 /** Database text on one line: tab, newline, CR and backslash escaped, so it can't forge a line. */
 const db = (s: string): string => escapeTsv(s);
 const list = (names: string[]): string => names.map(db).join(', ');
-const defaultText = (v: string): string =>
+/** Cut raw, then escaped, so the cut never splits an escape. */
+const capped = (v: string): string =>
   v.length > MAX_DEFAULT_CHARS ? `${db(v.slice(0, MAX_DEFAULT_CHARS))}… [cut]` : db(v);
 
 interface Bounded<T> { items: T[]; more: boolean }
@@ -103,9 +104,9 @@ function describeResult(d: AgentDescribe): ToolResult {
     `Table ${db(d.schema)}.${db(d.table)}${detail.engine ? ` (${db(detail.engine)})` : ''}`,
     'Columns:',
     ...itemLines(columns, (c) => {
-      const parts = [db(c.name), db(c.type), c.nullable ? 'NULL' : 'NOT NULL'];
+      const parts = [db(c.name), capped(c.type), c.nullable ? 'NULL' : 'NOT NULL'];
       if (c.primaryKey) parts.push('PRIMARY KEY');
-      if (c.defaultValue !== null) parts.push(`DEFAULT ${defaultText(c.defaultValue)}`);
+      if (c.defaultValue !== null) parts.push(`DEFAULT ${capped(c.defaultValue)}`);
       if (c.autoIncrement) parts.push('AUTO_INCREMENT');
       if (c.generated) parts.push('GENERATED');
       return parts.join('  ');

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'url';
 import { homedir } from 'os';
 import { randomUUID } from 'crypto';
 import { parseLaunchUrl } from './launchLink.js';
-import { createLaunchGate, type LaunchGate, type McpLaunchDecision, type McpRequester } from './launchGate.js';
+import { createLaunchGate, type LaunchGate } from './launchGate.js';
 import { createDbWriteGate, type DbWriteGate } from './dbWriteGate.js';
 import { dbWriteChanged } from './dbWriteAttention.js';
 import { systemSettingsUrl } from './systemSettings.js';
@@ -1412,11 +1412,12 @@ async function main() {
   });
   setInterval(() => { launchGate?.tick(); dbWriteGate?.tick(); }, 30_000).unref();
   // F10: MCP start_session goes through the same gate (card + approval) as a link.
-  const setMcpLaunchHook = server.setMcpLaunchHook as (fn: (v: import('@argus/shared').ValidatedLaunch, caller: McpRequester, signal?: AbortSignal) => Promise<McpLaunchDecision>) => void;
+  // Typed from the server's own export (a type-only import), so a signature change fails typecheck.
+  const setMcpLaunchHook: typeof import('../../server/dist/index.js').setMcpLaunchHook = server.setMcpLaunchHook;
   setMcpLaunchHook((v, caller, signal) => launchGate!.request(v, caller, signal));
   // An agent's write to a prod data source waits on a card here. Without Electron (dev:web) the hook
   // stays unset and the server refuses such writes.
-  const setMcpDbWriteHook = server.setMcpDbWriteHook as (fn: (req: import('@argus/shared').DbWriteApprovalRequest, signal?: AbortSignal) => Promise<import('@argus/shared').DbWriteDecision>) => void;
+  const setMcpDbWriteHook: typeof import('../../server/dist/index.js').setMcpDbWriteHook = server.setMcpDbWriteHook;
   setMcpDbWriteHook((req, signal) => dbWriteGate!.request(req, signal));
 
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

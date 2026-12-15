@@ -52,12 +52,18 @@ only when that's fine.
 - **Read only always wins.** On a data source marked Read only, agents can only read, whatever
   Agent access says.
 - **Writes to a prod data source wait for your approval.** Each one shows an approval card with the
-  full statement. Its buttons arm after a short delay, so a stray click can't run it. The agent
-  waits until you run or deny it. A card left for 10 minutes expires, and the write is refused.
+  full statement. Run arms after a short delay, so a stray click can't run it; Deny works at once.
+  The agent waits until you run or deny it. A card left for 10 minutes expires, and the write is
+  refused. If the data source changes or is busy after you approve, the write doesn't run, and a
+  toast says so.
+- **Writes to other data sources run at once.** On a data source that isn't marked prod, an agent
+  write runs with no approval card.
 - **Limits**: an agent gets at most 200 rows per statement, with long values cut, and a statement
   stops after 60 s. At most 4 agent statements run on one data source at a time.
-- **History**: Argus keeps the last 500 agent statements of each data source, with passwords
-  masked, and deletes them with the data source. A write that runs also shows a toast.
+- **History**: Argus keeps the last 500 agent statements of each data source and deletes them
+  with the data source. For each one it records the SQL (cut at 10,000 characters), the outcome
+  and any error text. It tries to mask passwords in the SQL, but masking is best-effort, so don't
+  rely on it. A write that runs also shows a toast.
 
 Agents reach Argus only from sessions started while **Let Claude sessions orchestrate Argus**
 (Settings, Launchers, Argus MCP server) is on. A session learns its tools when it starts, so

@@ -39,7 +39,7 @@ export interface DbWiringDeps {
   dataSources: () => DataSource[];
   /** Electron's DB write gate (`setMcpDbWriteHook`), read at call time; undefined → a prod write is refused. */
   requestWrite: () => ((req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>) | undefined;
-  /** An agent write that ran: index.ts emits `db:agent-activity` to the local-only room, beta on only. */
+  /** An agent write that ran, or an approved one that didn't: index.ts emits `db:agent-activity` to the local-only room, beta on only. */
   onAgentWrite: (a: DbAgentActivity) => void;
   /** The save dialog and Reveal in Finder, injected by Electron main (`setDbExportHost`); undefined → 501. */
   exportHost?: () => DbExportHost | undefined;

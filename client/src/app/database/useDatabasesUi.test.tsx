@@ -547,6 +547,18 @@ describe('useDatabasesUi', () => {
     expect(mocks.pushToast).toHaveBeenCalledWith('worker changed 1 row in Prod DB', 'ok');
   });
 
+  it('a write that changed no rows (DDL) says it ran, not "changed 0 rows"', async () => {
+    await mount();
+    act(() => socket.fire('db:agent-activity', { dataSourceName: 'Prod DB', sessionName: 'worker', affectedRows: 0 }));
+    expect(mocks.pushToast).toHaveBeenCalledWith('worker ran a write on Prod DB', 'ok');
+  });
+
+  it('an approved write that didn’t run warns, with its reason', async () => {
+    await mount();
+    act(() => socket.fire('db:agent-activity', { dataSourceName: 'Prod DB', sessionName: 'worker', notRun: 'the data source changed while it waited' }));
+    expect(mocks.pushToast).toHaveBeenCalledWith('worker’s approved write to Prod DB didn’t run: the data source changed while it waited', 'warn');
+  });
+
   it('no agent activity listener while the beta is off', async () => {
     await mount(false);
     expect(socket.listeners('db:agent-activity')).toBe(0);

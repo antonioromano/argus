@@ -96,6 +96,24 @@ describe('PendingDbWriteCard', () => {
     expect(runBtn().getAttribute('aria-disabled')).toBe('false');
   });
 
+  it('Run shows Running… while approve is in flight, then Run again', async () => {
+    let settle!: (d: { ok: true }) => void;
+    const onApprove = vi.fn(() => new Promise<{ ok: true }>((r) => { settle = r; }));
+    await render({}, { onApprove });
+    await arm();
+    await act(async () => { runBtn().click(); });
+    expect(runBtn().textContent).toBe('Running…');
+    expect(runBtn().getAttribute('aria-busy')).toBe('true');
+    expect(runBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(runBtn().disabled).toBe(false);
+    await act(async () => { runBtn().click(); });
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    await act(async () => { settle({ ok: true }); });
+    expect(runBtn().textContent).toBe('Run');
+    expect(runBtn().getAttribute('aria-busy')).toBeNull();
+    expect(runBtn().getAttribute('aria-disabled')).toBe('false');
+  });
+
   it('Deny calls onDeny(id) at once', async () => {
     const { onDeny } = await render();
     await act(async () => { button('Deny').click(); });

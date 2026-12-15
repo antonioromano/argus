@@ -228,6 +228,7 @@ export function agentAccessNote(
   if (form.agentAccess === 'readwrite') {
     if (form.readOnly) lines.push('This data source is read-only, so agents can only read.');
     else if (form.color === 'prod') lines.push('Each agent write waits for your approval in Argus.');
+    else lines.push('Agent writes run without asking for approval.');
   }
   if (!mcpServerEnabled) lines.push(AGENT_ACCESS_MCP_OFF);
   return lines;
