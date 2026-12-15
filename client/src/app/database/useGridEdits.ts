@@ -41,6 +41,8 @@ export interface GridEdits {
   grid: GridEditProps | undefined;
   /** The last Submit's failure as the bar shows it, or null. */
   failureText: string | null;
+  /** Saved but not reloaded (NOT_RELOADED_MESSAGE), until the next edit; or null. */
+  notice: string | null;
   submit(): Promise<void>;
   preview(): Promise<string[]>;
   revertAll(): void;
@@ -91,7 +93,20 @@ function countsOf(changes: DbRowChange[], target: string): SubmitConfirm {
  * may already say what was saved ("…, so nothing was saved.", "Reload to see what was saved."):
  * then it is shown as it is, never with a second (or a wrong) "Nothing was saved."
  */
-function failureLine(label: string | null, error: string): string {
+/** Said when an edit comes in while a Submit runs (the store refuses it). */
+export const SAVING_MESSAGE = 'The changes are being saved. Edit again once that finishes.';
+/** Said when the caller didn't reload the result after a Submit (a console's other results hold edits). */
+export const NOT_RELOADED_MESSAGE = 'Saved. Other results have unsaved changes, so this result wasn’t reloaded.';
+
+/** A Submit or a preview refused before anything was sent; the message is the reason. */
+export class EditRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EditRefusedError';
+  }
+}
+
+export function failureLine(label: string | null, error: string): string {
   const text = error.trim();
   const said = /\bsaved\b/i.test(text);
   const ended = /[.!?]$/.test(text) ? text : `${text}.`;
@@ -107,8 +122,11 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   result: StatementResult;
   /** null: this result isn't edited (no edit wiring). */
   store: EditStore | null;
-  /** Reloads the result after a successful Submit (table tab: page query; console: this statement alone). */
-  reload(): void;
+  /**
+   * Reloads the result after a successful Submit (table tab: page query; console: this statement
+   * alone). `false`: it didn't (another result holds edits a reload would drop); the bar says so.
+   */
+  reload(): boolean | void;
   /** The grid's view order (onSortChange): the failure names a row by its position on screen. */
   order?: readonly number[] | null;
   /** The grid asked to edit a long value: the panel opens the cell viewer in edit mode. */
@@ -162,31 +180,39 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   // The question belongs to the changes it counted: editing them meanwhile closes it.
   const [asked, setConfirm] = useState<{ counts: SubmitConfirm; pending: PendingEdits } | null>(null);
   const confirm = asked && asked.pending === pending ? asked.counts : null;
+  // Saved without a reload: said until the edits change (a new edit, or Undo of a revert).
+  const [unreloaded, setUnreloaded] = useState<PendingEdits | null>(null);
+  const notice = unreloaded !== null && unreloaded === pending ? NOT_RELOADED_MESSAGE : null;
 
-  /** The changeset now, or null with the reason toasted. */
-  const changesNow = useCallback((): { e: Editable; changes: DbRowChange[] } | null => {
+  /** The changeset now; null when nothing is pending; a refusal (with its reason) otherwise. */
+  const changesNow = useCallback((): { e: Editable; changes: DbRowChange[] } | { refused: string } | null => {
     const { e: ed, rows: rs, order: ord } = latest.current;
     if (!ed || !store) return null;
     const p = store.getSnapshot().pending;
     const n = pendingCount(p);
     if (n === 0) return null;
     if (n > MAX_CHANGES_PER_SUBMIT) {
-      pushToast(`${n} changes are more than one submit can hold (${MAX_CHANGES_PER_SUBMIT}). Submit some of them first.`, 'warn');
-      return null;
+      return { refused: `${n} changes are more than one submit can hold (${MAX_CHANGES_PER_SUBMIT}). Submit some of them first.` };
     }
     const conflict = changesetConflict(p, rs, ed);
     if (conflict) {
-      const view = (d: number) => (ord ? ord.indexOf(d) : d) + 1;
+      // A row the view order doesn't hold (a stale order) is named by its loaded position.
+      const view = (d: number) => { const at = ord ? ord.indexOf(d) : -1; return (at >= 0 ? at : d) + 1; };
       const [a, b] = [view(conflict.other), view(conflict.row)].sort((x, y) => x - y);
-      pushToast(`Rows ${a} and ${b} have the same primary key, so they can’t both be changed.`, 'warn');
-      return null;
+      return { refused: `Rows ${a} and ${b} have the same primary key, so they can’t both be changed.` };
     }
     return { e: ed, changes: toChangeset(p, rs, ed) };
   }, [store]);
+  /** changesNow for a Submit: a refusal is toasted. */
+  const changesToSend = useCallback(() => {
+    const built = changesNow();
+    if (built && 'refused' in built) { pushToast(built.refused, 'warn'); return null; }
+    return built;
+  }, [changesNow]);
 
   const send = useCallback(async (confirmed: boolean) => {
     if (!store || store.getSnapshot().submitting) return;
-    const built = changesNow();
+    const built = changesToSend();
     if (!built) return;
     const { e: ed, changes } = built;
     const sent = store.getSnapshot().pending;
@@ -205,23 +231,29 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
       const gone = store.isDisposed();
       store.saved();
       pushToast(`Saved ${changesLabel(res.updated + res.inserted + res.deleted)}.`, 'ok');
-      if (!gone && mounted.current) latest.current.reload();
+      if (!gone && mounted.current && latest.current.reload() === false) setUnreloaded(store.getSnapshot().pending);
     } else if (res.kind === 'failed') {
-      store.setFailure({ change: res.change, message: res.error });
+      // The result is gone (its tab closed or a new run started): nobody would see the bar.
+      if (store.isDisposed()) toastError(new Error(failureLine(null, res.error)), 'Couldn’t save the changes');
+      else store.setFailure({ change: res.change, message: res.error });
     } else if (res.kind === 'confirm') {
-      if (mounted.current) setConfirm({ counts: { target: res.target, updates: res.updates, inserts: res.inserts, deletes: res.deletes }, pending: sent });
+      if (mounted.current && !store.isDisposed()) {
+        setConfirm({ counts: { target: res.target, updates: res.updates, inserts: res.inserts, deletes: res.deletes }, pending: sent });
+      } else {
+        pushToast(`The changes weren’t saved: ${res.target} now asks before each submit. Submit them again.`, 'warn');
+      }
     }
-  }, [store, dsId, changesNow]);
+  }, [store, dsId, changesToSend]);
 
   const submit = useCallback(async () => {
     if (!store || store.getSnapshot().submitting) return;
     if (dataSource.color === 'prod') {
-      const built = changesNow();
+      const built = changesToSend();
       if (built) setConfirm({ counts: countsOf(built.changes, dataSource.name), pending: store.getSnapshot().pending });
       return;
     }
     await send(false);
-  }, [store, dataSource.color, dataSource.name, changesNow, send]);
+  }, [store, dataSource.color, dataSource.name, changesToSend, send]);
 
   const confirmSubmit = useCallback(async () => {
     setConfirm(null);
@@ -232,6 +264,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   const preview = useCallback(async (): Promise<string[]> => {
     const built = changesNow();
     if (!built) return [];
+    if ('refused' in built) throw new EditRefusedError(built.refused);
     const res = await api.submitDbChanges(dsId, { schema: built.e.schema, table: built.e.table, changes: built.changes, dryRun: true });
     if (res.kind !== 'preview') throw new Error('The server didn’t return the SQL.');
     return res.statements;
@@ -241,7 +274,8 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
     if (!store) return;
     const { pending: before, submitting } = store.getSnapshot();
     const n = pendingCount(before);
-    if (n === 0 || submitting) return;
+    if (n === 0) return;
+    if (submitting) { pushToast(SAVING_MESSAGE, 'warn'); return; }
     store.reset();
     offerUndo({
       message: `Reverted ${changesLabel(n)}.`,
@@ -258,24 +292,35 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   const failureText = useMemo(() => {
     if (!failure) return null;
     let label: string | null = null;
-    if (failed?.kind === 'row') label = `Row ${(order ? order.indexOf(failed.row) : failed.row) + 1}`;
+    if (failed?.kind === 'row') {
+      // A row the view order doesn't hold (a stale order) gets no number rather than a wrong one.
+      const at = order ? order.indexOf(failed.row) : failed.row;
+      if (at >= 0) label = `Row ${at + 1}`;
+    }
     else if (failed?.kind === 'added') label = `New row ${pending.added.findIndex((r) => r.id === failed.id) + 1}`;
     return failureLine(label, failure.message);
   }, [failure, failed, order, pending.added]);
 
   const grid = useMemo((): GridEditProps | undefined => {
     if (!e || !store) return undefined;
+    /** Edits wait for a Submit in flight: its answer is about exactly what was sent. */
+    const idle = (): boolean => {
+      if (!store.getSnapshot().submitting) return true;
+      pushToast(SAVING_MESSAGE, 'warn');
+      return false;
+    };
     return {
       editability: e,
       pending,
       failed,
       failedReason: failure?.message ?? null,
-      onEdit: (edits) => store.update((p) => edits.reduce((acc, x) => setCell(acc, x.row, x.col, x.value, rows[x.row]?.[x.col] ?? null, e), p)),
-      onEditAdded: (id, col, value) => store.update((p) => setAddedCell(p, id, col, value, e)),
-      onAddRow: () => store.update((p) => addRow(p, crypto.randomUUID())),
-      onDelete: (rs, ids) => store.update((p) => deleteRows(p, rs, ids)),
-      onRevert: (rs, ids) => store.update((p) => revertRows(p, rs, ids)),
+      onEdit: (edits) => { if (idle()) store.update((p) => edits.reduce((acc, x) => setCell(acc, x.row, x.col, x.value, rows[x.row]?.[x.col] ?? null, e), p)); },
+      onEditAdded: (id, col, value) => { if (idle()) store.update((p) => setAddedCell(p, id, col, value, e)); },
+      onAddRow: () => { if (idle()) store.update((p) => addRow(p, crypto.randomUUID())); },
+      onDelete: (rs, ids) => { if (idle()) store.update((p) => deleteRows(p, rs, ids)); },
+      onRevert: (rs, ids) => { if (idle()) store.update((p) => revertRows(p, rs, ids)); },
       loadFull: async (row, col) => {
+        if (store.getSnapshot().submitting) throw new EditRefusedError(SAVING_MESSAGE);
         const loaded = rows[row];
         const req = loaded ? fullValueRequest(columns, loaded, col) : null;
         if (!req) throw new Error('This value has no primary key to load it by.');
@@ -293,7 +338,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
           value,
           apply: (next) => {
             const { e: ed, rows: rs } = latest.current;
-            if (!ed) return;
+            if (!ed || !idle()) return;
             const p = store.getSnapshot().pending;
             if ('row' in target) {
               const loaded = rs[target.row]?.[target.col] ?? null;
@@ -316,7 +361,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   }, [e, store, pending, failed, failure, rows, columns, dsId, submit]);
 
   return {
-    editability, detailError, state, count, grid, failureText,
+    editability, detailError, state, count, grid, failureText, notice,
     submit, preview, revertAll, confirm, confirmSubmit, dismissConfirm,
   };
 }

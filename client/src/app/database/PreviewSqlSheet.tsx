@@ -5,6 +5,7 @@ import { InlineErrorState, LoadingState } from '../../components/primitives/Stat
 import { pushToast } from '../../components/primitives/Toast.js';
 import { toastError } from '../../errors/toastError.js';
 import { HighlightedCode } from '../../syntax/HighlightedCode.js';
+import { EditRefusedError } from './useGridEdits.js';
 
 /*
  * Databases beta (Plan 4): Preview SQL… shows the statements a Submit would run, as the server
@@ -51,7 +52,12 @@ export function PreviewSqlSheet({ isOpen, statements, loading, error, onClose, o
       )}
     >
       {loading && <LoadingState label="Building the SQL" />}
-      {!loading && error != null && <InlineErrorState error={error} fallbackTitle="Couldn’t build the SQL" />}
+      {!loading && error != null && <InlineErrorState
+          error={error}
+          fallbackTitle="Couldn’t build the SQL"
+          // A refusal before anything was sent is its own explanation (a conflict, the size limit).
+          cause={error instanceof EditRefusedError ? error.message : undefined}
+        />}
       {ready && (
         <pre className="argus-db-preview-sql argus-scroll" data-testid="db-preview-sql">
           <HighlightedCode code={script} language="sql" />

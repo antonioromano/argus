@@ -446,22 +446,37 @@ describe('DbRunRegistry edit stores', () => {
     expect(registry.editsFor('tab-b', 'r1', 0)).not.toBe(a);
   });
 
-  it('a new runId for the tab drops the old run’s stores and their pending changes', () => {
+  it('a new run of the tab drops the old run’s stores and their pending changes when it starts', () => {
     const old0 = registry.editsFor('tab-a', 'r1', 0);
     const old1 = registry.editsFor('tab-a', 'r1', 1);
     const other = registry.editsFor('tab-b', 'r1', 0);
     old0.update((p) => addRow(p, 'n1'));
     other.update((p) => addRow(p, 'n1'));
-    const fresh = registry.editsFor('tab-a', 'r2', 0);
-    expect(fresh).not.toBe(old0);
-    expect(fresh.getSnapshot().pending).toBe(NO_EDITS);
+    const fn = vi.fn();
+    registry.subscribePending(fn);
+    void registry.storeFor('tab-a').run(['SELECT 1']);
+    expect(fn).toHaveBeenCalledTimes(1);
     expect(old0.getSnapshot().pending).toBe(NO_EDITS);
     expect(old1.getSnapshot().pending).toBe(NO_EDITS);
     // A dropped store's late edit counts nowhere.
     old0.update((p) => addRow(p, 'n2'));
     expect(registry.pendingTabs()).toEqual(new Set(['tab-b']));
     expect(other.getSnapshot().pending.added).toHaveLength(1);
-    expect(registry.editsFor('tab-a', 'r1', 0)).not.toBe(old0);
+    const runId = socket.last('db:run').payload.runId as string;
+    const fresh = registry.editsFor('tab-a', runId, 0);
+    expect(fresh).not.toBe(old0);
+    expect(fresh.getSnapshot().pending).toBe(NO_EDITS);
+  });
+
+  it('editsFor (called in render) only looks up or creates: it never disposes or notifies', () => {
+    const old0 = registry.editsFor('tab-a', 'r1', 0);
+    old0.update((p) => addRow(p, 'n1'));
+    const fn = vi.fn();
+    registry.subscribePending(fn);
+    const fresh = registry.editsFor('tab-a', 'r2', 0);
+    expect(fresh).not.toBe(old0);
+    expect(fn).not.toHaveBeenCalled();
+    expect(old0.getSnapshot().pending.added).toHaveLength(1);
   });
 
   it('pendingTabs follows the stores becoming non-empty and empty; subscribePending fires on each change', () => {

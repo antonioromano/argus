@@ -31,9 +31,13 @@ export class EditStore {
     return () => { this.listeners.delete(fn); };
   };
 
-  /** Changes the pending edits; any change clears the last failure (it described other edits). */
+  /**
+   * Changes the pending edits; any change clears the last failure (it described other edits).
+   * Refused while a Submit runs: its answer (applied → reset, failed → a change index) is about
+   * exactly the edits that were sent.
+   */
   update(fn: (p: PendingEdits) => PendingEdits): void {
-    if (this.disposed) return;
+    if (this.disposed || this.state.submitting) return;
     const pending = fn(this.state.pending);
     if (pending === this.state.pending) return;
     this.set({ ...this.state, pending, failure: null });

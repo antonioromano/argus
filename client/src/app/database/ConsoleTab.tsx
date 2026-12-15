@@ -13,6 +13,7 @@ import { toastError } from '../../errors/toastError.js';
 import { formatCombo } from '../../keyboard/combo.js';
 import { ResultsPanel, type ResultsEditing, type TableDetails } from './ResultsPanel.js';
 import type { EditStore } from './editStore.js';
+import { pendingCount } from './editModel.js';
 import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
 import { splitSql, statementAt } from './sqlStatements.js';
@@ -80,11 +81,22 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   const { text, setText, claim, flush } = saved;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const busy = state.running || state.results.some((r) => r.loadingMore);
-  // After a Submit the edited statement runs again alone (its result replaces the run's others).
-  const editing = useMemo<ResultsEditing | undefined>(
-    () => (edits ? { storeFor: edits, reload: (r) => { void store.run([r.sql]).then(reportAck); } } : undefined),
-    [edits, store],
-  );
+  // After a Submit the edited statement runs again alone (its result replaces the run's others),
+  // unless another result of the run holds unsaved edits: the new run would drop them.
+  const editing = useMemo<ResultsEditing | undefined>(() => {
+    if (!edits) return undefined;
+    return {
+      storeFor: edits,
+      reload: (r) => {
+        const { runId, results } = store.getSnapshot();
+        const othersPending = runId !== null && results.some((x) => x.index !== r.index && x.status === 'rows'
+          && pendingCount(edits(runId, x.index).getSnapshot().pending) > 0);
+        if (othersPending) return false;
+        void store.run([r.sql]).then(reportAck);
+        return true;
+      },
+    };
+  }, [edits, store]);
 
   // The store must know the text the editor shows: loads included.
   useEffect(() => { store.setText(text); }, [store, text]);

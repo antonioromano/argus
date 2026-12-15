@@ -848,6 +848,22 @@ describe('ResultsPanel editing', () => {
     expect(command('database:submit-changes')!.when).toBe(true);
   });
 
+  it('while a Submit runs the edit commands are off', async () => {
+    mocks.describeTable.mockResolvedValue(tableDetail);
+    renderEditable({ visible: true });
+    await settle();
+    act(() => command('database:add-row')!.run());
+    let answer!: (v: unknown) => void;
+    mocks.submitChanges.mockReturnValue(new Promise((r) => { answer = r; }));
+    act(() => button('Submit')!.click());
+    for (const id of ['database:add-row', 'database:delete-rows', 'database:set-null', 'database:submit-changes', 'database:revert-changes']) {
+      expect(command(id)!.when, id).toBe(false);
+    }
+    await act(async () => { answer({ kind: 'applied', updated: 0, inserted: 1, deleted: 0 }); });
+    await settle();
+    expect(command('database:add-row')!.when).toBe(true);
+  });
+
   it('Delete rows and Set to NULL act on the active row from the palette', async () => {
     mocks.describeTable.mockResolvedValue(tableDetail);
     const { edits } = renderEditable({ visible: true });

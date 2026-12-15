@@ -172,12 +172,15 @@ export class RunStore {
   private readonly windowId: string;
   /** A statement of this store's run answered `ok` (a write or DDL, not a row set). */
   private readonly onWrite: (() => void) | undefined;
+  /** A new run starts (its runId is set): the old run's results, and their edits, are gone. */
+  private readonly onRunStart: (() => void) | undefined;
 
-  constructor(socket: DbSocket, tabId: string, windowId: string, onWrite?: () => void) {
+  constructor(socket: DbSocket, tabId: string, windowId: string, onWrite?: () => void, onRunStart?: () => void) {
     this.socket = socket;
     this.tabId = tabId;
     this.windowId = windowId;
     this.onWrite = onWrite;
+    this.onRunStart = onRunStart;
   }
 
   getSnapshot = (): RunState => this.state;
@@ -217,6 +220,7 @@ export class RunStore {
     const runId = crypto.randomUUID();
     const sent = statements ? [...statements] : undefined;
     const textAtRun = this.text;
+    this.onRunStart?.();
     this.set({ runId, running: true, cancelled: false, results: [], pendingConfirm: null });
     return this.request<DbRunAck>((done) => {
       this.socket.emit('db:run', { tabId: this.tabId, windowId: this.windowId, runId, statements: sent, confirmed }, done);
@@ -384,23 +388,31 @@ export class DbRunRegistry {
   storeFor(tabId: string): RunStore {
     let store = this.stores.get(tabId);
     if (!store) {
-      store = new RunStore(this.socket, tabId, this.windowId, () => this.onWrite?.(tabId));
+      // A new run drops the old run's edit stores here, in the action, never in a render.
+      store = new RunStore(this.socket, tabId, this.windowId, () => this.onWrite?.(tabId), () => this.disposeEdits(tabId));
       this.stores.set(tabId, store);
     }
     return store;
   }
 
   /**
-   * The pending edits of result `index` of the tab's run `runId`, created on first use. A runId
-   * other than the tab's current one disposes the stores of the old run (and their edits).
+   * The pending edits of result `index` of the tab's run `runId`, created on first use. Called in
+   * render, so it only looks up or creates: the old run's stores are disposed when the new run
+   * starts (RunStore's onRunStart). A runId it hasn't seen without that (no run store) replaces
+   * the old stores, which are disposed after the render.
    * `dataSourceId` is bound to the store, so a Submit applied after the tab closed still
    * reaches `onWrite` with it.
    */
   editsFor(tabId: string, runId: string, index: number, dataSourceId?: string): EditStore {
     let tab = this.edits.get(tabId);
     if (tab && tab.runId !== runId) {
-      this.disposeEdits(tabId);
+      const stale = tab;
+      this.edits.delete(tabId);
       tab = undefined;
+      queueMicrotask(() => {
+        for (const { store, off } of stale.stores.values()) { off(); store.dispose(); }
+        this.syncPending();
+      });
     }
     if (!tab) {
       tab = { runId, stores: new Map() };

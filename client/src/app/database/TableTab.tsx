@@ -58,7 +58,7 @@ export function TableTab({ tab, dataSource, store, paused = false, tree, edits }
 
   // After a Submit the page query runs again, so the rows are the table's as saved.
   const editing = useMemo<ResultsEditing | undefined>(
-    () => (edits ? { storeFor: edits, reload: () => start() } : undefined),
+    () => (edits ? { storeFor: edits, reload: () => { start(); return true; } } : undefined),
     [edits, start],
   );
 

@@ -345,4 +345,127 @@ describe('useGridEdits', () => {
     expect(mocks.pushToast).toHaveBeenNthCalledWith(1, '1 cell was skipped because it can’t be edited.', 'warn');
     expect(mocks.pushToast).toHaveBeenNthCalledWith(2, '3 cells were skipped because they can’t be edited.', 'warn');
   });
+
+  describe('while a Submit runs', () => {
+    /** Starts a Submit of the pending changes and leaves it in flight. */
+    function inFlight() {
+      let answer!: (v: unknown) => void;
+      mocks.submit.mockReturnValue(new Promise((r) => { answer = r; }));
+      let sent!: Promise<void>;
+      act(() => { sent = box.cur.submit(); });
+      return { answer: (v: unknown) => act(async () => { answer(v); await sent; }) };
+    }
+
+    it('an edit, an added row, a delete or a revert is refused with a reason', async () => {
+      const store = new EditStore();
+      await mount({ store });
+      twoUpdates(store);
+      const before = store.getSnapshot().pending;
+      inFlight();
+      act(() => box.cur.grid!.onEdit([{ row: 1, col: 1, value: 'z' }]));
+      act(() => box.cur.grid!.onAddRow());
+      act(() => box.cur.grid!.onDelete([2], []));
+      act(() => box.cur.grid!.onRevert([0], []));
+      act(() => box.cur.grid!.onEditAdded('nope', 1, 'x'));
+      act(() => box.cur.revertAll());
+      expect(store.getSnapshot().pending).toBe(before);
+      expect(mocks.pushToast).toHaveBeenCalledWith('The changes are being saved. Edit again once that finishes.', 'warn');
+      // The store itself refuses too (the palette and undo reach it directly).
+      act(() => store.update((p) => addRow(p, 'late')));
+      expect(store.getSnapshot().pending).toBe(before);
+    });
+
+    it('applied clears exactly what was sent', async () => {
+      const store = new EditStore();
+      await mount({ store });
+      twoUpdates(store);
+      const f = inFlight();
+      act(() => box.cur.grid!.onAddRow());
+      await f.answer({ kind: 'applied', updated: 2, inserted: 0, deleted: 0 });
+      expect(store.getSnapshot().pending.added).toHaveLength(0);
+      expect(store.getSnapshot().pending.updates.size).toBe(0);
+    });
+
+    it('failed labels the row that was sent', async () => {
+      const store = new EditStore();
+      await mount({ store });
+      twoUpdates(store);
+      const f = inFlight();
+      // A delete of data row 3 would sit between the two updates (change 1) had it gone through.
+      act(() => box.cur.grid!.onDelete([3], []));
+      await f.answer({ kind: 'failed', change: 1, error: 'Boom.' });
+      expect(box.cur.failureText).toBe('Row 6: Boom. Nothing was saved.');
+      expect(box.cur.grid?.failed).toEqual({ kind: 'row', row: 5 });
+    });
+  });
+
+  it('a reload the caller skips leaves a notice until the next edit', async () => {
+    const store = new EditStore();
+    reload.mockReturnValue(false);
+    await mount({ store });
+    twoUpdates(store);
+    mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0 });
+    await act(() => box.cur.submit());
+    expect(box.cur.notice).toBe('Saved. Other results have unsaved changes, so this result wasn’t reloaded.');
+    act(() => store.update((p) => addRow(p, 'n')));
+    expect(box.cur.notice).toBeNull();
+  });
+
+  it('a reload that ran leaves no notice', async () => {
+    const store = new EditStore();
+    reload.mockReturnValue(true);
+    await mount({ store });
+    twoUpdates(store);
+    mocks.submit.mockResolvedValue({ kind: 'applied', updated: 2, inserted: 0, deleted: 0 });
+    await act(() => box.cur.submit());
+    expect(box.cur.notice).toBeNull();
+  });
+
+  it('a preview of conflicting changes is refused with the conflict', async () => {
+    const store = new EditStore();
+    const rows: DbCell[][] = [[1, 'a'], [1, 'b']];
+    await mount({ store, result: result({ rows }) });
+    store.update((p) => setCell(setCell(p, 0, 1, 'x', 'a', editable()), 1, 1, 'y', 'b', editable()));
+    let err: unknown = null;
+    await act(async () => { await box.cur.preview().catch((e: unknown) => { err = e; }); });
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect((err as Error).message).toBe('Rows 1 and 2 have the same primary key, so they can’t both be changed.');
+  });
+
+  it('a failed answer after the tab closed is toasted', async () => {
+    const store = new EditStore();
+    await mount({ store });
+    twoUpdates(store);
+    let answer!: (v: unknown) => void;
+    mocks.submit.mockReturnValue(new Promise((r) => { answer = r; }));
+    let sent!: Promise<void>;
+    act(() => { sent = box.cur.submit(); });
+    store.dispose();
+    await act(async () => { answer({ kind: 'failed', change: null, error: 'Lock wait timeout exceeded' }); await sent; });
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect((mocks.toastError.mock.calls[0]![0] as Error).message).toBe('Lock wait timeout exceeded. Nothing was saved.');
+  });
+
+  it('a confirm answer after unmount says the changes weren’t saved', async () => {
+    const store = new EditStore();
+    await mount({ store });
+    twoUpdates(store);
+    let answer!: (v: unknown) => void;
+    mocks.submit.mockReturnValue(new Promise((r) => { answer = r; }));
+    let sent!: Promise<void>;
+    act(() => { sent = box.cur.submit(); });
+    act(() => root.unmount());
+    await act(async () => { answer({ kind: 'confirm', target: 'Staging', updates: 2, inserts: 0, deletes: 0 }); await sent; });
+    expect(mocks.pushToast).toHaveBeenCalledWith('The changes weren’t saved: Staging now asks before each submit. Submit them again.', 'warn');
+    act(() => { root = createRoot(container); });
+  });
+
+  it('a failing row missing from the view order is named without a number', async () => {
+    const store = new EditStore();
+    await mount({ store, order: [0, 1] });
+    twoUpdates(store);
+    mocks.submit.mockResolvedValue({ kind: 'failed', change: 1, error: 'Boom.' });
+    await act(() => box.cur.submit());
+    expect(box.cur.failureText).toBe('Boom. Nothing was saved.');
+  });
 });

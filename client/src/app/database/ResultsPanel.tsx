@@ -68,7 +68,8 @@ interface OpenEdit { runId: string | null; index: number; edit: LongEdit }
  */
 export interface ResultsEditing {
   storeFor(runId: string, index: number): EditStore;
-  reload(result: StatementResult): void;
+  /** `false`: not reloaded (another result holds edits a reload would drop); the bar says so. */
+  reload(result: StatementResult): boolean | void;
 }
 
 /** Where Copy as SQL UPDATE finds a table's primary key: the data source's schema tree. */
@@ -209,7 +210,7 @@ interface ExportProps {
 /** What a rowset needs to edit: its result's store (null: read-only, no bar), reload, long edits. */
 interface EditProps {
   editStore: EditStore | null;
-  onReload: ((r: StatementResult) => void) | undefined;
+  onReload: ((r: StatementResult) => boolean | void) | undefined;
   onEditLong(edit: LongEdit): void;
 }
 
@@ -498,15 +499,15 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
   const editCommands = useMemo<Command[]>(() => (editable ? [
     {
       id: 'database:add-row', title: 'Add row', category: 'Beta', keywords: 'database grid edit insert new row',
-      shortcut: 'mod+alt+n', icon: Plus, source: 'database', run: () => editActions.current?.addRow(),
+      shortcut: 'mod+alt+n', icon: Plus, source: 'database', when: !submitting, run: () => editActions.current?.addRow(),
     },
     {
       id: 'database:delete-rows', title: 'Delete rows', category: 'Beta', keywords: 'database grid edit remove selected rows',
-      icon: Trash2, source: 'database', run: () => editActions.current?.deleteRows(),
+      icon: Trash2, source: 'database', when: !submitting, run: () => editActions.current?.deleteRows(),
     },
     {
       id: 'database:set-null', title: 'Set to NULL', category: 'Beta', keywords: 'database grid edit cell null empty',
-      source: 'database', run: () => editActions.current?.setNull(),
+      source: 'database', when: !submitting, run: () => editActions.current?.setNull(),
     },
     {
       id: 'database:submit-changes', title: 'Submit changes', category: 'Beta', keywords: 'database grid edit save commit write',
@@ -570,6 +571,7 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
           count={count}
           submitting={submitting}
           failure={edits.failureText}
+          notice={edits.notice}
           onSubmit={() => { void submit(); }}
           onRevert={revertAll}
           onPreview={openPreview}

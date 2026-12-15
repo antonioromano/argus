@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { GridEditBar } from './GridEditBar.js';
 import { PreviewSqlSheet } from './PreviewSqlSheet.js';
+import { EditRefusedError } from './useGridEdits.js';
 
 const mocks = vi.hoisted(() => ({ pushToast: vi.fn(), toastError: vi.fn() }));
 vi.mock('../../components/primitives/Toast.js', async (orig) => ({
@@ -65,6 +66,11 @@ describe('GridEditBar', () => {
     expect(button('Revert')!.disabled).toBe(true);
   });
 
+  it('shows a notice as a status when there is no failure', () => {
+    act(() => root.render(<GridEditBar count={0} submitting={false} failure={null} notice="Saved. Other results have unsaved changes, so this result wasn’t reloaded." {...handlers()} />));
+    expect(container.querySelector('[role="status"]')!.textContent).toBe('Saved. Other results have unsaved changes, so this result wasn’t reloaded.');
+  });
+
   it('shows the failure as an alert', () => {
     act(() => root.render(<GridEditBar count={1} submitting={false} failure="Row 3: Boom. Nothing was saved." {...handlers()} />));
     const alert = container.querySelector('[role="alert"]')!;
@@ -86,6 +92,12 @@ describe('PreviewSqlSheet', () => {
     expect(writeText).toHaveBeenCalledWith('UPDATE a;\n\nDELETE b;');
     act(() => button('Submit')!.click());
     expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refused preview says why, with no Submit', () => {
+    act(() => root.render(<PreviewSqlSheet isOpen statements={null} loading={false} error={new EditRefusedError('Rows 1 and 2 have the same primary key, so they can’t both be changed.')} onClose={vi.fn()} onSubmit={vi.fn()} />));
+    expect(document.querySelector('[role="alert"]')!.textContent).toContain('Rows 1 and 2 have the same primary key');
+    expect(button('Submit')!.disabled).toBe(true);
   });
 
   it('says it is loading, then shows an error inline with no Submit', () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plug, Unplug } from 'lucide-react';
 import type { DataSourceView, DbConnectionState, DbTab } from '@argus/shared';
 import { EmptyState, ErrorState, InlineErrorState, LoadingState } from '../../components/primitives/States.js';
@@ -77,6 +77,12 @@ export function DatabaseSurface({
   if (activeTab.kind === 'console' && !mounted.includes(activeTab.id)) mounted = [...mounted, activeTab.id];
   if (mounted.length !== visited.length || mounted.some((id, i) => id !== visited[i])) setVisited(mounted);
   const rootRef = useRef<HTMLDivElement>(null);
+  // One `edits` callback per tab, stable while the tab list and editsFor are (the parent
+  // memoizes editsFor on its registry): the tabs memoize their editing on it.
+  const editsByTab = useMemo(
+    () => new Map(tabs.map((t) => [t.id, (runId: string, index: number): EditStore => editsFor(t.id, runId, index, t.dataSourceId)])),
+    [tabs, editsFor],
+  );
   // On the way in, focus lands on the active tab (or the tree without one).
   useEffect(() => {
     const el = rootRef.current;
@@ -139,7 +145,7 @@ export function DatabaseSurface({
           {isTable && (
             <TableTab
               key={activeTab.id} tab={activeTab} dataSource={dataSource} store={storeFor(activeTab.id)} paused={tree.state === 'idle'} tree={detailTree}
-              edits={(runId, index) => editsFor(activeTab.id, runId, index, dataSource.id)}
+              edits={editsByTab.get(activeTab.id)}
             />
           )}
           {mounted.map((id) => {
@@ -151,7 +157,7 @@ export function DatabaseSurface({
               <div key={id} className="argus-db-console-slot" data-testid="db-console-slot" data-hidden={!shown || undefined} inert={!shown || undefined}>
                 <ConsoleTab
                   tab={tab} dataSource={ds} owner={owners[id]} store={storeFor(id)} windowId={windowId} visible={shown}
-                  edits={(runId, index) => editsFor(id, runId, index, ds.id)}
+                  edits={editsByTab.get(id)}
                   // treeStore is the active source's tree: a console of another source gets none.
                   tree={ds.id === dataSource.id ? detailTree : undefined}
                 />

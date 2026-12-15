@@ -11,11 +11,13 @@ import { changesLabel } from './useGridEdits.js';
  * Submit would race the first on the server.
  */
 
-export function GridEditBar({ count, submitting, failure, onSubmit, onRevert, onPreview }: {
+export function GridEditBar({ count, submitting, failure, notice = null, onSubmit, onRevert, onPreview }: {
   count: number;
   submitting: boolean;
   /** The failure line (`Row 3: … Nothing was saved.`), or null. */
   failure: string | null;
+  /** A status line (saved, not reloaded), shown when there is no failure. */
+  notice?: string | null;
   onSubmit(): void;
   onRevert(): void;
   onPreview(): void;
@@ -28,6 +30,9 @@ export function GridEditBar({ count, submitting, failure, onSubmit, onRevert, on
       </Text>
       {failure && (
         <Text size="caption" tone="danger" className="argus-db-edit-failure" role="alert" truncate title={failure}>{failure}</Text>
+      )}
+      {!failure && notice && (
+        <Text size="caption" tone="muted" role="status" truncate title={notice}>{notice}</Text>
       )}
       <Spacer />
       <Button size="sm" variant="ghost" disabled={none} onClick={onPreview}>Preview SQL…</Button>

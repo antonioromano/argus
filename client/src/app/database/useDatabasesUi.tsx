@@ -19,6 +19,7 @@ import { DatabasesSection } from './DatabasesSection.js';
 import { DataSourceSheet } from './DataSourceSheet.js';
 import { DataSourcePicker, DbTabPicker } from './DataSourcePicker.js';
 import { DatabaseSurface, DatabaseSurfaceError, DatabaseSurfaceLoading } from './DatabaseSurface.js';
+import type { EditStore } from './editStore.js';
 import { DbRunRegistry } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
 import { useDbSurface } from './useDbSurface.js';
@@ -222,6 +223,14 @@ export function useDatabasesUi(
   // Tabs with unsaved grid changes (dots in the strip and the sidebar).
   const subscribePending = useCallback((fn: () => void) => registry?.subscribePending(fn) ?? (() => {}), [registry]);
   const pendingTabIds = useSyncExternalStore(subscribePending, registry?.pendingTabs ?? noPendingTabs);
+  // Stable per registry: each tab's `edits` callback (and its results' editing) stays the same.
+  const editsFor = useCallback(
+    (tabId: string, runId: string, index: number, dataSourceId: string): EditStore => {
+      if (!registry) throw new Error('The run registry is gone.');
+      return registry.editsFor(tabId, runId, index, dataSourceId);
+    },
+    [registry],
+  );
   const registryRef = useRef(registry);
   useEffect(() => { registryRef.current = registry; });
   /**
@@ -445,7 +454,7 @@ export function useDatabasesUi(
         treeStore={storeOf(activeDs.id)}
         // storeFor in render only looks up (or creates once) a tab's store; dropRuns frees it.
         storeFor={(tabId) => registry.storeFor(tabId)}
-        editsFor={(tabId, runId, index, dataSourceId) => registry.editsFor(tabId, runId, index, dataSourceId)}
+        editsFor={editsFor}
         owners={owners}
         windowId={windowId}
         onSelectTab={(t) => showDatabase(t.id)}

@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
 import { ConsoleTab } from './ConsoleTab.js';
 import { RunStore } from './runStore.js';
+import { EditStore } from './editStore.js';
+import { addRow } from './editModel.js';
 import { contributedCommands } from '../../commands/registry.js';
 
 /** What the last render handed the editor; the mock is a textarea plus these callbacks. */
@@ -15,12 +17,15 @@ interface EditorProps {
   running: boolean;
 }
 const mocks = vi.hoisted(() => ({
-  get: vi.fn(), save: vi.fn(), claim: vi.fn(), toastError: vi.fn(), pushToast: vi.fn(),
+  get: vi.fn(), save: vi.fn(), claim: vi.fn(), toastError: vi.fn(), pushToast: vi.fn(), describe: vi.fn(), submit: vi.fn(),
   editor: null as EditorProps | null,
 }));
 vi.mock('../../services/api.js', () => ({
   ApiError: class extends Error { status = 0; },
-  api: { getDbConsole: mocks.get, saveDbConsole: mocks.save, claimDbConsole: mocks.claim, fetchDbCell: vi.fn() },
+  api: {
+    getDbConsole: mocks.get, saveDbConsole: mocks.save, claimDbConsole: mocks.claim, fetchDbCell: vi.fn(),
+    describeDbTable: mocks.describe, submitDbChanges: mocks.submit,
+  },
 }));
 vi.mock('../../errors/toastError.js', () => ({ toastError: mocks.toastError }));
 vi.mock('../../components/primitives/Toast.js', () => ({ pushToast: mocks.pushToast }));
@@ -285,5 +290,66 @@ describe('ConsoleTab', () => {
     expect(document.body.textContent).not.toContain('Run on prod-db?');
     render('w1', true);
     expect(document.body.textContent).toContain('Run on prod-db?');
+  });
+
+  describe('after a grid Submit', () => {
+    const cols = [
+      { name: 'id', type: 'INT', primaryKey: true, numeric: true, schema: 's', table: 't', tableAlias: 't', orgName: 'id' },
+      { name: 'name', type: 'VARCHAR', primaryKey: false, numeric: false, schema: 's', table: 't', tableAlias: 't', orgName: 'name' },
+    ];
+    const detail = {
+      columns: [
+        { name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: true },
+        { name: 'name', type: 'varchar(9)', nullable: true, primaryKey: false, defaultValue: null, generated: false, autoIncrement: false },
+      ],
+      indexes: [], foreignKeys: [], engine: 'InnoDB',
+    };
+    async function twoResults() {
+      const stores = new Map<string, EditStore>();
+      const edits = (runId: string, index: number) => {
+        const k = `${runId}:${index}`;
+        if (!stores.has(k)) stores.set(k, new EditStore());
+        return stores.get(k)!;
+      };
+      mocks.describe.mockResolvedValue(detail);
+      act(() => root.render(<ConsoleTab tab={tab} dataSource={{ ...ds, color: 'none' }} owner="w1" store={store} windowId="w1" edits={edits} />));
+      await settle();
+      act(() => editor().onRun('all', editor().value, null, 0));
+      ackLastRun({ ok: true });
+      const runId = runCalls()[0] && (socket.emit.mock.calls.find((c) => c[0] === 'db:run')![1] as { runId: string }).runId;
+      act(() => {
+        for (const index of [0, 1]) {
+          store.apply({ runId, type: 'columns', index, sql: `SELECT ${index + 1}`, columns: cols });
+          store.apply({ runId, type: 'rows', index, offset: 0, rows: [[1, 'a']] });
+          store.apply({ runId, type: 'done', index, hasMore: false, elapsedMs: 1 } as never);
+        }
+        store.apply({ runId, type: 'end', cancelled: false });
+      });
+      await settle();
+      return { edits: (index: number) => edits(runId, index) };
+    }
+    async function submitFirst() {
+      act(() => contributedCommands().find((c) => c.id === 'database:add-row')!.run());
+      mocks.submit.mockResolvedValue({ kind: 'applied', updated: 0, inserted: 1, deleted: 0 });
+      const before = runCalls().length;
+      await act(async () => { contributedCommands().find((c) => c.id === 'database:submit-changes')!.run(); });
+      await settle();
+      return runCalls().slice(before);
+    }
+
+    it('runs the edited statement again alone', async () => {
+      await twoResults();
+      const reruns = await submitFirst();
+      expect(reruns.map((r) => r.statements)).toEqual([['SELECT 1']]);
+    });
+
+    it('another result with unsaved changes skips the reload and says so', async () => {
+      const { edits } = await twoResults();
+      act(() => edits(1).update((p) => addRow(p, 'keep')));
+      const reruns = await submitFirst();
+      expect(reruns).toEqual([]);
+      expect(container.textContent).toContain('Saved. Other results have unsaved changes, so this result wasn’t reloaded.');
+      expect(edits(1).getSnapshot().pending.added).toHaveLength(1);
+    });
   });
 });

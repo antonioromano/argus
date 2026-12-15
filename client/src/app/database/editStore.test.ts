@@ -60,6 +60,18 @@ describe('EditStore', () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses edits while submitting', () => {
+    const s = new EditStore();
+    s.update((p) => addRow(p, 'n1'));
+    const before = s.getSnapshot().pending;
+    s.setSubmitting(true);
+    s.update((p) => addRow(p, 'n2'));
+    expect(s.getSnapshot().pending).toBe(before);
+    s.setSubmitting(false);
+    s.update((p) => addRow(p, 'n2'));
+    expect(s.getSnapshot().pending.added).toHaveLength(2);
+  });
+
   it('saved after dispose still reports the write (a Submit applied after its tab closed)', () => {
     const onSaved = vi.fn();
     const s = new EditStore(onSaved);
