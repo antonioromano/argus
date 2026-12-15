@@ -3,13 +3,13 @@ import { withDeadline } from './deadline.js';
 import { connectOptionsFor, describeDbError, TLS_REFUSED_CODES } from './connectOptions.js';
 import type { DbConnection, DbConnectOptions, DbDriver } from './drivers/types.js';
 import { SshTunnel, type SshTunnelConfig } from './ssh/SshTunnel.js';
-import { SshTunnelError } from './ssh/errors.js';
+import { SshTunnelError, sshCopy } from './ssh/errors.js';
 import { readPrivateKeyFile } from './ssh/sshIdentity.js';
 
 const AUTH_CODES = new Set(['ER_ACCESS_DENIED_ERROR', 'ER_DBACCESS_DENIED_ERROR', 'ER_ACCESS_DENIED_NO_PASSWORD_ERROR']);
 
 /** The `ssh` step error when the source uses the Argus key and none is saved for it yet. */
-export const ARGUS_KEY_NOT_SAVED = 'Save the data source to create its key, then add the public key to the bastion.';
+export const ARGUS_KEY_NOT_SAVED = sshCopy.argusKeyNotSaved();
 
 export interface TestSecrets {
   password: string | null;

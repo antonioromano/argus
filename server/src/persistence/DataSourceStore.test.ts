@@ -136,3 +136,16 @@ test('strip keeps keySource, publicKey and hostKeyFingerprint, and drops other s
   assert.deepEqual(JSON.parse(raw)[0].ssh, ssh);
   assert.deepEqual((await new DataSourceStore(f).load())[0].ssh, ssh);
 });
+
+test('stripDataSource (the test route\'s normalizer) keeps only DataSource keys, publicKey included', async () => {
+  const { stripDataSource } = await import('./DataSourceStore.js');
+  const out = stripDataSource({
+    id: 'unsaved', name: 'n', engine: 'mysql', host: 'h', port: 3306, user: 'u', color: 'none', readOnly: false,
+    ssh: { host: 'b', port: 22, user: 'u', keySource: 'argus', publicKey: 'ssh-ed25519 AAAA x', regenerateSshKey: true, extra: 1 },
+    regenerateSshKey: true, password: 'p',
+  } as never);
+  assert.deepEqual(out, {
+    id: 'unsaved', name: 'n', engine: 'mysql', host: 'h', port: 3306, user: 'u', color: 'none', readOnly: false,
+    ssh: { host: 'b', port: 22, user: 'u', keySource: 'argus', publicKey: 'ssh-ed25519 AAAA x' },
+  });
+});

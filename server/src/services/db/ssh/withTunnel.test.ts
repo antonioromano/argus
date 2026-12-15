@@ -9,6 +9,7 @@ import type { DbTabStore } from '../../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../../persistence/DbConsoleStore.js';
 import { createDbWiring } from '../dbWiring.js';
 import type { TunnelLease } from './TunnelManager.js';
+import type { SshTunnel, SshTunnelConfig } from './SshTunnel.js';
 import { withTunnel } from './withTunnel.js';
 
 const ssh: DbSshTarget = {
@@ -166,19 +167,30 @@ test('a tunnel that cannot open rejects before the base is called', async () => 
   assert.equal(b.seen.length, 0);
 });
 
-test('the kill path is tunneled', async () => {
-  const t = fakeTunnels();
+test('the kill path is tunneled (through the wiring\'s own TunnelManager)', async () => {
   const b = fakeBase();
   const queries: string[] = [];
   b.base.openPool = async (opts) => {
     b.seen.push(opts);
     return { query: async <T>(sql: string) => { queries.push(sql); return [] as T[]; }, serverVersion: () => '8.0', close: async () => {} };
   };
+  const opened: SshTunnelConfig[] = [];
+  let tunnelCloses = 0;
+  const openTunnel = (cfg: SshTunnelConfig): SshTunnel => {
+    opened.push(cfg);
+    return {
+      connect: async () => ({ reachedMs: 1, authMs: 2 }),
+      stream: (): Duplex => new PassThrough(),
+      close: async () => { tunnelCloses++; },
+    } as unknown as SshTunnel;
+  };
   let saved: DbTab[] = [];
   const w = createDbWiring({
     isEnabled: () => true,
     emitChanged: () => {},
-    driver: withTunnel({ openPool: b.base.openPool, openSession: b.base.openSession }, t.tunnels),
+    // The base driver: the wiring wraps it itself (G1).
+    driver: { openPool: b.base.openPool, openSession: b.base.openSession },
+    openTunnel,
     resolve: (id) => (id === 'ds1' ? viaSsh : null),
     dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
     tabStore: { load: async () => saved, save: async (tabs: DbTab[]) => { saved = tabs; } } as unknown as DbTabStore,
@@ -191,7 +203,8 @@ test('the kill path is tunneled', async () => {
   assert.equal(b.seen.length, 1);
   assert.equal(typeof b.seen[0].stream, 'function', 'the kill pool reaches the base with a stream');
   assert.equal(b.seen[0].host, 'db.rds.amazonaws.com');
-  assert.equal(t.acquired.length, 1);
-  await w.connections.closeAll();
-  assert.equal(t.released(), 1, 'closing the pool releases its lease');
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].host, 'bastion');
+  await w.closeAll();
+  assert.equal(tunnelCloses, 1, 'closeAll ends the tunnel last');
 });

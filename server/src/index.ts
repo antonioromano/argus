@@ -38,7 +38,7 @@ import { testConnection } from './services/db/testConnection.js';
 import { mysqlDriver } from './services/db/drivers/mysql.js';
 import { createDbWiring } from './services/db/dbWiring.js';
 import type { DbExportHost } from './services/db/export/ExportService.js';
-import { connectOptionsFor } from './services/db/connectOptions.js';
+import { connectOptionsFor, sshTargetFor } from './services/db/connectOptions.js';
 import { DbTabStore } from './persistence/DbTabStore.js';
 import { DbConsoleStore } from './persistence/DbConsoleStore.js';
 import { DB_LOCAL_ROOM } from './socket/rooms.js';
@@ -595,13 +595,19 @@ const dataSourceService = new DataSourceService({ store: new DataSourceStore(pat
 const dbWiring = createDbWiring({
   isEnabled: isDatabaseEnabled,
   emitChanged: () => { io.to(DB_LOCAL_ROOM).emit('db:changed'); },
+  // Wrapped once in the wiring's SSH tunnel; no service gets this driver unwrapped (G1).
   driver: mysqlDriver,
-  // The Keychain is read only here, when a pool opens (may throw → 502 in ConnectionManager).
+  // The Keychain is read only here, when a pool or session opens (may throw → 502 in ConnectionManager).
+  // The Argus SSH key is read later still, only when a tunnel has to open (`loadKey`).
   resolve: (id) => {
     const view = dataSourceService.get(id);
     if (!view) return null;
     const { hasPassword: _p, hasSshPassphrase: _s, ...ds } = view;
-    return connectOptionsFor(ds, dataSourceService.resolveSecrets(id).password);
+    const { password, sshPassphrase } = dataSourceService.resolveSecrets(id);
+    return {
+      ...connectOptionsFor(ds, password),
+      ssh: sshTargetFor(ds, { sshPassphrase, argusKey: () => dataSourceService.readArgusKey(id) }),
+    };
   },
   dataSource: (id) => dataSourceService.get(id),
   tabStore: new DbTabStore(path.join(dataDir, 'dbtabs.json')),
@@ -619,6 +625,7 @@ app.use('/api/databases', createDatabaseRoutes({
   consoles: dbWiring.consoles,
   exports: dbWiring.exports,
   changes: dbWiring.changes,
+  tunnels: dbWiring.tunnels,
   onDataSourcesChanged: dbWiring.notifyChanged,
 }));
 // Pass the mutable options object directly so the filesystem route reads the current
@@ -769,8 +776,8 @@ export async function startServer(): Promise<void> {
     });
 }
 
-// Consoles, exports and changesets stop together, then the pools close (G5; see createDbWiring's quit), all
-// under one 5 s deadline. Each step logs its own failure, so none holds up quit.
+// Consoles, exports and changesets stop together, then the pools close, then the SSH tunnels last (G5; see
+// createDbWiring's quit), all under one 5 s deadline. Each step logs its own failure, so none holds up quit.
 const closeDbConnections = (): Promise<void> => dbWiring.quit();
 
 export async function shutdownServer(): Promise<void> {

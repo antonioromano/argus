@@ -57,8 +57,11 @@ function migrateLegacy(v: unknown): unknown {
   return { ...(v as object), options: { ...o, tls: o.tls ? 'verify' : 'off' } };
 }
 
-/** Copy only the DataSource keys: a caller's extra fields (a password) never reach disk. */
-function strip(d: DataSource): DataSource {
+/**
+ * Copy only the DataSource keys: a caller's extra fields (a password) never reach disk. Also the
+ * test route's normalizer (G10), which then drops `ssh.publicKey` itself.
+ */
+export function stripDataSource(d: DataSource): DataSource {
   const out: DataSource = {
     id: d.id, name: d.name, engine: d.engine, host: d.host, port: d.port, user: d.user,
     color: d.color, readOnly: d.readOnly,
@@ -95,7 +98,7 @@ export class DataSourceStore {
         console.warn(`[DataSourceStore] dropped ${data.length - valid.length} invalid entries; backing up`);
         await this.backup();
       }
-      return valid.map(strip);
+      return valid.map(stripDataSource);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
       console.warn('[DataSourceStore] load failed:', err);
@@ -112,6 +115,6 @@ export class DataSourceStore {
   }
 
   async save(list: DataSource[]): Promise<void> {
-    await atomicWrite(this.filePath, JSON.stringify(list.map(strip), null, 2));
+    await atomicWrite(this.filePath, JSON.stringify(list.map(stripDataSource), null, 2));
   }
 }

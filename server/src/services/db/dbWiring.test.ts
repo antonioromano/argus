@@ -5,6 +5,11 @@ import { createDbWiring } from './dbWiring.js';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import type { DbConnectOptions, DbPool, DbRunOutcome, DbSession } from './drivers/types.js';
+import { PassThrough, type Duplex } from 'node:stream';
+import type { SshTunnel, SshTunnelConfig } from './ssh/SshTunnel.js';
+import { SshTunnelError } from './ssh/errors.js';
+import { TunnelManager } from './ssh/TunnelManager.js';
+import { EXPORT_MESSAGES } from './export/ExportService.js';
 
 const opts: DbConnectOptions = { host: 'h', port: 3306, user: 'u', password: null, tls: 'off', connectTimeoutMs: 1000 };
 
@@ -379,4 +384,218 @@ test('beta off during a submit sends KILL QUERY over the open pool, never reopen
   assert.deepEqual(h.queries, ['KILL QUERY ?']);
   assert.equal(h.poolsOpened(), 1, 'no pool was reopened');
   assert.deepEqual(h.w.connections.state(), []);
+});
+
+// ---- SSH tunnel wiring (Plan 5 Task 6, rulings G1 and G5) ----
+
+const FP = 'SHA256:bYkOTJkRhRan65rALE5R7JM8EHGwJtWKAs0DMVoP+BA';
+/** The resolved options of an SSH data source: `host` is the real DB host, `ssh` the bastion. */
+const sshOpts = (): DbConnectOptions => ({
+  host: 'db.internal', port: 3306, user: 'u', password: null, tls: 'off', connectTimeoutMs: 1000,
+  ssh: {
+    dataSourceId: 'ds1', shareKey: 'ds1|bastion', host: 'bastion', port: 22, user: 'ec2-user',
+    hostKeyFingerprint: FP, loadKey: async () => 'PRIVATE', passphrase: null,
+  },
+});
+
+/** A fake `openTunnel`: records what each tunnel streams to, and hands the test its `onLost`. */
+function fakeTunnels() {
+  const made: Array<{ cfg: SshTunnelConfig; streams: Array<[string, number]>; closes: number; lose: () => void }> = [];
+  const openTunnel = (cfg: SshTunnelConfig, onLost: (e: SshTunnelError) => void): SshTunnel => {
+    const t = { cfg, streams: [] as Array<[string, number]>, closes: 0, lose: () => onLost(new SshTunnelError('SSH_LOST', 'lost')) };
+    made.push(t);
+    return {
+      connect: async () => ({ reachedMs: 1, authMs: 2 }),
+      stream: (h: string, p: number): Duplex => { t.streams.push([h, p]); return new PassThrough(); },
+      close: async () => { t.closes++; },
+    } as unknown as SshTunnel;
+  };
+  return { openTunnel, made };
+}
+
+/**
+ * A wiring over a recording base driver and fake tunnels, `resolve` giving an SSH target. The base
+ * opens the stream it is handed (as mysql2 would), so each call shows where its bytes went.
+ */
+function tunneledHarness(o: { hangSessions?: boolean } = {}) {
+  let emitted = 0;
+  let saved: DbTab[] = [];
+  const base: Array<{ fn: 'openPool' | 'openSession'; opts: DbConnectOptions }> = [];
+  const killed: string[] = [];
+  const hung = new Set<() => void>();
+  const record = (fn: 'openPool' | 'openSession', opts: DbConnectOptions) => {
+    base.push({ fn, opts });
+    if (opts.ssh && typeof opts.stream !== 'function') throw new Error('ssh without stream reached the base driver');
+    opts.stream?.();
+  };
+  const pool = (): DbPool => ({
+    query: async <T>(sql: string) => {
+      if (/^KILL/.test(sql)) { killed.push(sql); for (const a of hung) a(); }
+      if (/COLUMNS/.test(sql)) return [{ name: 'id', type: 'int', nullable: 'NO', columnKey: 'PRI', defaultValue: null, extra: '' }] as T[];
+      if (/ENGINE/.test(sql)) return [{ engine: 'InnoDB' }] as T[];
+      return [] as T[];
+    },
+    serverVersion: () => '8.0', close: async () => {},
+  });
+  const session = (): DbSession => {
+    let open = true;
+    return {
+      threadId: 5, canKill: true, serverVersion: () => '8.0', isOpen: () => open,
+      run: async (sql, _params, sink) => {
+        if (o.hangSessions) {
+          sink.columns([]);
+          return new Promise<DbRunOutcome>((_res, rej) => { hung.add(() => rej(new Error('interrupted'))); });
+        }
+        if (/^SELECT/.test(sql)) {
+          sink.columns([{ name: 'n', type: 'LONG', schema: 's', table: 't', tableAlias: 't', orgName: 'n', primaryKey: false, numeric: true }]);
+          await sink.row([1]);
+          return { kind: 'rows', stopped: false };
+        }
+        return { kind: 'ok', affectedRows: 1, info: '' };
+      },
+      close: async () => { open = false; for (const a of hung) a(); },
+      destroy: () => { open = false; for (const a of hung) a(); },
+    };
+  };
+  const tunnels = fakeTunnels();
+  const w = createDbWiring({
+    isEnabled: () => true,
+    emitChanged: () => { emitted++; },
+    driver: {
+      openPool: async (opts) => { record('openPool', opts); return pool(); },
+      openSession: async (opts) => { record('openSession', opts); return session(); },
+    },
+    openTunnel: tunnels.openTunnel,
+    resolve: (id) => (id === 'ds1' ? sshOpts() : null),
+    dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
+    tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
+    consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    exportHost: () => ({ pickSavePath: async (p) => `/tmp/never-written/${p.defaultName}`, reveal: () => {} }),
+    openWriter: () => ({ begin: async () => {}, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0 }),
+    renameExport: async () => {},
+  });
+  return { w, base, killed, tunnels, emitted: () => emitted };
+}
+
+type Tunneled = ReturnType<typeof tunneledHarness>;
+
+const startWholeExport = async (w: Tunneled['w']) => {
+  w.consoles.statementOf = () => ({ dataSourceId: 'ds1', sql: 'SELECT n FROM s.t', params: [] });
+  const r = await w.exports.start('ds1', {
+    options: { format: 'csv', delimiter: ',', quote: '"', headers: true, nullAs: 'empty', dates: 'asIs', escapeFormulas: true },
+    scope: 'whole', name: 'r', source: { tabId: 't1', runId: 'r1', index: 0 },
+  });
+  assert.ok(!('canceled' in r));
+  return r.id;
+};
+
+/**
+ * Ruling G1: every database service gets the one tunnel-wrapped driver. One row per service, with
+ * how to make it open a connection. Plan 6 adds a row for `agent`.
+ */
+const TUNNELED_SERVICES: Array<[string, (h: Tunneled) => Promise<void>]> = [
+  ['connections', async ({ w }) => { await w.connections.acquire('ds1'); }],
+  ['consoles', async ({ w }) => {
+    const opened = await w.tabs.open({ dataSourceId: 'ds1', kind: 'console' }, true);
+    assert.ok(opened.ok);
+    const events: DbResultEvent[] = [];
+    const ack = await w.consoles.run({ tabId: opened.tab.id, windowId: 'w1', runId: 'r1', statements: ['SELECT 1'] }, { emit: (e) => events.push(e) });
+    assert.deepEqual(ack, { ok: true });
+    await until(() => events.some((e) => e.type === 'end'));
+  }],
+  ['exports', async ({ w }) => {
+    const id = await startWholeExport(w);
+    await until(() => w.exports.status(id)?.state !== 'running');
+    assert.equal(w.exports.status(id)?.state, 'done');
+  }],
+  ['changes', async ({ w }) => {
+    const r = await w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
+    assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
+  }],
+  ['console kill', async ({ w, killed }) => {
+    const deps = (w.consoles as unknown as { deps: { kill: (id: string, t: number, mayOpen: boolean) => Promise<void> } }).deps;
+    await deps.kill('ds1', 42, true);
+    assert.deepEqual(killed, ['KILL QUERY ?']);
+  }],
+];
+
+for (const [service, drive] of TUNNELED_SERVICES) {
+  test(`each service is tunneled: ${service}`, async () => {
+    const h = tunneledHarness();
+    await drive(h);
+    assert.ok(h.base.length > 0, 'it reached the base driver');
+    for (const { fn, opts } of h.base) {
+      assert.equal(typeof opts.stream, 'function', `${fn} got a stream`);
+      assert.equal(opts.host, 'db.internal', `${fn} keeps the real DB host`);
+    }
+    assert.equal(h.tunnels.made.length, 1, 'one shared tunnel');
+    assert.equal(h.tunnels.made[0].cfg.host, 'bastion');
+    assert.deepEqual([...new Set(h.tunnels.made[0].streams.map((s) => s.join(':')))], ['db.internal:3306']);
+    await h.w.closeAll();
+  });
+}
+
+test('beta off closes everything, tunnels last (G5)', async () => {
+  const h = tunneledHarness();
+  const order: string[] = [];
+  const step = (name: string, ms: number) => async () => {
+    order.push(`${name}:start`);
+    await new Promise((r) => setTimeout(r, ms));
+    order.push(`${name}:end`);
+  };
+  h.w.consoles.closeAll = step('consoles', 5);
+  h.w.exports.closeAll = step('exports', 10);
+  h.w.changes.closeAll = step('changes', 15);
+  h.w.connections.closeAll = step('connections', 1);
+  h.w.tunnels.closeAll = step('tunnels', 1);
+  await h.w.closeAll();
+  assert.deepEqual(order, [
+    'consoles:start', 'exports:start', 'changes:start', 'consoles:end', 'exports:end', 'changes:end',
+    'connections:start', 'connections:end', 'tunnels:start', 'tunnels:end',
+  ]);
+  order.length = 0;
+  await h.w.quit(5000);
+  assert.deepEqual(order.slice(-2), ['tunnels:start', 'tunnels:end'], 'quit closes the tunnels last too');
+});
+
+test('quit closes the tunnels after the pools even when a stop hangs past the deadline', async () => {
+  const h = tunneledHarness();
+  const order: string[] = [];
+  h.w.exports.closeAll = () => new Promise<void>(() => {});
+  h.w.connections.closeAll = async () => { order.push('connections'); };
+  h.w.tunnels.closeAll = async () => { order.push('tunnels'); };
+  await h.w.quit(30);
+  await until(() => order.length === 2);
+  assert.deepEqual(order, ['connections', 'tunnels']);
+});
+
+test("onLost closes that source's pool, sessions, exports and changesets and emits db:changed", async () => {
+  const h = tunneledHarness({ hangSessions: true });
+  await h.w.connections.acquire('ds1');
+  const exportId = await startWholeExport(h.w);
+  await until(() => h.base.some((b) => b.fn === 'openSession'));
+  const calls: string[] = [];
+  const spy = <K extends string>(name: string, obj: Record<K, (id: string) => Promise<void>>, key: K) => {
+    const orig = obj[key].bind(obj);
+    obj[key] = async (id: string) => { calls.push(`${name}:${id}`); await orig(id); };
+  };
+  spy('consoles', h.w.consoles as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
+  spy('exports', h.w.exports as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
+  spy('changes', h.w.changes as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
+  spy('connections', h.w.connections as unknown as Record<'close', (id: string) => Promise<void>>, 'close');
+  const before = h.emitted();
+  h.tunnels.made[0].lose();
+  await until(() => h.emitted() > before);
+  assert.deepEqual([...calls].sort(), ['changes:ds1', 'connections:ds1', 'consoles:ds1', 'exports:ds1']);
+  assert.equal(calls.at(-1), 'connections:ds1', 'the pool closes after the sessions stop');
+  assert.deepEqual(h.w.connections.state(), []);
+  await until(() => h.w.exports.status(exportId)?.state !== 'running');
+  assert.equal(h.w.exports.status(exportId)?.state, 'error');
+  assert.equal(h.w.exports.status(exportId)?.error, EXPORT_MESSAGES.closed);
+  await h.w.closeAll();
+});
+
+test('the wiring owns the TunnelManager and returns it', () => {
+  const h = tunneledHarness();
+  assert.ok(h.w.tunnels instanceof TunnelManager);
 });

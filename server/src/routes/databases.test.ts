@@ -24,6 +24,7 @@ import type { DbSession, DbSessionInit } from '../services/db/drivers/types.js';
 import type { DbChangesetRequest } from '@argus/shared';
 import { DbConnectError as ChangesDbError } from '../services/db/ConnectionManager.js';
 import type { ChangesetOutcome } from '../services/db/ChangesetService.js';
+import type { TestSecrets } from '../services/db/testConnection.js';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
@@ -39,8 +40,11 @@ const input = (over: Partial<DataSourceInput> = {}): DataSourceInput => ({
 
 let enabled = true;
 let items: DataSourceView[] = [];
-let tested: Array<{ ds: DataSource; password: string | null }> = [];
+let tested: Array<{ ds: DataSource; password: string | null; secrets: TestSecrets }> = [];
 let stored: Record<string, string | null> = {};
+let storedPassphrase: Record<string, string | null> = {};
+let storedKey: Record<string, string | null> = {};
+let tunnelCloses: string[] = [];
 
 const service = {
   ready: async () => {},
@@ -65,7 +69,8 @@ const service = {
     items = items.filter((d) => d.id !== id);
     return had;
   },
-  resolveSecrets: (id: string) => ({ password: stored[id] ?? null, sshPassphrase: null }),
+  resolveSecrets: (id: string) => ({ password: stored[id] ?? null, sshPassphrase: storedPassphrase[id] ?? null }),
+  readArgusKey: (id: string) => storedKey[id] ?? null,
 };
 
 // Real ConnectionManager over a fake driver, so redaction and close are the real ones.
@@ -166,6 +171,9 @@ let changeCalls: Array<{ id: string; req: DbChangesetRequest }> = [];
 let changeCloses: string[] = [];
 let changesAnswer: () => Promise<ChangesetOutcome> = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
 
+/** What the fake testConnection answers. */
+let testAnswer: (ds: DataSource) => TestConnectionResult = () => ({ ok: true, steps: [], serverVersion: '8.0' });
+
 let server: Server;
 let base: string;
 
@@ -177,8 +185,8 @@ before(async () => {
     rendererGate,
     service,
     testConnection: async (ds, s): Promise<TestConnectionResult> => {
-      tested.push({ ds, password: s.password });
-      return { ok: true, steps: [], serverVersion: '8.0' };
+      tested.push({ ds, password: s.password, secrets: s });
+      return testAnswer(ds);
     },
     connections: {
       acquire: (id) => connections.acquire(id),
@@ -230,6 +238,7 @@ before(async () => {
         closeLog.push('changes');
       },
     },
+    tunnels: { closeFor: async (id) => { tunnelCloses.push(id); closeLog.push('tunnels'); } },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
   }));
@@ -242,7 +251,8 @@ after(async () => {
   await rm(exportDir, { recursive: true, force: true });
 });
 beforeEach(async () => {
-  enabled = true; items = []; tested = []; stored = {};
+  enabled = true; items = []; tested = []; stored = {}; storedPassphrase = {}; storedKey = {}; tunnelCloses = [];
+  testAnswer = () => ({ ok: true, steps: [], serverVersion: '8.0' });
   await connections.closeAll();
   connections = newConnections(); connectError = null; opened = []; poolsClosed = 0; closedIds = [];
   tabSvc = newTabs(); removedFor = []; introspected = []; dsChanged = 0;
@@ -266,6 +276,7 @@ const call = (method: string, path: string, body?: unknown, headers: Record<stri
 const ROUTES: Array<[string, string, unknown?]> = [
   ['GET', '/'], ['POST', '/', input()], ['PUT', '/abc', input()],
   ['DELETE', '/abc'], ['POST', '/abc/test'], ['POST', '/test', input()],
+  ['POST', '/test', { ...input({ ssh: { host: 'bastion', port: 22, user: 'u', keySource: 'argus' } }), id: 'abc', sshPassphrase: 'pp' }],
   ['GET', '/workspace'], ['POST', '/tabs', { dataSourceId: 'abc', kind: 'console' }], ['DELETE', '/tabs/t1'],
   ['POST', '/abc/connect'], ['POST', '/abc/disconnect'], ['GET', '/abc/schemas'],
   ['GET', '/abc/objects?schema=app&kind=table'], ['GET', '/abc/table?schema=app&name=t1'],
@@ -1052,20 +1063,23 @@ test('POST /:id/exports accepts a body over the app-wide 1 MB limit', async () =
 test('PUT only reconnects for connection fields', async () => {
   saved();
   for (const change of [{ name: 'Renamed' }, { color: 'prod' as const }]) {
-    closedIds = []; consoleCalls = []; exportCalls = []; dsChanged = 0;
+    closedIds = []; consoleCalls = []; exportCalls = []; dsChanged = 0; tunnelCloses = [];
     const res = await call('PUT', '/abc', input(change));
     assert.equal(res.status, 200);
     assert.deepEqual(closedIds, [], JSON.stringify(change));
+    assert.deepEqual(tunnelCloses, [], 'a cosmetic edit keeps the tunnel');
     assert.deepEqual(consoleCalls, []);
     assert.deepEqual(exportCalls, []);
     assert.equal(dsChanged, 1, 'db:changed is emitted either way');
   }
-  for (const change of [{ host: 'other.local' }, { readOnly: false }, { password: '' }, { sshPassphrase: 'p' }, { options: { tls: 'off' as const } }, { port: 3307 }]) {
+  // A new connect timeout counts too: a live tunnel was opened with the old one.
+  for (const change of [{ host: 'other.local' }, { readOnly: false }, { password: '' }, { sshPassphrase: 'p' }, { options: { tls: 'off' as const } }, { port: 3307 }, { options: { connectTimeoutMs: 5000 } }]) {
     items = []; saved();
-    closedIds = []; consoleCalls = []; exportCalls = []; dsChanged = 0;
+    closedIds = []; consoleCalls = []; exportCalls = []; dsChanged = 0; tunnelCloses = [];
     const res = await call('PUT', '/abc', input(change));
     assert.equal(res.status, 200, JSON.stringify(change));
     assert.deepEqual(closedIds, ['abc'], JSON.stringify(change));
+    assert.deepEqual(tunnelCloses, ['abc'], JSON.stringify(change));
     assert.deepEqual(consoleCalls, ['closeForDataSource:abc']);
     assert.deepEqual(exportCalls, ['closeForDataSource:abc']);
     assert.equal(dsChanged, 1);
@@ -1151,13 +1165,14 @@ test('close paths stop consoles and exports before the pool closes (their KILL s
   const settled = () => { const log = [...closeLog]; closeLog = []; return log; };
   closeLog = [];
   assert.equal((await call('POST', '/abc/disconnect')).status, 204);
-  assert.deepEqual(settled().slice(-1), ['pool'], 'disconnect');
+  assert.deepEqual(settled().slice(-2), ['pool', 'tunnels'], 'disconnect');
   assert.equal((await call('PUT', '/abc', input({ host: 'other.local' }))).status, 200);
-  assert.deepEqual(settled().slice(-1), ['pool'], 'PUT');
+  assert.deepEqual(settled().slice(-2), ['pool', 'tunnels'], 'PUT');
   assert.equal((await call('DELETE', '/abc')).status, 204);
   const log = settled();
-  assert.deepEqual(log.slice(-1), ['pool'], 'delete');
-  assert.deepEqual([...log].sort(), ['changes', 'consoles', 'exports', 'pool']);
+  assert.deepEqual(log.slice(-2), ['pool', 'tunnels'], 'delete: the tunnel closes last');
+  assert.deepEqual([...log].sort(), ['changes', 'consoles', 'exports', 'pool', 'tunnels']);
+  assert.deepEqual(tunnelCloses, ['abc', 'abc', 'abc']);
   assert.deepEqual(changeCloses, ['abc', 'abc', 'abc'], 'disconnect, PUT and delete each stop the changesets');
 });
 
@@ -1217,3 +1232,115 @@ test('POST /:id/changes accepts a body over the app-wide 1 MB limit', async () =
   assert.equal((changeCalls[0].req.changes[0] as { values: { n: string } }).values.n.length, big.length);
   assert.equal((await call('PUT', '/consoles/t1', { windowId: 'w1', text: big })).status, 413);
 });
+
+// ---- POST /test over SSH: secret pairing (G3) and the body publicKey (G10) ----
+{
+  const FP = 'SHA256:bYkOTJkRhRan65rALE5R7JM8EHGwJtWKAs0DMVoP+BA';
+  const FP2 = 'SHA256:AYkOTJkRhRan65rALE5R7JM8EHGwJtWKAs0DMVoP+BA';
+  const KEY = '-----BEGIN OPENSSH PRIVATE KEY-----\nsaved-argus-key\n-----END OPENSSH PRIVATE KEY-----\n';
+  const ssh = { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'file' as const, keyPath: '/k', hostKeyFingerprint: FP };
+  const saveSsh = (over: Partial<DataSourceInput> = {}) => {
+    items = [{ ...input({ ssh, ...over }), id: 'abc', hasPassword: true, hasSshPassphrase: true } as DataSourceView];
+    stored.abc = 'stored-pw';
+    storedPassphrase.abc = 'stored-pp';
+    storedKey.abc = KEY;
+  };
+  const secretsOf = (i = 0) => {
+    const s = tested[i].secrets;
+    return { password: s.password, sshPassphrase: s.sshPassphrase ?? null, sshKey: s.sshKey ?? null };
+  };
+
+  test('POST /test pairs secrets on their targets (G3)', async () => {
+    // A changed hop (or no hop): nothing saved is sent.
+    for (const over of [{ host: 'evil' }, { port: 2222 }, { user: 'root' }, { keySource: 'argus' as const, keyPath: undefined }, { keyPath: '/other' }]) {
+      saveSsh(); tested = [];
+      await call('POST', '/test', { ...input({ ssh: { ...ssh, ...over } }), id: 'abc' });
+      assert.deepEqual(secretsOf(), { password: null, sshPassphrase: null, sshKey: null }, JSON.stringify(over));
+    }
+    // The saved Argus key goes to an Argus-key hop; a file key is read from its path by the test.
+    const argus = { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'argus' as const, hostKeyFingerprint: FP };
+    for (const [hop, key] of [[ssh, null], [argus, KEY]] as const) {
+      // A new host key only: the key and passphrase go (public-key auth can't be relayed); the
+      // password only when TLS verifies the DB server.
+      for (const [tls, password] of [['encrypt', null], ['verify', 'stored-pw']] as const) {
+        saveSsh({ ssh: hop, options: { tls } }); tested = [];
+        await call('POST', '/test', { ...input({ options: { tls }, ssh: { ...hop, hostKeyFingerprint: FP2 } }), id: 'abc' });
+        assert.deepEqual(secretsOf(), { password, sshPassphrase: 'stored-pp', sshKey: key }, `${hop.keySource} ${tls}`);
+      }
+      // No change: all of them.
+      saveSsh({ ssh: hop }); tested = [];
+      await call('POST', '/test', { ...input({ ssh: hop }), id: 'abc' });
+      assert.deepEqual(secretsOf(), { password: 'stored-pw', sshPassphrase: 'stored-pp', sshKey: key }, hop.keySource);
+    }
+    // A typed value always wins, on any target.
+    for (const target of [ssh, { ...ssh, host: 'evil' }]) {
+      saveSsh(); tested = [];
+      await call('POST', '/test', { ...input({ ssh: target }), id: 'abc', password: 'typed-pw', sshPassphrase: 'typed-pp' });
+      assert.equal(secretsOf().password, 'typed-pw');
+      assert.equal(secretsOf().sshPassphrase, 'typed-pp');
+    }
+    // An empty typed passphrase is kept as typed.
+    saveSsh(); tested = [];
+    await call('POST', '/test', { ...input({ ssh }), id: 'abc', sshPassphrase: '' });
+    assert.equal(secretsOf().sshPassphrase, '');
+  });
+
+  test('POST /test on an unsaved source sends no saved secret', async () => {
+    await call('POST', '/test', input({ ssh }));
+    assert.deepEqual(secretsOf(), { password: null, sshPassphrase: null, sshKey: null });
+  });
+
+  test('trust then rerun gets the saved Argus key (G3)', async () => {
+    const argus = { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'argus' as const };
+    saveSsh({ ssh: argus });
+    testAnswer = (ds) => (ds.ssh?.hostKeyFingerprint
+      ? { ok: true, steps: [] }
+      : { ok: false, steps: [], hostKey: { status: 'unknown', fingerprint: FP } });
+    const first = await (await call('POST', '/test', { ...input({ ssh: argus }), id: 'abc' })).json() as TestConnectionResult;
+    assert.equal(first.hostKey?.fingerprint, FP);
+    assert.equal(secretsOf(0).sshKey, KEY);
+    await call('POST', '/test', { ...input({ ssh: { ...argus, hostKeyFingerprint: first.hostKey!.fingerprint } }), id: 'abc' });
+    assert.equal(tested[1].ds.ssh?.hostKeyFingerprint, FP);
+    assert.equal(secretsOf(1).sshKey, KEY);
+    assert.equal(secretsOf(1).sshPassphrase, 'stored-pp');
+  });
+
+  test('body publicKey never reaches testConnection (G10)', async () => {
+    const argus = { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'argus' as const, hostKeyFingerprint: FP };
+    saveSsh({ ssh: { ...argus, publicKey: 'ssh-ed25519 AAAA saved' } as DataSourceInput['ssh'] });
+    for (const body of [
+      { ...input({ ssh: { ...argus, publicKey: 'ssh-ed25519 AAAA evil' } as DataSourceInput['ssh'] }), id: 'abc' },
+      { ...input({ ssh: argus }), id: 'abc', regenerateSshKey: true },
+      { ...input({ ssh: { ...argus, regenerateSshKey: true, extra: 1 } as unknown as DataSourceInput['ssh'] }), id: 'abc' },
+    ]) {
+      tested = [];
+      const res = await call('POST', '/test', body);
+      assert.equal(res.status, 200);
+      const ds = tested[0].ds as DataSource & { regenerateSshKey?: unknown };
+      assert.ok(ds.ssh);
+      assert.ok(!Object.hasOwn(ds.ssh, 'publicKey'), 'no publicKey');
+      assert.deepEqual(Object.keys(ds.ssh).sort(), ['host', 'hostKeyFingerprint', 'keySource', 'port', 'user']);
+      assert.ok(!Object.hasOwn(ds, 'regenerateSshKey'));
+      // The saved key is still the one sent: publicKey is not part of the target.
+      assert.equal(secretsOf().sshKey, KEY);
+    }
+  });
+
+  test('POST /test and POST /:id/test never answer with a private key', async () => {
+    saveSsh({ ssh: { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'argus', hostKeyFingerprint: FP } });
+    testAnswer = () => ({ ok: false, steps: [{ id: 'ssh', ok: false, ms: 1, error: 'refused' }] });
+    for (const [m, p, b] of [['POST', '/test', { ...input({ ssh: items[0].ssh }), id: 'abc' }], ['POST', '/abc/test', undefined]] as const) {
+      const text = await (await call(m, p, b)).text();
+      assert.ok(!text.includes('PRIVATE KEY'), p);
+      assert.ok(!text.includes('saved-argus-key'), p);
+      assert.ok(!text.includes('stored-pp') && !text.includes('stored-pw'), p);
+    }
+  });
+
+  test('POST /:id/test passes all three saved values', async () => {
+    saveSsh({ ssh: { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'argus', hostKeyFingerprint: FP } });
+    await call('POST', '/abc/test');
+    assert.deepEqual(secretsOf(), { password: 'stored-pw', sshPassphrase: 'stored-pp', sshKey: KEY });
+    assert.ok(!Object.hasOwn(tested[0].ds, 'hasPassword'));
+  });
+}

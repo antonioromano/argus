@@ -11,6 +11,10 @@ import { KILL_TIMEOUT_MS } from './limits.js';
 import { ExportService, type DbExportHost, type ExportServiceDeps } from './export/ExportService.js';
 import { ChangesetService } from './ChangesetService.js';
 import type { DbConnectOptions, DbDriver, DbPool } from './drivers/types.js';
+import { TunnelManager } from './ssh/TunnelManager.js';
+import { withTunnel } from './ssh/withTunnel.js';
+import type { SshTunnel, SshTunnelConfig } from './ssh/SshTunnel.js';
+import type { SshTunnelError } from './ssh/errors.js';
 
 /** Quit waits at most this long for consoles, exports, changesets and pools, together. */
 export const QUIT_DEADLINE_MS = 5000;
@@ -32,6 +36,8 @@ export interface DbWiringDeps {
   openWriter?: ExportServiceDeps['openWriter'];
   /** Tests only: moves the finished temp file over the target. */
   renameExport?: ExportServiceDeps['rename'];
+  /** Tests only: opens an SSH tunnel (default: a real SshTunnel). */
+  openTunnel?: (cfg: SshTunnelConfig, onLost: (e: SshTunnelError) => void) => SshTunnel;
 }
 
 /**
@@ -41,8 +47,8 @@ export interface DbWiringDeps {
  * beta is on. `applyBeta` runs on every config change: with the beta off,
  * everything is closed at once (`closeAll`) instead of waiting for the idle timer.
  *
- * Every service gets the one `deps.driver` (G1: Plan 5 wraps that driver in an SSH
- * tunnel, so nothing may reach a database around it).
+ * The wiring owns the one TunnelManager, and every service gets the one tunnel-wrapped driver
+ * (ruling G1): no service is handed `deps.driver`, so nothing reaches a database around the tunnel.
  */
 export function createDbWiring(deps: DbWiringDeps): {
   connections: ConnectionManager;
@@ -52,23 +58,33 @@ export function createDbWiring(deps: DbWiringDeps): {
   exports: ExportService;
   /** Grid edits (`POST /:id/changes`), one transaction per Submit. */
   changes: ChangesetService;
+  /** The SSH tunnels every service connects through. Only the wiring and the data source routes close them. */
+  tunnels: TunnelManager;
   applyBeta: () => Promise<void>;
   /**
    * Beta off (G5): consoles, exports and changesets stop together first, so their KILLs still find the pools
    * open (a close path never opens one, and a dropped socket is the backstop); then the pools
-   * close. A failing step is logged and the next one still runs.
+   * close, and the SSH tunnels last. A failing step is logged and the next one still runs.
    */
   closeAll: () => Promise<void>;
   /**
    * Quit: `closeAll` under one overall deadline (default 5 s). When the stops have not settled
-   * by then, the pools are closed anyway and quit goes on.
+   * by then, the pools and then the tunnels are closed anyway and quit goes on.
    */
   quit: (deadlineMs?: number) => Promise<void>;
   /** `db:changed` for a data source create / update / delete; gated like the rest. */
   notifyChanged: () => void;
 } {
   const changed = () => { if (deps.isEnabled()) deps.emitChanged(); };
-  const connections = new ConnectionManager({ driver: deps.driver, resolve: deps.resolve, onChange: changed });
+  // A tunnel whose one reconnect failed leaves its holders with errors until they close: close
+  // that source's sessions, exports, changesets and pool (in the data-source close order), then
+  // tell the renderer.
+  const tunnels = new TunnelManager({
+    open: deps.openTunnel,
+    onLost: (id) => { void closeSource(id).finally(changed); },
+  });
+  const driver = withTunnel(deps.driver, tunnels);
+  const connections = new ConnectionManager({ driver, resolve: deps.resolve, onChange: changed });
   // KILL QUERY goes over the side connection (the metadata pool), never the session itself.
   // A close path (Disconnect, beta off, quit) must never reopen that pool: there the kill
   // runs only on a pool that is still open, and fails otherwise so the session is destroyed.
@@ -82,7 +98,7 @@ export function createDbWiring(deps: DbWiringDeps): {
   const tabs = new DbTabService({ store: deps.tabStore, onChange: changed });
   const consoleText = new ConsoleTextService({ store: deps.consoleStore, onChange: changed, tabs });
   const consoles = new ConsoleService({
-    driver: deps.driver,
+    driver,
     resolve: deps.resolve,
     dataSource: deps.dataSource,
     tab: (tabId) => tabs.list().find((t) => t.id === tabId),
@@ -91,7 +107,7 @@ export function createDbWiring(deps: DbWiringDeps): {
     kill,
   });
   const exports = new ExportService({
-    driver: deps.driver,
+    driver,
     resolve: deps.resolve,
     dataSource: deps.dataSource,
     host: () => deps.exportHost?.(),
@@ -117,7 +133,7 @@ export function createDbWiring(deps: DbWiringDeps): {
   // Grid edits: a fresh writable session per Submit, with the consoles' describe. Its KILL (on
   // timeout or a close path) only ever runs on a pool that is already open.
   const changes = new ChangesetService({
-    driver: deps.driver,
+    driver,
     resolve: deps.resolve,
     dataSource: deps.dataSource,
     describe,
@@ -136,27 +152,39 @@ export function createDbWiring(deps: DbWiringDeps): {
     logged('changesets', () => changes.closeAll())(),
   ]);
   const closePools = logged('connections', () => connections.closeAll());
+  const closeTunnels = logged('tunnels', () => tunnels.closeAll());
   const closeAll = async (): Promise<void> => {
     await stopAll();
     await closePools();
+    await closeTunnels();
+  };
+  /** One source after its tunnel was lost: the same order as the data source routes' close. */
+  const closeSource = async (id: string): Promise<void> => {
+    await Promise.all([
+      logged('consoles', () => consoles.closeForDataSource(id))(),
+      logged('exports', () => exports.closeForDataSource(id))(),
+      logged('changesets', () => changes.closeForDataSource(id))(),
+    ]);
+    await logged('connections', () => connections.close(id))();
   };
   const quit = async (deadlineMs = QUIT_DEADLINE_MS): Promise<void> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let poolsClosing: Promise<void> | null = null;
-    const pools = () => (poolsClosing ??= closePools());
+    let finalClosing: Promise<void> | null = null;
+    // Pools, then tunnels: once only, whether the stops settle first or the deadline does.
+    const final = () => (finalClosing ??= closePools().then(closeTunnels));
     const deadline = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
-        console.warn(`[db] quit: closing took over ${deadlineMs} ms; closing the pools anyway`);
-        void pools();
+        console.warn(`[db] quit: closing took over ${deadlineMs} ms; closing the pools and tunnels anyway`);
+        void final();
         resolve();
       }, deadlineMs);
       timer.unref?.();
     });
-    await Promise.race([stopAll().then(pools), deadline]);
+    await Promise.race([stopAll().then(final), deadline]);
     clearTimeout(timer);
   };
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await closeAll();
   };
-  return { connections, tabs, consoleText, consoles, exports, changes, applyBeta, closeAll, quit, notifyChanged: changed };
+  return { connections, tabs, consoleText, consoles, exports, changes, tunnels, applyBeta, closeAll, quit, notifyChanged: changed };
 }

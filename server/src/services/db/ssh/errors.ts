@@ -28,4 +28,6 @@ export const sshCopy = {
     `The SSH bastion couldn't reach the database at ${dbHost}:${dbPort}: ${bare(reason)}.`,
   lost: (host: string, port: number) => `Lost the SSH connection to the bastion at ${host}:${port}.`,
   closed: () => 'The SSH tunnel was closed.',
+  /** The source uses the Argus key and none is saved for it yet. */
+  argusKeyNotSaved: () => 'Save the data source to create its key, then add the public key to the bastion.',
 };
