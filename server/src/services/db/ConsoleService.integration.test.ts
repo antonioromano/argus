@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DbResultEvent, DbTab } from '@argus/shared';
 import { mysqlDriver } from './drivers/mysql.js';
+import { describeTable } from './introspect.js';
 import { ConsoleService, MESSAGES, type DbResultSink } from './ConsoleService.js';
 import { EMIT_CAP_BYTES } from './limits.js';
 
@@ -33,6 +34,7 @@ test('console integration: 501 cap + Load more, cancel, timeout, read-only, 1 MB
   };
   const schema = `argus_it_c_${process.pid}`;
   const side = await mysqlDriver.connect(opts); // setup, and the KILL side connection
+  const meta = await mysqlDriver.openPool(opts); // table tabs' describe
   const tabs = new Map<string, DbTab>([
     ['c', { id: 'c', dataSourceId: 'rw', kind: 'console', title: 'c', createdAt: 0 }],
     ['ro', { id: 'ro', dataSourceId: 'ro', kind: 'console', title: 'ro', createdAt: 0 }],
@@ -49,7 +51,7 @@ test('console integration: 501 cap + Load more, cancel, timeout, read-only, 1 MB
     dataSource: (id) => sources.get(id),
     tab: (id) => tabs.get(id),
     ownerOf: () => undefined,
-    primaryKey: async () => ['n'],
+    describe: (_ds, sch, table) => describeTable(meta, sch, table),
     kill: async (_ds, threadId) => { await side.query(`KILL QUERY ${Number(threadId)}`); },
     timeoutMs,
   });
@@ -86,6 +88,28 @@ test('console integration: 501 cap + Load more, cancel, timeout, read-only, 1 MB
     await svc.fetchMore({ tabId: 't', runId: 'r2', index: 0 }, tmore);
     await until(settledAt(tmore, 0), 10000);
     assert.equal(values(tmore.events)[0], 501);
+
+    // Filter and server sort: the newline ends a trailing comment, Load more keeps both.
+    const count = async () => ((await side.query(`SELECT COUNT(*) AS c FROM \`${schema}\`.t`)) as Array<{ c: number }>)[0].c;
+    const tf = sink();
+    assert.deepEqual(await svc.run({ tabId: 't', windowId: 'w', runId: 'rf', table: { filter: "n > 3990 OR n = '?' -- x", orderBy: { column: 'n', dir: 'desc' } } }, tf), { ok: true });
+    await until(ended(tf), 10000);
+    assert.deepEqual(values(tf.events).slice(0, 3), [5000, 4999, 4998]);
+    const tfm = sink();
+    await svc.fetchMore({ tabId: 't', runId: 'rf', index: 0 }, tfm);
+    await until(settledAt(tfm, 0), 10000);
+    assert.deepEqual(values(tfm.events).slice(0, 2), [4500, 4499]);
+    // A write in the filter is refused; a second statement can't run (multipleStatements off).
+    assert.deepEqual(
+      await svc.run({ tabId: 't', windowId: 'w', runId: 'rd', table: { filter: '1); DELETE FROM t WHERE (1' } }, sink()),
+      { ok: false, error: MESSAGES.filterWrite },
+    );
+    const two = sink();
+    assert.deepEqual(await svc.run({ tabId: 't', windowId: 'w', runId: 'rs', table: { filter: '1); SELECT (1' } }, two), { ok: true });
+    await until(ended(two), 10000);
+    const syntax = two.events.find((e) => e.type === 'error');
+    assert.ok(syntax?.type === 'error' && /syntax/i.test(syntax.message), JSON.stringify(two.events));
+    assert.equal(await count(), 5000);
 
     // Cancel of SELECT SLEEP(30) lands fast; the session stays usable.
     const sl = sink();
@@ -142,5 +166,6 @@ test('console integration: 501 cap + Load more, cancel, timeout, read-only, 1 MB
     await short.closeAll();
     await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
     await side.close();
+    await meta.close();
   }
 });

@@ -1,6 +1,6 @@
 import type { Socket } from 'socket.io-client';
 import type {
-  ClientToServerEvents, DbCell, DbResultColumn, DbResultEvent, DbRunAck, DbSimpleAck, ServerToClientEvents,
+  ClientToServerEvents, DbCell, DbResultColumn, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTableQuery, ServerToClientEvents,
 } from '@argus/shared';
 import { EditStore } from './editStore.js';
 import { pendingCount } from './editModel.js';
@@ -26,7 +26,13 @@ import { runLimitError } from './sqlStatements.js';
  * exact statements it sent and the console text they came from. Only that script can be resent
  * with `confirmed: true`, and any edit to the text (`setText`) discards it first, so a confirmed
  * run never carries a statement the user did not see in the confirmation.
+ *
+ * A table tab runs with `runTable(query)` (its filter and server sort); the store keeps the last
+ * query sent (`lastTable`) so Refresh and the reload after a Submit run the same one.
  */
+
+/** A table tab's filter text, in characters (pinned to the server's by scripts/check-dep-sync.mjs). */
+export const FILTER_MAX_CHARS = 4096;
 
 export interface StatementResult {
   index: number;
@@ -165,6 +171,8 @@ export class RunStore {
   /** Acks still awaited; settled once, by the ack, a lost connection or drop. */
   private readonly pendingAcks = new Set<(a: { ok: false; error: string }) => void>();
   private disposed = false;
+  /** The last table query sent (table tabs). */
+  private table: DbTableQuery = {};
 
   private readonly socket: DbSocket;
   /** The tab this store runs for: a whole export names it so the server finds the statement again. */
@@ -202,6 +210,30 @@ export class RunStore {
    * `confirmed` is honoured only for the exact script of the pending confirmation.
    */
   run(statements?: string[], confirmed = false): Promise<DbRunAck> {
+    return this.start(statements, confirmed, undefined);
+  }
+
+  /**
+   * A table tab's page query with its filter and server sort. Same busy / closed rules as `run`,
+   * and the same start (the old run's results and edits go). Remembered once sent.
+   */
+  runTable(query: DbTableQuery): Promise<DbRunAck> {
+    if (query.filter !== undefined && query.filter.length > FILTER_MAX_CHARS) {
+      return Promise.resolve({ ok: false, error: `The filter is longer than ${FILTER_MAX_CHARS} characters.` });
+    }
+    const copy: DbTableQuery = {};
+    if (query.filter !== undefined) copy.filter = query.filter;
+    if (query.orderBy) copy.orderBy = { column: query.orderBy.column, dir: query.orderBy.dir };
+    return this.start(undefined, false, copy);
+  }
+
+  /** The table query last sent: Refresh and the reload after a Submit reuse it. */
+  lastTable(): DbTableQuery {
+    const q = this.table;
+    return { ...(q.filter !== undefined ? { filter: q.filter } : {}), ...(q.orderBy ? { orderBy: { ...q.orderBy } } : {}) };
+  }
+
+  private start(statements: string[] | undefined, confirmed: boolean, table: DbTableQuery | undefined): Promise<DbRunAck> {
     if (this.disposed) return Promise.resolve({ ok: false, error: RUN_MESSAGES.closed });
     if (this.busy()) return Promise.resolve({ ok: false, error: RUN_MESSAGES.busy });
     if (confirmed) {
@@ -220,10 +252,13 @@ export class RunStore {
     const runId = crypto.randomUUID();
     const sent = statements ? [...statements] : undefined;
     const textAtRun = this.text;
+    if (table) this.table = table;
     this.onRunStart?.();
     this.set({ runId, running: true, cancelled: false, results: [], pendingConfirm: null });
+    const req: DbRunRequest = { tabId: this.tabId, windowId: this.windowId, runId, statements: sent, confirmed };
+    if (table) req.table = table;
     return this.request<DbRunAck>((done) => {
-      this.socket.emit('db:run', { tabId: this.tabId, windowId: this.windowId, runId, statements: sent, confirmed }, done);
+      this.socket.emit('db:run', req, done);
     }, (ack) => {
       if (this.state.runId !== runId || ack.ok) return;
       const pendingConfirm = 'confirm' in ack && sent && this.text === textAtRun

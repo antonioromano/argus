@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Socket } from 'socket.io';
 import type { ClientToServerEvents, DbFetchMoreRequest, DbResultEvent, DbRunRequest, ServerToClientEvents } from '@argus/shared';
-import { RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
+import { FILTER_MAX_CHARS, RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
 import { attachDbSocketHandlers, BETA_OFF, type DbSocketDeps } from './dbHandler.js';
 import { RENDERER_ONLY } from '../middleware/dbRendererGate.js';
 import type { DbResultSink } from '../services/db/ConsoleService.js';
@@ -120,6 +120,40 @@ test('db: malformed payloads never throw and never call the service', async () =
   // A valid run with no ack still runs.
   await s.trigger('db:run', okRun);
   assert.equal(calls.run.length, 1);
+});
+
+test('db: a table query reaches the service clean; a bad one is refused', async () => {
+  const s = fakeSocket();
+  const { consoles, calls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
+  const tableRun = { tabId: TAB, windowId: 'w_1', runId: RUN };
+  const sent = async (table: unknown) => {
+    assert.deepEqual(await ackOf(s.trigger, 'db:run', { ...tableRun, table }), { ok: true }, JSON.stringify(table));
+    return calls.run.at(-1)![0].table;
+  };
+  assert.deepEqual(await sent({ filter: 'id > 1', orderBy: { column: 'name', dir: 'desc' }, extra: 1 }), { filter: 'id > 1', orderBy: { column: 'name', dir: 'desc' } });
+  assert.deepEqual(await sent({ orderBy: { column: 'a', dir: 'asc', x: 2 } }), { orderBy: { column: 'a', dir: 'asc' } });
+  assert.deepEqual(await sent({ filter: 'x'.repeat(FILTER_MAX_CHARS) }), { filter: 'x'.repeat(FILTER_MAX_CHARS) });
+  // Whitespace only is no filter.
+  assert.deepEqual(await sent({ filter: '  \n\t' }), {});
+  assert.deepEqual(await sent({}), {});
+  // Absent: no table key at all.
+  await ackOf(s.trigger, 'db:run', tableRun);
+  assert.equal('table' in calls.run.at(-1)![0], false);
+
+  const before = calls.run.length;
+  const bad: unknown[] = [
+    'id > 1', 7, [], null,
+    { filter: 7 }, { filter: 'x'.repeat(FILTER_MAX_CHARS + 1) },
+    { orderBy: 'name' }, { orderBy: null }, { orderBy: { column: 'name' } }, { orderBy: { column: 'name', dir: 'up' } },
+    { orderBy: { column: 'name', dir: 'DESC' } }, { orderBy: { column: '', dir: 'asc' } }, { orderBy: { column: 'c'.repeat(65), dir: 'asc' } },
+    { orderBy: { column: 5, dir: 'asc' } },
+  ];
+  for (const table of bad) {
+    const ack = await ackOf(s.trigger, 'db:run', { ...tableRun, table }) as { ok: boolean; error?: string };
+    assert.deepEqual(ack, { ok: false, error: 'Couldn’t read the request. Reload the window and try again.' }, JSON.stringify(table)?.slice(0, 80));
+  }
+  assert.equal(calls.run.length, before);
 });
 
 test('db: a service that throws acks an error instead of killing the socket', async () => {

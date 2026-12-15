@@ -3,7 +3,7 @@ import { act } from 'react';
 import { useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DbCell, DbColumnInfo, DbResultColumn, DbTableDetail } from '@argus/shared';
-import { ResultGrid, type GridEditProps } from './ResultGrid.js';
+import { ResultGrid, type GridEditProps, type ServerSort } from './ResultGrid.js';
 import { selectedBlock, type GridSelection } from './gridSelection.js';
 import { resultEditability } from './editability.js';
 import { NO_EDITS, addRow, deleteRows, rememberFull, revertRows, setAddedCell, setCell, type PendingEdits } from './editModel.js';
@@ -45,7 +45,7 @@ interface Props {
   columns: DbResultColumn[]; rows: DbCell[][]; hasMore?: boolean; loadingMore?: boolean;
   onLoadMore?: () => void; onOpenCell?: (r: number, c: number) => void; onSortChange?: (o: readonly number[] | null) => void;
   onSelectionChange?: (s: GridSelection | null) => void; onCopy?: (s: GridSelection) => string | null;
-  onCopyColumnNames?: (cols: number[]) => void; copying?: boolean;
+  onCopyColumnNames?: (cols: number[]) => void; copying?: boolean; serverSort?: ServerSort;
 }
 /** The grid's selection is controlled: the harness holds it, as ResultsPanel does. */
 function Harness(p: Props) {
@@ -59,6 +59,7 @@ function Harness(p: Props) {
       onCopy={p.onCopy ?? (() => null)}
       onCopyColumnNames={p.onCopyColumnNames ?? (() => {})}
       copying={p.copying}
+      serverSort={p.serverSort}
     />
   );
 }
@@ -170,6 +171,45 @@ describe('ResultGrid', () => {
     expect(firstCol()).toEqual(['10', '9', 'NULL']);
     expect(heads()[0]!.getAttribute('aria-sort')).toBe('none');
     expect(onSortChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('with serverSort a header click asks the server (asc, desc, none) and never reorders locally', () => {
+    const onSortChange = vi.fn();
+    const onSort = vi.fn();
+    const cols = [colDef('id', { numeric: true }), colDef('name')];
+    const rows: DbCell[][] = [['2', 'b'], ['1', 'a']];
+    const firstCol = () => bodyRows().map((r) => cellsOf(r)[0]!.textContent);
+    render({ columns: cols, rows, onSortChange, serverSort: { column: null, dir: null, onSort } });
+    act(() => heads()[0]!.click());
+    expect(onSort).toHaveBeenLastCalledWith('id', 'asc');
+    expect(firstCol()).toEqual(['2', '1']);
+    expect(heads()[0]!.getAttribute('aria-sort')).toBe('none');
+    // The server's order shows as the arrow; the next clicks go on to desc, then none.
+    render({ columns: cols, rows, onSortChange, serverSort: { column: 'id', dir: 'asc', onSort } });
+    expect(heads()[0]!.getAttribute('aria-sort')).toBe('ascending');
+    expect(heads()[0]!.querySelector('.argus-db-grid-arrow')).not.toBeNull();
+    act(() => heads()[0]!.click());
+    expect(onSort).toHaveBeenLastCalledWith('id', 'desc');
+    render({ columns: cols, rows, onSortChange, serverSort: { column: 'id', dir: 'desc', onSort } });
+    expect(heads()[0]!.getAttribute('aria-sort')).toBe('descending');
+    act(() => heads()[0]!.click());
+    expect(onSort).toHaveBeenLastCalledWith('id', null);
+    // Another column starts at asc.
+    act(() => heads()[1]!.click());
+    expect(onSort).toHaveBeenLastCalledWith('name', 'asc');
+    expect(firstCol()).toEqual(['2', '1']);
+    // View rows map 1:1 to data rows: the grid only ever reports identity.
+    for (const call of onSortChange.mock.calls) expect(call[0]).toBeNull();
+  });
+
+  it('with serverSort the header sorts from the keyboard through onSort too', () => {
+    const onSort = vi.fn();
+    render({ columns: [colDef('a')], rows: [['1'], ['2']], serverSort: { column: null, dir: null, onSort } });
+    act(() => grid().focus());
+    key('ArrowDown');
+    key('ArrowUp');
+    key('Enter');
+    expect(onSort).toHaveBeenCalledWith('a', 'asc');
   });
 
   it('while more rows exist the total is unknown: aria-rowcount is -1', () => {

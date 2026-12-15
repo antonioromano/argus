@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DbResultColumn, DbResultEvent, DbTab } from '@argus/shared';
+import type { DbResultColumn, DbResultEvent, DbTab, DbTableDetail } from '@argus/shared';
 import type { DbConnectOptions, DbRowSink, DbRunOutcome, DbSession, DbSessionInit } from './drivers/types.js';
 import { ConsoleService, MESSAGES, tablePage, type DbResultSink } from './ConsoleService.js';
 import { EMIT_CAP_BYTES, MAX_STATEMENTS_PER_RUN } from './limits.js';
@@ -109,13 +109,19 @@ interface Src { id: string; name: string; color: 'none' | 'test' | 'prod'; readO
 
 function setup(over: {
   timeoutMs?: number; idleMs?: number; killTimeoutMs?: number; canKill?: boolean; pk?: string[]; pkError?: Error;
+  /** The table's columns (default: the PK, then `name`); `null`: the table isn't there. */
+  columns?: string[] | null;
+  /** When set, describe waits on it. */
+  describeGate?: Promise<void>;
   kill?: (ds: string, tid: number, mayOpen: boolean) => Promise<void>;
 } = {}) {
   const tabs = new Map<string, DbTab>([
     ['c1', { id: 'c1', dataSourceId: 'ds1', kind: 'console', title: 'Console 1', createdAt: 0 }],
     ['c2', { id: 'c2', dataSourceId: 'ds2', kind: 'console', title: 'Console 2', createdAt: 0 }],
     ['t1', { id: 't1', dataSourceId: 'ds1', kind: 'table', title: 't', schema: 'we`ird', table: 't', createdAt: 0 }],
+    ['t2', { id: 't2', dataSourceId: 'ds1', kind: 'table', title: 'a?b', schema: 's', table: 'a?b', createdAt: 0 }],
   ]);
+  const described: string[][] = [];
   const sources = new Map<string, Src>([
     ['ds1', { id: 'ds1', name: 'Dev', color: 'none', readOnly: false }],
     ['ds2', { id: 'ds2', name: 'Other', color: 'test', readOnly: false }],
@@ -152,9 +158,17 @@ function setup(over: {
     dataSource: (id) => sources.get(id),
     tab: (id) => tabs.get(id),
     ownerOf: (id) => owners.get(id),
-    primaryKey: async () => {
+    describe: async (ds, schema, table): Promise<DbTableDetail | null> => {
+      described.push([ds, schema, table]);
+      if (over.describeGate) await over.describeGate;
       if (over.pkError) throw over.pkError;
-      return over.pk ?? ['id'];
+      if (over.columns === null) return null;
+      const pk = over.pk ?? ['id'];
+      const names = over.columns ?? [...pk, 'name'];
+      return {
+        columns: names.map((name) => ({ name, type: 'int', nullable: false, primaryKey: pk.includes(name), defaultValue: null, generated: false, autoIncrement: false })),
+        indexes: [], foreignKeys: [], engine: 'InnoDB',
+      };
     },
     kill: over.kill ?? (async (ds, tid, mayOpen) => {
       kills.push({ ds, tid });
@@ -166,7 +180,7 @@ function setup(over: {
     killTimeoutMs: over.killTimeoutMs,
   });
   return {
-    svc, tabs, sources, owners, kills, killMayOpen, sessions, inits, opened,
+    svc, tabs, sources, owners, kills, killMayOpen, sessions, inits, opened, described,
     setTableRows: (n: number) => { tableRows = n; },
     setCanKill: (v: boolean) => { canKill = v; },
     gateNextOpen: (p: Promise<void>) => { gate = p; },
@@ -321,6 +335,163 @@ test('table tab without a primary key has no ORDER BY', async () => {
   await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, s);
   await until(ended(s));
   assert.equal(h.sessions[0].runs[0].sql, 'SELECT * FROM `we``ird`.`t` LIMIT 501 OFFSET 0');
+});
+
+const tq = (table: { filter?: string; orderBy?: { column: string; dir: 'asc' | 'desc' } }, runId = 'r1', tabId = 't1') =>
+  ({ tabId, windowId: 'w1', runId, table });
+const T1 = 'SELECT * FROM `we``ird`.`t`';
+
+test('table filter: WHERE (\\n…\\n) before the PK order, inlined LIMIT / OFFSET, no params', async () => {
+  const h = setup();
+  const s = sink();
+  assert.deepEqual(await h.svc.run(tq({ filter: 'id > 1' }), s), { ok: true });
+  await until(ended(s));
+  assert.equal(h.sessions[0].runs[0].sql, `${T1} WHERE (\nid > 1\n) ORDER BY \`id\` LIMIT 501 OFFSET 0`);
+  assert.deepEqual(h.sessions[0].runs[0].params, []);
+  const cols = s.events.find((e) => e.type === 'columns');
+  assert.equal(cols?.type === 'columns' && cols.sql, `${T1} WHERE (\nid > 1\n) ORDER BY \`id\``);
+});
+
+test('a ? in the filter keeps paging: no params, OFFSET 500 inlined on Load more', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run(tq({ filter: "name = '?'" }), s);
+  await until(ended(s));
+  const more = sink();
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 't1', runId: 'r1', index: 0 }, more), { ok: true });
+  await until(doneAt(more, 1));
+  assert.deepEqual(h.sessions[0].runs.map((r) => r.params), [[], []]);
+  assert.equal(h.sessions[0].runs[1].sql, `${T1} WHERE (\nname = '?'\n) ORDER BY \`id\` LIMIT 501 OFFSET 500`);
+  assert.equal(rowsOf(more.events)[0].values[0], 501);
+});
+
+test('a table named a?b pages the same way', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run(tq({}, 'r1', 't2'), s);
+  await until(ended(s));
+  await h.svc.fetchMore({ tabId: 't2', runId: 'r1', index: 0 }, sink());
+  await until(() => h.sessions[0].runs.length === 2 && !h.svc['active'].has('t2'));
+  assert.deepEqual(h.sessions[0].runs, [
+    { sql: 'SELECT * FROM `s`.`a?b` ORDER BY `id` LIMIT 501 OFFSET 0', params: [] },
+    { sql: 'SELECT * FROM `s`.`a?b` ORDER BY `id` LIMIT 501 OFFSET 500', params: [] },
+  ]);
+});
+
+test('a bad Load more offset never reaches the SQL', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run(tq({}), s);
+  await until(ended(s));
+  // Corrupt the recorded row count: the page is refused before anything runs.
+  for (const bad of [-1, 2.5, Number.NaN]) {
+    (h.svc['last'].get('t1')!.results.get(0) as { rowCount: number }).rowCount = bad;
+    const more = sink();
+    assert.deepEqual(await h.svc.fetchMore({ tabId: 't1', runId: 'r1', index: 0 }, more), { ok: true });
+    await until(doneAt(more, 1));
+    assert.ok(more.events.some((e) => e.type === 'error'));
+  }
+  assert.equal(h.sessions[0].runs.length, 1);
+});
+
+test('orderBy: the column and direction, then the PK as tiebreak', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run(tq({ orderBy: { column: 'name', dir: 'desc' } }), s);
+  await until(ended(s));
+  assert.equal(h.sessions[0].runs[0].sql, `${T1} ORDER BY \`name\` DESC, \`id\` LIMIT 501 OFFSET 0`);
+});
+
+test('orderBy on part of a composite PK: the tiebreak skips the sort column', async () => {
+  const h = setup({ pk: ['a', 'b'] });
+  const s = sink();
+  await h.svc.run(tq({ orderBy: { column: 'b', dir: 'asc' } }), s);
+  await until(ended(s));
+  assert.equal(h.sessions[0].runs[0].sql, `${T1} ORDER BY \`b\` ASC, \`a\` LIMIT 501 OFFSET 0`);
+  // No PK: just the column.
+  const n = setup({ pk: [], columns: ['x'] });
+  const s2 = sink();
+  await n.svc.run(tq({ orderBy: { column: 'x', dir: 'asc' } }), s2);
+  await until(ended(s2));
+  assert.equal(n.sessions[0].runs[0].sql, `${T1} ORDER BY \`x\` ASC LIMIT 501 OFFSET 0`);
+});
+
+test('a filter that writes, locks or runs a second statement is refused before a session opens', async () => {
+  const h = setup();
+  for (const filter of ["1 INTO OUTFILE '/tmp/x'", '1 FOR UPDATE', '1 LOCK IN SHARE MODE', '1) FOR SHARE; SELECT (1', '1); DELETE FROM t WHERE (1', '1 /*! INTO OUTFILE */']) {
+    assert.deepEqual(await h.svc.run(tq({ filter }), sink()), { ok: false, error: MESSAGES.filterWrite }, filter);
+  }
+  assert.equal(h.opened.length, 0);
+  assert.deepEqual(h.described, [], 'refused before the table is even described');
+  assert.equal(MESSAGES.filterWrite, 'The filter can only read data.');
+});
+
+test('an unknown sort column and a missing table are refused', async () => {
+  const h = setup();
+  assert.deepEqual(await h.svc.run(tq({ orderBy: { column: 'nope', dir: 'asc' } }), sink()), { ok: false, error: 'Can’t sort by nope: it isn’t a column of this table.' });
+  const gone = setup({ columns: null });
+  assert.deepEqual(await gone.svc.run(tq({}), sink()), { ok: false, error: MESSAGES.tableNotFound });
+  assert.equal(MESSAGES.tableNotFound, 'Table not found.');
+  assert.equal(h.opened.length + gone.opened.length, 0);
+  // Refused runs leave the tab free.
+  assert.deepEqual(await h.svc.run(tq({}, 'r2'), sink()), { ok: true });
+});
+
+test('Load more keeps the filter and the order; statementOf returns the filtered, ordered base', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run(tq({ filter: 'id > 1', orderBy: { column: 'name', dir: 'asc' } }), s);
+  await until(ended(s));
+  const more = sink();
+  await h.svc.fetchMore({ tabId: 't1', runId: 'r1', index: 0 }, more);
+  await until(doneAt(more, 1));
+  const base = `${T1} WHERE (\nid > 1\n) ORDER BY \`name\` ASC, \`id\``;
+  assert.equal(h.sessions[0].runs[1].sql, `${base} LIMIT 501 OFFSET 500`);
+  assert.deepEqual(h.svc.statementOf('t1', 'r1', 0), { dataSourceId: 'ds1', sql: base, params: [] });
+});
+
+test('a filter ending in a -- comment still pages: the newline ends it', async () => {
+  const h = setup();
+  const s = sink();
+  assert.deepEqual(await h.svc.run(tq({ filter: 'id > 1 -- x' }), s), { ok: true });
+  await until(ended(s));
+  assert.equal(h.sessions[0].runs[0].sql, `${T1} WHERE (\nid > 1 -- x\n) ORDER BY \`id\` LIMIT 501 OFFSET 0`);
+});
+
+test('a whitespace-only filter is no filter', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run(tq({ filter: '  \n ' }), s);
+  await until(ended(s));
+  assert.equal(h.sessions[0].runs[0].sql, `${T1} ORDER BY \`id\` LIMIT 501 OFFSET 0`);
+});
+
+test('a table tab runs its filter on a READ ONLY session, even on a writable source', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run(tq({ filter: 'id > 1' }), s);
+  await until(ended(s));
+  assert.deepEqual(h.inits, [{ maxExecutionMs: 60000, readOnly: true }]);
+  // The console on the same source stays writable.
+  const c = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, c);
+  await until(ended(c));
+  assert.deepEqual(h.inits[1], { maxExecutionMs: 60000, readOnly: false });
+});
+
+test('a table run waiting on describe holds the tab: a second run is busy; a close stops it', async () => {
+  const gate = deferred<void>();
+  const h = setup({ describeGate: gate.promise });
+  const s = sink();
+  const first = h.svc.run(tq({}), s);
+  assert.deepEqual(await h.svc.run(tq({}, 'r2'), sink()), { ok: false, error: MESSAGES.busy });
+  const closing = h.svc.closeTab('t1');
+  gate.resolve();
+  await closing;
+  assert.deepEqual(await first, { ok: true });
+  await until(ended(s));
+  assert.ok(s.events.some((e) => e.type === 'error' && e.message === MESSAGES.cancelled));
+  assert.equal(h.opened.length, 0, 'a closed tab opens no session');
 });
 
 test('refusals: unknown tab, statement counts, read-only write, prod confirm, other owner', async () => {
@@ -658,17 +829,17 @@ test('no emit goes over 1 MB, even for rows of twenty 60 KB cells', async () => 
   assert.equal(rows.reduce((n, e) => n + (e.type === 'rows' ? e.rows.length : 0), 0), 30);
 });
 
-test('a primary-key lookup failure is reported with the password redacted', async () => {
+test('a table lookup failure refuses the run with the password redacted', async () => {
   const h = setup({ pkError: new Error(`Access denied (password ${PASSWORD})`) });
   const s = sink();
-  assert.deepEqual(await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, s), { ok: true });
-  await until(ended(s));
-  assert.equal(s.events.length, 2);
-  const [err, end] = s.events;
-  assert.ok(err.type === 'error' && err.index === 0);
-  assert.ok(err.type === 'error' && !err.message.includes(PASSWORD) && err.message.includes('***'), err.type === 'error' ? err.message : '');
-  assert.deepEqual(end, { runId: 'r1', type: 'end', cancelled: false });
+  const ack = await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r1' }, s);
+  assert.ok(!ack.ok && 'error' in ack && !ack.error.includes(PASSWORD) && ack.error.includes('***'), JSON.stringify(ack));
+  await pause(5);
+  assert.deepEqual(s.events, []);
   assert.equal(h.opened.length, 0);
+  // Refused, so not busy: the next run goes ahead.
+  const ok = setup();
+  assert.deepEqual(await ok.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r2' }, sink()), { ok: true });
 });
 
 test('an unreadable Keychain: the fixed Keychain message at index 0, then end', async () => {
@@ -682,13 +853,10 @@ test('an unreadable Keychain: the fixed Keychain message at index 0, then end', 
     { runId: 'r1', type: 'end', cancelled: false },
   ]);
   assert.equal(h.opened.length, 0);
-  // A primary-key failure while the Keychain is unreadable still leaks nothing.
+  // A table lookup failure while the Keychain is unreadable still leaks nothing.
   const t = setup({ pkError: new Error('pool down') });
   t.setResolveThrows(true);
-  const s2 = sink();
-  await t.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r2' }, s2);
-  await until(ended(s2));
-  assert.deepEqual(s2.events[0], { runId: 'r2', index: 0, type: 'error', message: 'pool down' });
+  assert.deepEqual(await t.svc.run({ tabId: 't1', windowId: 'w1', runId: 'r2' }, sink()), { ok: false, error: 'pool down' });
 });
 
 test('a close path kills without opening the metadata pool; a user cancel may open it', async () => {

@@ -95,6 +95,18 @@ test('console kill goes over the metadata pool as KILL QUERY ?', async () => {
   await h.w.connections.closeAll();
 });
 
+test('consoles describe table tabs with the same describe as changes (G1)', async () => {
+  const h = harness();
+  const consoleDeps = (h.w.consoles as unknown as { deps: { describe: unknown } }).deps;
+  const changeDeps = (h.w.changes as unknown as { deps: { describe: unknown } }).deps;
+  assert.equal(typeof consoleDeps.describe, 'function');
+  assert.equal(consoleDeps.describe, changeDeps.describe);
+  // It reads the metadata pool (the fake answers no rows: no such table).
+  assert.equal(await (consoleDeps.describe as (id: string, s: string, t: string) => Promise<unknown>)('ds1', 's', 't'), null);
+  assert.ok(h.queries.length > 0);
+  await h.w.connections.closeAll();
+});
+
 test('wiring: turning the beta off closes every console', async () => {
   const h = harness();
   let closedConsoles = 0;

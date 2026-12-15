@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { DbCell, DbResultColumn, DbResultEvent, DbRunAck, DbSimpleAck } from '@argus/shared';
-import { applyResultEvent, DbRunRegistry, EMPTY_RUN, type RunState } from './runStore.js';
+import { applyResultEvent, DbRunRegistry, EMPTY_RUN, FILTER_MAX_CHARS, type RunState } from './runStore.js';
 import { addRow, NO_EDITS, revertRows } from './editModel.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -166,6 +166,41 @@ describe('RunStore.run', () => {
   it('a table tab runs without statements', () => {
     void registry.storeFor('tab-t').run();
     expect(socket.last('db:run').payload).toMatchObject({ tabId: 'tab-t', statements: undefined, confirmed: false });
+  });
+
+  it('runTable sends the table query and remembers it for Refresh and reload', async () => {
+    const store = registry.storeFor('tab-t');
+    expect(store.lastTable()).toEqual({});
+    const q = { filter: 'id > 1', orderBy: { column: 'name', dir: 'desc' as const } };
+    const p = store.runTable(q);
+    expect(socket.last('db:run').payload).toEqual({
+      tabId: 'tab-t', windowId: 'win-1', runId: expect.stringMatching(UUID), statements: undefined, confirmed: false, table: q,
+    });
+    expect(store.lastTable()).toEqual(q);
+    q.filter = 'changed later';
+    expect(store.lastTable().filter).toBe('id > 1');
+    socket.last('db:run').ack!({ ok: true });
+    await expect(p).resolves.toEqual({ ok: true });
+    socket.fire('db:result', { runId: socket.last('db:run').payload.runId, type: 'end', cancelled: false });
+    void store.runTable(store.lastTable());
+    expect(socket.last('db:run').payload.table).toEqual({ filter: 'id > 1', orderBy: { column: 'name', dir: 'desc' } });
+  });
+
+  it('runTable follows run’s rules: busy, closed, disconnected and the filter limit refuse without sending', async () => {
+    const store = registry.storeFor('tab-t');
+    void store.runTable({});
+    expect((await store.runTable({ filter: 'x' })).ok).toBe(false);
+    expect(store.lastTable()).toEqual({});
+    const long = registry.storeFor('tab-l');
+    await expect(long.runTable({ filter: 'x'.repeat(FILTER_MAX_CHARS + 1) })).resolves.toEqual({ ok: false, error: `The filter is longer than ${FILTER_MAX_CHARS} characters.` });
+    const off = registry.storeFor('tab-o');
+    socket.connected = false;
+    expect((await off.runTable({})).ok).toBe(false);
+    socket.connected = true;
+    registry.drop('tab-o');
+    expect(await off.runTable({})).toEqual({ ok: false, error: 'This tab is closed.' });
+    expect(socket.emitted.filter((e) => e.event === 'db:run')).toHaveLength(1);
+    expect(FILTER_MAX_CHARS).toBe(4096);
   });
 
   it('an error refusal leaves running false', async () => {
@@ -466,6 +501,15 @@ describe('DbRunRegistry edit stores', () => {
     const fresh = registry.editsFor('tab-a', runId, 0);
     expect(fresh).not.toBe(old0);
     expect(fresh.getSnapshot().pending).toBe(NO_EDITS);
+  });
+
+  it('a table run (runTable) drops the old run’s stores when it starts, like run', () => {
+    const old = registry.editsFor('tab-a', 'r1', 0);
+    old.update((p) => addRow(p, 'n1'));
+    expect(registry.pendingTabs()).toEqual(new Set(['tab-a']));
+    void registry.storeFor('tab-a').runTable({ filter: 'id > 1' });
+    expect(old.getSnapshot().pending).toBe(NO_EDITS);
+    expect(registry.pendingTabs().size).toBe(0);
   });
 
   it('editsFor (called in render) only looks up or creates: it never disposes or notifies', () => {

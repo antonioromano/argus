@@ -1,9 +1,10 @@
 import type { Socket } from 'socket.io';
 import type {
-  ClientToServerEvents, DbFetchMoreRequest, DbRunAck, DbRunRequest, DbSimpleAck, ServerToClientEvents,
+  ClientToServerEvents, DbFetchMoreRequest, DbRunAck, DbRunRequest, DbSimpleAck, DbTableQuery, ServerToClientEvents,
 } from '@argus/shared';
 import { MESSAGES, type ConsoleService, type DbResultSink } from '../services/db/ConsoleService.js';
-import { MAX_STATEMENTS_PER_RUN, RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
+import { FILTER_MAX_CHARS, MAX_STATEMENTS_PER_RUN, RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
+import { MAX_IDENT_CHARS } from '../services/db/classify.js';
 import { RENDERER_ONLY, type DbRendererGate } from '../middleware/dbRendererGate.js';
 
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
@@ -32,6 +33,28 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
+/**
+ * A table tab's query: absent, or `{ filter?, orderBy? }` with a string filter of at most
+ * FILTER_MAX_CHARS (whitespace only → none) and a 1–64 character column sorted `asc` / `desc`.
+ * A fresh object; null when malformed.
+ */
+function parseTableQuery(t: unknown): DbTableQuery | null {
+  if (!isRecord(t)) return null;
+  const out: DbTableQuery = {};
+  if (t.filter !== undefined) {
+    if (typeof t.filter !== 'string' || t.filter.length > FILTER_MAX_CHARS) return null;
+    if (t.filter.trim() !== '') out.filter = t.filter;
+  }
+  if (t.orderBy !== undefined) {
+    const o = t.orderBy;
+    if (!isRecord(o) || typeof o.column !== 'string' || (o.dir !== 'asc' && o.dir !== 'desc')) return null;
+    const chars = [...o.column].length;
+    if (chars < 1 || chars > MAX_IDENT_CHARS) return null;
+    out.orderBy = { column: o.column, dir: o.dir };
+  }
+  return out;
+}
+
 function parseRun(p: unknown): Parsed<DbRunRequest> {
   if (!isRecord(p) || !isId(p.tabId) || !isWindowId(p.windowId) || !isId(p.runId)) return { ok: false, error: INVALID };
   if (p.confirmed !== undefined && typeof p.confirmed !== 'boolean') return { ok: false, error: INVALID };
@@ -43,9 +66,17 @@ function parseRun(p: unknown): Parsed<DbRunRequest> {
     if (Buffer.byteLength(JSON.stringify(p.statements), 'utf8') > RUN_STATEMENTS_MAX_BYTES) return { ok: false, error: TOO_LONG };
     statements = [...(p.statements as string[])];
   }
+  let table: DbTableQuery | undefined;
+  if (p.table !== undefined) {
+    const parsed = parseTableQuery(p.table);
+    if (!parsed) return { ok: false, error: INVALID };
+    table = parsed;
+  }
   // A fresh object: nothing the client added beyond the protocol reaches the service. The prod
   // confirmation is stateless: only a literal `true` on this very request confirms.
-  return { ok: true, value: { tabId: p.tabId, windowId: p.windowId, runId: p.runId, statements, confirmed: p.confirmed === true } };
+  const value: DbRunRequest = { tabId: p.tabId, windowId: p.windowId, runId: p.runId, statements, confirmed: p.confirmed === true };
+  if (table) value.table = table;
+  return { ok: true, value };
 }
 
 function parseFetchMore(p: unknown): Parsed<DbFetchMoreRequest> {

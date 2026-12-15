@@ -14,7 +14,7 @@ import { useRegisterCommands } from '../../commands/registry.js';
 import type { Command } from '../../commands/types.js';
 import { CellViewer } from './CellViewer.js';
 import { ExportSheet } from './ExportSheet.js';
-import { ResultGrid, type GridEditActions } from './ResultGrid.js';
+import { ResultGrid, type GridEditActions, type ServerSort } from './ResultGrid.js';
 import { GridEditBar } from './GridEditBar.js';
 import { PreviewSqlSheet } from './PreviewSqlSheet.js';
 import type { EditStore } from './editStore.js';
@@ -75,13 +75,15 @@ export interface ResultsEditing {
 /** Where Copy as SQL UPDATE finds a table's primary key: the data source's schema tree. */
 export type TableDetails = Pick<SchemaTreeStore, 'getSnapshot' | 'subscribe' | 'describe'>;
 
-export function ResultsPanel({ dataSource, store, visible = true, tree, edit }: {
+export function ResultsPanel({ dataSource, store, visible = true, tree, edit, serverSort }: {
   dataSource: DataSourceView;
   store: RunStore;
   visible?: boolean;
   /** The schema tree of this result's data source; without it SQL UPDATE stays off. */
   tree?: TableDetails;
   edit?: ResultsEditing;
+  /** A table tab: header clicks sort on the server (the grid never sorts locally). */
+  serverSort?: ServerSort;
 }) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const { results, runId } = state;
@@ -163,6 +165,7 @@ export function ResultsPanel({ dataSource, store, visible = true, tree, edit }: 
             editStore={editStore}
             onReload={reloadResult}
             onEditLong={(e) => { setOpen(null); setLongEdit({ runId, index: current.index, edit: e }); }}
+            serverSort={serverSort}
           />
           {editing && (
             <div className="argus-db-results-viewer">
@@ -214,12 +217,13 @@ interface EditProps {
   onEditLong(edit: LongEdit): void;
 }
 
-function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, editStore, onReload, onEditLong, ...exp }: ExportProps & EditProps & {
+function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, editStore, onReload, onEditLong, serverSort, ...exp }: ExportProps & EditProps & {
   result: StatementResult;
   visible: boolean;
   tree: TableDetails | undefined;
   onLoadMore(index: number): void;
   onOpenCell(row: number, col: number): void;
+  serverSort: ServerSort | undefined;
 }) {
   if (r.status === 'error') {
     return (
@@ -242,7 +246,7 @@ function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, editStor
   return (
     <RowsView
       result={r} visible={visible} tree={tree} onLoadMore={onLoadMore} onOpenCell={onOpenCell}
-      editStore={editStore} onReload={onReload} onEditLong={onEditLong} {...exp}
+      editStore={editStore} onReload={onReload} onEditLong={onEditLong} serverSort={serverSort} {...exp}
     />
   );
 }
@@ -291,12 +295,13 @@ function primaryKeyOf(
 type Preview = { open: false } | { open: true; loading: boolean; statements: string[] | null; error: unknown };
 
 /** A rowset: the toolbar with Copy as, the edit bar, and the grid with its selection and copy. */
-function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource, tabId, runId, exporter, editStore, onReload, onEditLong }: ExportProps & EditProps & {
+function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource, tabId, runId, exporter, editStore, onReload, onEditLong, serverSort }: ExportProps & EditProps & {
   result: StatementResult;
   visible: boolean;
   tree: TableDetails | undefined;
   onLoadMore(index: number): void;
   onOpenCell(row: number, col: number): void;
+  serverSort: ServerSort | undefined;
 }) {
   const { format, headers, setFormat, setHeaders } = useCopyPrefs();
   const [selection, setSelection] = useState<GridSelection | null>(null);
@@ -599,6 +604,7 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
         onExport={exporting ? undefined : openExport}
         edit={edits.grid}
         editActions={editActions}
+        serverSort={serverSort}
         footerStatus={exporter.active && (
           <Row gap={1}>
             <Text size="caption" tone="muted" role="status">{`Exporting… ${exporter.active.rows.toLocaleString()} ${exporter.active.rows === 1 ? 'row' : 'rows'}`}</Text>

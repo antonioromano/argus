@@ -28,9 +28,11 @@ import { cellText, sortOrder, type SortDir } from './gridSort.js';
  * can repeat a name (`SELECT a.id, b.id`).
  *
  * Sorting is local to the loaded rows and lives here (ruling F18); `onSortChange` reports the
- * view → data row mapping so copy and export can follow it. The active cell is kept on its data
- * row; `onOpenCell` gets the index into `rows`. ArrowUp from the first row reaches the header,
- * where Enter or Space sorts: the grid stays one tab stop.
+ * view → data row mapping so copy and export can follow it. With `serverSort` (a table tab) a
+ * header click asks for a new server order instead: rows stay as sent, the arrow shows the
+ * server's order, and `onSortChange` reports identity (null), so view rows are data rows (G14).
+ * The active cell is kept on its data row; `onOpenCell` gets the index into `rows`. ArrowUp from
+ * the first row reaches the header, where Enter or Space sorts: the grid stays one tab stop.
  *
  * Selection (controlled by the parent) is in view rows: a click or a plain move selects the
  * active cell, shift extends the range, the gutter selects rows, the header context menu a
@@ -104,8 +106,18 @@ interface ResultGridProps {
   footerStatus?: ReactNode;
   /** Editing; absent → a read-only grid. */
   edit?: GridEditProps;
+  /** The server sorts (a table tab's ORDER BY): header clicks go to `onSort`, never a local sort. */
+  serverSort?: ServerSort;
   /** Filled by the grid while `edit` is set: the palette's row actions, on the selection or the active cell. */
   editActions?: MutableRefObject<GridEditActions | null>;
+}
+
+/** A server-side order: the column and direction now applied, and how to ask for another. */
+export interface ServerSort {
+  column: string | null;
+  dir: SortDir | null;
+  /** asc → desc → none on the same column; another column starts at asc. `dir` null: no order. */
+  onSort(column: string, dir: SortDir | null): void;
 }
 
 /** What the palette can ask an editable grid to do (the same as its keys and context menu). */
@@ -280,7 +292,7 @@ const GridRow = memo(function GridRow({
 
 export function ResultGrid({
   columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange, footerNote,
-  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false, onExport, footerStatus, edit, editActions,
+  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false, onExport, footerStatus, edit, editActions, serverSort,
 }: ResultGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
@@ -288,7 +300,8 @@ export function ResultGrid({
 
   // Sort and active cell belong to the result they were set on: a new result starts fresh.
   const [sortFor, setSort] = useState<Sort | null>(null);
-  const sort = sortFor?.columns === columns ? sortFor : null;
+  // A server order leaves no local one: rows are shown as sent.
+  const sort = !serverSort && sortFor?.columns === columns ? sortFor : null;
   const added = edit?.pending.added ?? NO_ADDED;
   const loadedCount = rows.length;
   /** View rows: the loaded rows, then the added ones. */
@@ -411,6 +424,14 @@ export function ResultGrid({
   };
 
   const cycleSort = (col: number) => {
+    if (serverSort) {
+      const name = columns[col]?.name;
+      if (name === undefined) return;
+      const cur = serverSort.column === name ? serverSort.dir : null;
+      // A new order is a new run: the result (and its selection) is replaced once it comes back.
+      serverSort.onSort(name, cur === null ? 'asc' : cur === 'asc' ? 'desc' : null);
+      return;
+    }
     if (!sort || sort.col !== col) setSort({ columns, col, dir: 'asc' });
     else if (sort.dir === 'asc') setSort({ columns, col, dir: 'desc' });
     else setSort(null);
@@ -931,7 +952,9 @@ export function ResultGrid({
           <div role="row" aria-rowindex={1} className="argus-db-grid-header" style={{ height: rowHeight, gridTemplateColumns: template }}>
             <div role="columnheader" aria-colindex={1} aria-label="Row number" className="argus-db-grid-corner" />
             {columns.map((c, i) => {
-              const dir = sort?.col === i ? sort.dir : null;
+              const dir = serverSort
+                ? (serverSort.column === c.name ? serverSort.dir : null)
+                : sort?.col === i ? sort.dir : null;
               return (
                 <Tooltip key={i} content={c.name} detail={c.type} position="bottom">
                   <div

@@ -77,6 +77,8 @@ export function createDbWiring(deps: DbWiringDeps): {
     if (mayOpen) await connections.use(id, killOn);
     else if ((await connections.useIfOpen(id, killOn)) === null) throw new Error('No open connection to send KILL QUERY on.');
   };
+  // One describe for table tabs and grid edits (G1): may open the pool (a user action).
+  const describe = (id: string, schema: string, table: string) => connections.use(id, (pool) => describeTable(pool, schema, table));
   const tabs = new DbTabService({ store: deps.tabStore, onChange: changed });
   const consoleText = new ConsoleTextService({ store: deps.consoleStore, onChange: changed, tabs });
   const consoles = new ConsoleService({
@@ -85,8 +87,7 @@ export function createDbWiring(deps: DbWiringDeps): {
     dataSource: deps.dataSource,
     tab: (tabId) => tabs.list().find((t) => t.id === tabId),
     ownerOf: (tabId) => consoleText.ownerOf(tabId),
-    primaryKey: (id, schema, table) => connections.use(id, async (pool) =>
-      ((await describeTable(pool, schema, table))?.columns ?? []).filter((c) => c.primaryKey).map((c) => c.name)),
+    describe,
     kill,
   });
   const exports = new ExportService({
@@ -113,13 +114,13 @@ export function createDbWiring(deps: DbWiringDeps): {
     openWriter: deps.openWriter,
     rename: deps.renameExport,
   });
-  // Grid edits: a fresh writable session per Submit. Its describe may open the pool (a user action);
-  // its KILL (on timeout or a close path) only ever runs on a pool that is already open.
+  // Grid edits: a fresh writable session per Submit, with the consoles' describe. Its KILL (on
+  // timeout or a close path) only ever runs on a pool that is already open.
   const changes = new ChangesetService({
     driver: deps.driver,
     resolve: deps.resolve,
     dataSource: deps.dataSource,
-    describe: (id, schema, table) => connections.use(id, (pool) => describeTable(pool, schema, table)),
+    describe,
     kill: (id, threadId) => kill(id, threadId, false),
   });
   const logged = (what: string, close: () => Promise<void>) => async (): Promise<void> => {

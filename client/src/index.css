@@ -3940,6 +3940,39 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-console-results { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* Table tab: toolbar (shares the console's), then the rows. */
 .argus-db-table { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* The table tab's WHERE filter: a keyword label, the SQL in mono, and Clear filter once applied. */
+.argus-db-filter {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: var(--ctl-h-sm);
+  padding: 0 var(--s-1) 0 var(--s-2);
+  background: var(--bg-3);
+  border: var(--hairline) solid var(--line-control);
+  border-radius: var(--r-2);
+}
+.argus-db-filter:focus-within { outline: 2px solid var(--sys-accent); outline-offset: -1px; }
+.argus-db-filter-label {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--t-caption);
+  color: var(--fg-3);
+}
+.argus-db-filter-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg-0);
+  font-family: var(--font-mono);
+  font-size: var(--t-body);
+}
+.argus-db-filter-input::placeholder { color: var(--fg-3); }
 /* Results of a run: a tab per statement, then the grid (and cell viewer) or a message. */
 .argus-db-results { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .argus-db-results-tabs {

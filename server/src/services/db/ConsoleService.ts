@@ -1,4 +1,6 @@
-import type { DataSource, DbFetchMoreRequest, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTab } from '@argus/shared';
+import type {
+  DataSource, DbFetchMoreRequest, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTab, DbTableDetail, DbTableQuery,
+} from '@argus/shared';
 import type { DbConnectOptions, DbDriver, DbRowSink, DbRunOutcome, DbSession } from './drivers/types.js';
 import { classifyStatement, quoteIdent } from './classify.js';
 import { describeDbError } from './connectOptions.js';
@@ -23,7 +25,12 @@ export const MESSAGES = {
   secretUnavailable: "Couldn't read this data source's password from the Keychain.",
   closed: 'Connection closed.',
   cancelled: 'Cancelled.',
+  filterWrite: 'The filter can only read data.',
+  tableNotFound: 'Table not found.',
 } as const;
+
+/** A table tab's sort column that the table doesn't have. */
+export const notAColumn = (name: string): string => `Can’t sort by ${name}: it isn’t a column of this table.`;
 
 /** MySQL ER_QUERY_TIMEOUT: the session's max_execution_time fired (same cap as the client timer). */
 const ER_QUERY_TIMEOUT = 3024;
@@ -39,6 +46,26 @@ export function tablePage(base: string, offset: number): string {
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid page offset.');
   return `${base} LIMIT ${RESULT_PAGE + 1} OFFSET ${offset}`;
 }
+
+/**
+ * A table tab's base query (G4): `SELECT * FROM s.t`, the filter as `WHERE (\n<filter>\n)` (the
+ * newlines end a trailing `-- x` comment, so it can't swallow the ORDER BY or LIMIT), then the
+ * ORDER BY. Without `orderBy`, the PK order; with one, that column, then the other PK columns as
+ * tiebreak. Every name is quoted; the filter is the user's SQL, classified by the caller.
+ */
+export function tableBase(schema: string, table: string, filter: string | undefined, orderBy: DbTableQuery['orderBy'], pk: readonly string[]): string {
+  let base = `SELECT * FROM ${quoteIdent(schema)}.${quoteIdent(table)}`;
+  if (filter !== undefined) base += ` WHERE (\n${filter}\n)`;
+  const order = orderBy
+    ? [`${quoteIdent(orderBy.column)} ${orderBy.dir === 'desc' ? 'DESC' : 'ASC'}`, ...pk.filter((c) => c !== orderBy.column).map(quoteIdent)]
+    : pk.map(quoteIdent);
+  if (order.length > 0) base += ` ORDER BY ${order.join(', ')}`;
+  return base;
+}
+
+/** The filter that counts: whitespace-only is none. */
+const filterOf = (q: DbTableQuery | undefined): string | undefined =>
+  typeof q?.filter === 'string' && q.filter.trim() !== '' ? q.filter : undefined;
 
 /** Leading whitespace and comments (not executable `/*!` ones), then `USE`. */
 const USE_RE = /^(?:\s+|\/\*(?![!+]|M!)[\s\S]*?\*\/|(?:#|--(?=\s))[^\n]*(?:\n|$))*use\b/i;
@@ -67,8 +94,11 @@ export interface ConsoleServiceDeps {
   tab: (tabId: string) => DbTab | undefined;
   /** Id of the window that owns a console tab, if any. */
   ownerOf: (tabId: string) => string | undefined;
-  /** Table tab ORDER BY: the PK columns, [] when none. Runs on the metadata pool. */
-  primaryKey: (dataSourceId: string, schema: string, table: string) => Promise<string[]>;
+  /**
+   * A table tab's columns and primary key (null: no such table), on the metadata pool. The wiring
+   * passes the same describe ChangesetService gets (G1).
+   */
+  describe: (dataSourceId: string, schema: string, table: string) => Promise<DbTableDetail | null>;
   /**
    * KILL QUERY <threadId> on the data source's side connection (the metadata pool). With
    * `mayOpen` false (a close path) it must not open that pool: it rejects when none is open,
@@ -186,7 +216,7 @@ export class ConsoleService {
     if (!ds) return { ok: false, error: MESSAGES.dataSourceNotFound };
 
     let planned: Planned[] | null = null;
-    let tableRef: { schema: string; table: string } | null = null;
+    let tableRef: { schema: string; table: string; filter: string | undefined } | null = null;
     if (tab.kind === 'console') {
       const list = req.statements;
       if (!Array.isArray(list) || list.length === 0 || list.some((s) => typeof s !== 'string' || s.trim() === '')) {
@@ -201,20 +231,58 @@ export class ConsoleService {
       planned = list.map((sql) => ({ sql, params: [] }));
     } else {
       if (!tab.schema || !tab.table) return { ok: false, error: MESSAGES.tabNotFound };
+      const filter = filterOf(req.table);
       try {
-        quoteIdent(tab.schema);
-        quoteIdent(tab.table);
+        // The filter is the user's SQL: a write (INTO OUTFILE, FOR UPDATE, a second statement…)
+        // is refused before anything is described or opened.
+        if (classifyStatement(tableBase(tab.schema, tab.table, filter, undefined, [])) === 'write') {
+          return { ok: false, error: MESSAGES.filterWrite };
+        }
       } catch (err) {
         return { ok: false, error: (err as Error).message };
       }
-      tableRef = { schema: tab.schema, table: tab.table };
+      tableRef = { schema: tab.schema, table: tab.table, filter };
     }
 
     const active = this.begin(tab, req.runId, sink);
     this.last.set(tab.id, { runId: req.runId, dataSourceId: ds.id, results: new Map() });
+    if (tableRef) {
+      // The tab is held (busy) while its table is described, so a second run can't slip in.
+      const plan = await this.planTable(ds, tableRef, req.table?.orderBy);
+      if ('error' in plan) {
+        this.finish(active);
+        return { ok: false, error: plan.error };
+      }
+      planned = [plan];
+    }
+    const script = planned!;
     // Start after the ack is on its way: events never overtake it.
-    setImmediate(() => { void this.execute(active, ds, planned, tableRef); });
+    setImmediate(() => { void this.execute(active, ds, script); });
     return { ok: true };
+  }
+
+  /** A table tab's first page, or why it is refused. */
+  private async planTable(
+    ds: DataSourceLike, ref: { schema: string; table: string; filter: string | undefined }, orderBy: DbTableQuery['orderBy'],
+  ): Promise<Planned | { error: string }> {
+    let detail: DbTableDetail | null;
+    try {
+      detail = await this.deps.describe(ds.id, ref.schema, ref.table);
+    } catch (err) {
+      return { error: this.redact(err, ds.id) };
+    }
+    if (!detail) return { error: MESSAGES.tableNotFound };
+    if (orderBy && !detail.columns.some((c) => c.name === orderBy.column)) return { error: notAColumn(orderBy.column) };
+    const pk = detail.columns.filter((c) => c.primaryKey).map((c) => c.name);
+    let base: string;
+    try {
+      base = tableBase(ref.schema, ref.table, ref.filter, orderBy, pk);
+    } catch (err) {
+      return { error: (err as Error).message };
+    }
+    // Classified again as a whole, with the order in place.
+    if (classifyStatement(base) === 'write') return { error: MESSAGES.filterWrite };
+    return { sql: tablePage(base, 0), params: [], table: { base } };
   }
 
   /** Re-runs a finished read of the tab's last run for its next page (F6, F7). */
@@ -290,10 +358,11 @@ export class ConsoleService {
   /**
    * Only reads are re-run or exported: a write (even a confirmed prod one that returned rows)
    * never runs again without its own confirmation, and so neither read-only nor the prod
-   * confirmation can be bypassed here (F6). Table tabs are Argus-built SELECTs.
+   * confirmation can be bypassed here (F6).
    */
   private servable(paged: Paged): boolean {
-    if (paged.table) return true;
+    // A table tab's base holds the user's filter: classified again too.
+    if (paged.table) return classifyStatement(paged.table.base) === 'read';
     // Classified again at serve time. A read is the one kind that a read-only source and a prod
     // source (as they are now, after any edit since the run) both allow without asking.
     return classifyStatement(paged.sql) === 'read';
@@ -359,23 +428,9 @@ export class ConsoleService {
     }
   }
 
-  private async execute(active: Active, ds: DataSourceLike, planned: Planned[] | null, tableRef: { schema: string; table: string } | null): Promise<void> {
+  private async execute(active: Active, ds: DataSourceLike, planned: Planned[]): Promise<void> {
     let index = 0;
     try {
-      if (!planned) {
-        const ref = tableRef!;
-        let pk: string[];
-        try {
-          pk = await this.deps.primaryKey(ds.id, ref.schema, ref.table);
-        } catch (err) {
-          const message = active.stop ? this.stopMessage(active.stop) : this.redact(err, ds.id);
-          this.emit(active, { runId: active.runId, index: 0, type: 'error', message });
-          return;
-        }
-        let base = `SELECT * FROM ${quoteIdent(ref.schema)}.${quoteIdent(ref.table)}`;
-        if (pk.length > 0) base += ` ORDER BY ${pk.map(quoteIdent).join(', ')}`;
-        planned = [{ sql: tablePage(base, 0), params: [], table: { base } }];
-      }
       for (index = 0; index < planned.length; index++) {
         const p = planned[index];
         const outcome = await this.statement(active, ds, index, p, 0);
@@ -449,7 +504,8 @@ export class ConsoleService {
     let session: DbSession;
     let password: string | null;
     try {
-      ({ session, password } = await this.sessionFor(active.tabId, ds));
+      // A table tab runs the user's filter: always on a READ ONLY session.
+      ({ session, password } = await this.sessionFor(active.tabId, ds, ds.readOnly || !!p.table));
     } catch (err) {
       this.emit(active, { runId, index, type: 'error', message: active.stop ? this.stopMessage(active.stop) : (err as Error).message });
       return null;
@@ -565,10 +621,10 @@ export class ConsoleService {
   }
 
   /** The tab's open session, or a new one. Throws OpenError with a user-safe message. */
-  private async sessionFor(tabId: string, ds: DataSourceLike): Promise<{ session: DbSession; password: string | null }> {
+  private async sessionFor(tabId: string, ds: DataSourceLike, readOnly: boolean): Promise<{ session: DbSession; password: string | null }> {
     const existing = this.sessions.get(tabId);
     if (existing?.session) {
-      if (existing.session.isOpen() && existing.dataSourceId === ds.id && existing.readOnly === ds.readOnly) {
+      if (existing.session.isOpen() && existing.dataSourceId === ds.id && existing.readOnly === readOnly) {
         return { session: existing.session, password: existing.password };
       }
       this.sessions.delete(tabId);
@@ -583,11 +639,11 @@ export class ConsoleService {
       throw new OpenError(MESSAGES.secretUnavailable);
     }
     if (!opts) throw new OpenError(MESSAGES.dataSourceNotFound);
-    const entry: SessionEntry = { gen: this.nextGen++, dataSourceId: ds.id, readOnly: ds.readOnly, epoch: 0, schema: null, password: opts.password, session: null, idle: null };
+    const entry: SessionEntry = { gen: this.nextGen++, dataSourceId: ds.id, readOnly, epoch: 0, schema: null, password: opts.password, session: null, idle: null };
     this.sessions.set(tabId, entry);
     let session: DbSession;
     try {
-      session = await this.deps.driver.openSession(opts, { maxExecutionMs: this.timeoutMs, readOnly: ds.readOnly });
+      session = await this.deps.driver.openSession(opts, { maxExecutionMs: this.timeoutMs, readOnly });
     } catch (err) {
       if (this.sessions.get(tabId) === entry) this.sessions.delete(tabId);
       throw new OpenError(describeDbError(err, opts.password));

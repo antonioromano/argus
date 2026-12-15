@@ -71,6 +71,101 @@ describe('TableTab', () => {
     expect(container.textContent).toContain('Running');
   });
 
+  it('the first run sends the table query: no filter, no order', () => {
+    render();
+    expect(lastRun()[1]).toMatchObject({ table: {} });
+  });
+
+  describe('filter and server sort', () => {
+    const input = () => container.querySelector<HTMLInputElement>('input.argus-db-filter-input')!;
+    const type = (value: string) => act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input(), value);
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const press = (k: string) => act(() => { input().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })); });
+    const loaded = () => { ack({ ok: true }); stream(); };
+    const tableOf = () => (lastRun()[1] as { table?: unknown }).table;
+
+    it('the WHERE field is labelled, monospace and bounded', () => {
+      render();
+      const label = container.querySelector(`label[for="${input().id}"]`);
+      expect(label?.textContent).toBe('WHERE');
+      expect(input().placeholder).toBe('id > 100 AND status = \'active\'');
+      expect(input().maxLength).toBe(4096);
+    });
+
+    it('Enter applies the filter; Refresh reuses it; Escape clears and applies', () => {
+      render();
+      loaded();
+      type('id > 1');
+      expect(runCalls()).toHaveLength(1);
+      press('Enter');
+      expect(runCalls()).toHaveLength(2);
+      expect(tableOf()).toEqual({ filter: 'id > 1' });
+      loaded();
+      act(() => button('Refresh')!.click());
+      expect(tableOf()).toEqual({ filter: 'id > 1' });
+      loaded();
+      expect(button('Clear filter')).toBeDefined();
+      press('Escape');
+      expect(runCalls()).toHaveLength(4);
+      expect(tableOf()).toEqual({});
+      expect(input().value).toBe('');
+      expect(button('Clear filter')).toBeUndefined();
+    });
+
+    it('Escape on text that was never applied only clears the field', () => {
+      render();
+      loaded();
+      type('id >');
+      press('Escape');
+      expect(input().value).toBe('');
+      expect(runCalls()).toHaveLength(1);
+    });
+
+    it('Clear filter clears and applies', () => {
+      render();
+      loaded();
+      type('id > 1');
+      press('Enter');
+      loaded();
+      act(() => button('Clear filter')!.click());
+      expect(tableOf()).toEqual({});
+      expect(input().value).toBe('');
+    });
+
+    it('a header click sorts on the server and keeps the filter', () => {
+      render();
+      loaded();
+      type('id > 1');
+      press('Enter');
+      loaded();
+      const head = () => container.querySelector<HTMLElement>('.argus-db-grid-head')!;
+      act(() => head().click());
+      expect(tableOf()).toEqual({ filter: 'id > 1', orderBy: { column: 'id', dir: 'asc' } });
+      loaded();
+      expect(head().getAttribute('aria-sort')).toBe('ascending');
+      act(() => head().click());
+      expect(tableOf()).toEqual({ filter: 'id > 1', orderBy: { column: 'id', dir: 'desc' } });
+      loaded();
+      act(() => head().click());
+      expect(tableOf()).toEqual({ filter: 'id > 1' });
+    });
+
+    it('the field shows the applied filter again after a remount', () => {
+      render();
+      loaded();
+      type('id > 1');
+      press('Enter');
+      loaded();
+      unmount();
+      render();
+      expect(input().value).toBe('id > 1');
+      expect(button('Clear filter')).toBeDefined();
+    });
+  });
+
   it('shows the rows with Load more once they arrive', () => {
     render();
     ack({ ok: true });
@@ -170,6 +265,28 @@ describe('TableTab', () => {
       act(() => button('Refresh')!.click());
       act(() => sheetButton('Discard changes').click());
       expect(runCalls()).toHaveLength(2);
+      expect(edits.isDisposed()).toBe(true);
+    });
+
+    it('a filter or a sort with pending changes asks first; Cancel runs nothing', () => {
+      const edits = withEdits();
+      const input = container.querySelector<HTMLInputElement>('input.argus-db-filter-input')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'id > 1');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+      expect(sheet()!.textContent).toContain('Discard 1 change?');
+      act(() => sheetButton('Cancel').click());
+      act(() => container.querySelector<HTMLElement>('.argus-db-grid-head')!.click());
+      expect(sheet()).not.toBeNull();
+      act(() => sheetButton('Cancel').click());
+      expect(runCalls()).toHaveLength(1);
+      expect(edits.getSnapshot().pending.added).toHaveLength(1);
+      act(() => container.querySelector<HTMLElement>('.argus-db-grid-head')!.click());
+      act(() => sheetButton('Discard changes').click());
+      expect(runCalls()).toHaveLength(2);
+      expect((lastRun()[1] as { table?: unknown }).table).toEqual({ orderBy: { column: 'id', dir: 'asc' } });
       expect(edits.isDisposed()).toBe(true);
     });
 
