@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  splitSql, statementAt, runLimitError, rerunsSafely, utf8Bytes, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_BYTES, RUN_STATEMENTS_MAX_BYTES,
+  splitSql, parseScript, delimiterAt, statementAt, runLimitError, rerunsSafely, utf8Bytes, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_BYTES, RUN_STATEMENTS_MAX_BYTES,
 } from './sqlStatements.js';
 
 const sqls = (text: string) => splitSql(text).map((s) => s.sql);
@@ -169,5 +169,93 @@ describe('rerunsSafely: only a statement that starts as a read runs again after 
       // An executable comment may hold anything: it isn't stripped.
       '/*!50000 CALL p() */ SELECT 1', '/*+ hint */ SELECT 1', '--x\nSELECT 1', '/* unterminated SELECT 1', '', '   ',
     ]) expect(rerunsSafely(sql), sql).toBe(false);
+  });
+});
+
+describe('DELIMITER', () => {
+  const PROC = 'CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND';
+
+  it('makes a procedure one statement, in either case', () => {
+    const text = `DELIMITER $$\n${PROC}$$\nDELIMITER ;\nCALL p();`;
+    expect(sqls(text)).toEqual([PROC, 'CALL p()']);
+    expect(sqls(text.replace('DELIMITER $$', 'delimiter //').replace('END$$', 'END//'))).toEqual([PROC, 'CALL p()']);
+  });
+
+  it('handles CRLF and indentation', () => {
+    expect(sqls('  DELIMITER $$\r\nSELECT 1$$\r\nSELECT 2$$')).toEqual(['SELECT 1', 'SELECT 2']);
+  });
+
+  it('is not a command mid-statement, in a string, in a comment or after a ; on its line', () => {
+    expect(sqls('SELECT 1\nDELIMITER $$')).toEqual(['SELECT 1\nDELIMITER $$']);
+    expect(sqls("SELECT '\nDELIMITER $$\n'; SELECT 2")).toEqual(["SELECT '\nDELIMITER $$\n'", 'SELECT 2']);
+    expect(sqls('/*\nDELIMITER $$\n*/ SELECT 1; SELECT 2')).toEqual(['/*\nDELIMITER $$\n*/ SELECT 1', 'SELECT 2']);
+    expect(sqls('SELECT 1; DELIMITER $$')).toEqual(['SELECT 1', 'DELIMITER $$']);
+    expect(sqls('DELIMITERS $$\nSELECT 1;')).toEqual(['DELIMITERS $$\nSELECT 1']);
+  });
+
+  it('a delimiter inside a quote or a comment does not end a statement; ; does not split under $$', () => {
+    expect(sqls("DELIMITER $$\nSELECT '$$'; SELECT 1 /* $$ */ -- $$\n, 2$$ SELECT 3$$")).toEqual([
+      "SELECT '$$'; SELECT 1 /* $$ */ -- $$\n, 2", 'SELECT 3',
+    ]);
+  });
+
+  it('the delimiter wins over #', () => {
+    expect(sqls('DELIMITER #\nSELECT 1#SELECT 2#')).toEqual(['SELECT 1', 'SELECT 2']);
+  });
+
+  it('refuses a malformed line with the exact copy, line and offsets', () => {
+    const cases: [string, string][] = [
+      ["DELIMITER '$$'", 'Line 2: a delimiter can’t contain a quote, backtick or backslash.'],
+      ['DELIMITER `x`', 'Line 2: a delimiter can’t contain a quote, backtick or backslash.'],
+      ['DELIMITER a\\b', 'Line 2: a delimiter can’t contain a quote, backtick or backslash.'],
+      ['DELIMITER', 'Line 2: DELIMITER needs a delimiter after it, such as $$.'],
+      ['DELIMITER $$ -- note', 'Line 2: put nothing after the delimiter on its line.'],
+    ];
+    for (const [line, message] of cases) {
+      const text = `SELECT 1;\n${line}\r\nSELECT 2;`;
+      const { spans, problem } = parseScript(text);
+      expect(spans.map((s) => s.sql)).toEqual(['SELECT 1']);
+      expect(problem).toEqual({ start: 10, end: 10 + line.length, line: 2, message });
+    }
+    const { spans, problem } = parseScript('SELECT 1;\nDELIMITER "x"\nSELECT 2;');
+    expect(spans.map((s) => s.sql)).toEqual(['SELECT 1']);
+    expect(problem?.line).toBe(2);
+  });
+
+  it('has no problem for a clean script', () => {
+    expect(parseScript('SELECT 1; SELECT 2').problem).toBeNull();
+  });
+
+  it('runs in the backslash fallback reading too', () => {
+    expect(sqls("SELECT 'C:\\';\nDELIMITER $$\nSELECT 2$$")).toEqual(["SELECT 'C:\\'", 'SELECT 2']);
+  });
+
+  it('splitSql takes the delimiter in effect at the start', () => {
+    expect(splitSql('SELECT 1$$ SELECT 2$$', '$$').map((s) => s.sql)).toEqual(['SELECT 1', 'SELECT 2']);
+  });
+
+  const text = `SELECT 0;\nDELIMITER $$\n${PROC}$$\nDELIMITER ;\nCALL p();`;
+  it('statementAt returns the whole procedure for a cursor inside it', () => {
+    expect(statementAt(text, text.indexOf('SELECT 2'))?.sql).toBe(PROC);
+  });
+
+  it('statementAt on a DELIMITER line returns the statement before it', () => {
+    expect(statementAt(text, text.indexOf('DELIMITER $$') + 3)?.sql).toBe('SELECT 0');
+  });
+
+  it('statementAt is null at or after a refused line', () => {
+    const bad = 'SELECT 1;\nDELIMITER "x"\nSELECT 2;';
+    expect(statementAt(bad, 3)?.sql).toBe('SELECT 1');
+    expect(statementAt(bad, bad.indexOf('DELIMITER'))).toBeNull();
+    expect(statementAt(bad, bad.length)).toBeNull();
+  });
+
+  it('delimiterAt follows the DELIMITER lines', () => {
+    expect(delimiterAt(text, 0)).toBe(';');
+    expect(delimiterAt(text, text.indexOf('SELECT 2'))).toBe('$$');
+    expect(delimiterAt(text, text.indexOf('CALL'))).toBe(';');
+    const bad = 'SELECT 1;\nDELIMITER "x"\nSELECT 2;';
+    expect(delimiterAt(bad, 2)).toBe(';');
+    expect(delimiterAt(bad, bad.length)).toBeNull();
   });
 });

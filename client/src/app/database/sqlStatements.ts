@@ -1,5 +1,5 @@
 /*
- * Databases beta: splitting a console's text into statements (MySQL dialect, no DELIMITER).
+ * Databases beta: splitting a console's text into statements (MySQL dialect, with DELIMITER).
  *
  * The server runs one statement per call (`multipleStatements: false`) and classifies each on
  * its own, so splitting is a client convenience, not a safety boundary. It follows MySQL's
@@ -14,6 +14,11 @@
  *   comment (`/*!`, `/*M!`, `/*+`) is skipped for `;` but counts as code, so a statement made
  *   only of one is kept.
  * Statements that hold nothing but whitespace and comments are dropped.
+ * - A `DELIMITER x` line (case-insensitive) changes the terminator from there on, like the mysql
+ *   client. It is a command only where a statement may start and alone on its line (spaces / tabs
+ *   before it, nothing but the word after); it is never a statement and never sent. The delimiter
+ *   is checked before comments (`DELIMITER #` wins over `#`). A malformed one is refused:
+ *   `parseScript` reports it as `problem` and drops everything after it.
  */
 
 /** Same values as server/src/services/db/limits.ts (scripts/check-dep-sync.mjs keeps them in sync). */
@@ -39,15 +44,66 @@ function dashComment(text: string, i: number): boolean {
   return text[i] === '-' && text[i + 1] === '-' && (i + 2 >= text.length || text[i + 2] <= ' ');
 }
 
-interface Scan { spans: SqlSpan[]; unterminated: boolean }
+/** The refused DELIMITER line: offsets into the text, 1-based line, the inline copy. */
+export interface DelimiterProblem { start: number; end: number; line: number; message: string }
+export interface SqlScript { spans: SqlSpan[]; problem: DelimiterProblem | null }
 
-function scan(text: string, backslash: boolean): Scan {
+interface Scan extends SqlScript {
+  unterminated: boolean;
+  /** Each accepted DELIMITER line: where it ends and the terminator in effect from there on. */
+  changes: { end: number; delimiter: string }[];
+}
+
+const KEYWORD = 'delimiter';
+
+/**
+ * A `DELIMITER` command at `i`: only where a statement may start (the caller checks the segment
+ * holds nothing but whitespace and comments) and only with nothing but spaces / tabs before it on
+ * its line. Returns null when `i` is not one; otherwise the line's end (before `\r\n`) and either
+ * the new terminator or the refusal copy.
+ */
+function delimiterCommand(
+  text: string, i: number,
+): { lineEnd: number; next: number; delimiter?: string; problem?: string } | null {
+  if (text.slice(i, i + KEYWORD.length).toLowerCase() !== KEYWORD) return null;
+  const after = text[i + KEYWORD.length];
+  if (after !== undefined && after > ' ') return null;
+  let k = i;
+  while (k > 0 && (text[k - 1] === ' ' || text[k - 1] === '\t')) k--;
+  if (k > 0 && text[k - 1] !== '\n') return null;
+
+  const nl = text.indexOf('\n', i);
+  const next = nl < 0 ? text.length : nl;
+  const lineEnd = next > i && text[next - 1] === '\r' ? next - 1 : next;
+  let j = i + KEYWORD.length;
+  while (text[j] === ' ' || text[j] === '\t') j++;
+  let w = j;
+  while (w < text.length && text[w] > ' ') w++;
+  const word = text.slice(j, w);
+  let rest = w;
+  while (rest < next && text[rest] <= ' ') rest++;
+  if (word === '') return { lineEnd, next, problem: 'needs' };
+  if (/['"`\\]/.test(word)) return { lineEnd, next, problem: 'chars' };
+  if (rest < next) return { lineEnd, next, problem: 'trailing' };
+  return { lineEnd, next, delimiter: word };
+}
+
+const PROBLEM_COPY = {
+  chars: 'a delimiter can\u2019t contain a quote, backtick or backslash.',
+  needs: 'DELIMITER needs a delimiter after it, such as $$.',
+  trailing: 'put nothing after the delimiter on its line.',
+} as const;
+
+function scan(text: string, backslash: boolean, initialDelimiter: string): Scan {
   const spans: SqlSpan[] = [];
+  const changes: Scan['changes'] = [];
   const n = text.length;
+  let delimiter = initialDelimiter;
   let segStart = 0;
   /** The segment holds something other than whitespace and comments. */
   let hasCode = false;
   let unterminated = false;
+  let problem: DelimiterProblem | null = null;
 
   const close = (end: number) => {
     if (hasCode) {
@@ -63,6 +119,27 @@ function scan(text: string, backslash: boolean): Scan {
   let i = 0;
   while (i < n) {
     const c = text[i];
+    if (!hasCode && (c === 'd' || c === 'D')) {
+      const cmd = delimiterCommand(text, i);
+      if (cmd) {
+        if (cmd.delimiter === undefined) {
+          let start = i;
+          while (start > 0 && text[start - 1] !== '\n') start--;
+          let line = 1;
+          for (let k = text.indexOf('\n'); k >= 0 && k < i; k = text.indexOf('\n', k + 1)) line++;
+          problem = {
+            start, end: cmd.lineEnd, line,
+            message: `Line ${line}: ${PROBLEM_COPY[cmd.problem as keyof typeof PROBLEM_COPY]}`,
+          };
+          break;
+        }
+        delimiter = cmd.delimiter;
+        changes.push({ end: cmd.next, delimiter });
+        i = cmd.next;
+        segStart = i;
+        continue;
+      }
+    }
     if (c === "'" || c === '"' || c === '`') {
       hasCode = true;
       const escapes = backslash && c !== '`';
@@ -82,6 +159,12 @@ function scan(text: string, backslash: boolean): Scan {
       i = j + 1;
       continue;
     }
+    if (text.startsWith(delimiter, i)) {
+      close(i);
+      i += delimiter.length;
+      segStart = i;
+      continue;
+    }
     if (c === '#' || dashComment(text, i)) {
       const nl = text.indexOf('\n', i);
       i = nl < 0 ? n : nl;
@@ -95,33 +178,40 @@ function scan(text: string, backslash: boolean): Scan {
       i = end < 0 ? n : end + 2;
       continue;
     }
-    if (c === ';') {
-      close(i);
-      segStart = i + 1;
-      i++;
-      continue;
-    }
     if (!isSpace(c)) hasCode = true;
     i++;
   }
-  close(n);
-  return { spans, unterminated };
+  if (!problem) close(n);
+  return { spans, problem, unterminated, changes };
 }
 
-export function splitSql(text: string): SqlSpan[] {
-  const byDefault = scan(text, true);
-  if (!byDefault.unterminated) return byDefault.spans;
-  const noBackslash = scan(text, false);
-  return noBackslash.unterminated ? byDefault.spans : noBackslash.spans;
+/** Splits like the console runs: `delimiter` is the terminator in effect at the start of `text`. */
+function parse(text: string, delimiter: string): Scan {
+  const byDefault = scan(text, true, delimiter);
+  if (!byDefault.unterminated) return byDefault;
+  const noBackslash = scan(text, false, delimiter);
+  return noBackslash.unterminated ? byDefault : noBackslash;
+}
+
+/** Spans plus the refused DELIMITER line, if any (spans after it are dropped). */
+export function parseScript(text: string, delimiter = ';'): SqlScript {
+  const { spans, problem } = parse(text, delimiter);
+  return { spans, problem };
+}
+
+export function splitSql(text: string, delimiter = ';'): SqlSpan[] {
+  return parse(text, delimiter).spans;
 }
 
 /**
  * The statement to run for a cursor at `offset`: the last one that starts at or before it (so
  * the cursor right after a `;` or on the blank lines below still runs that statement), or the
- * first one when the cursor is above every statement. Null when there is none.
+ * first one when the cursor is above every statement. Null when there is none, and at or after
+ * a refused DELIMITER line.
  */
 export function statementAt(text: string, offset: number): SqlSpan | null {
-  const spans = splitSql(text);
+  const { spans, problem } = parse(text, ';');
+  if (problem && offset >= problem.start) return null;
   if (spans.length === 0) return null;
   let pick = spans[0];
   for (const s of spans) {
@@ -129,6 +219,18 @@ export function statementAt(text: string, offset: number): SqlSpan | null {
     pick = s;
   }
   return pick;
+}
+
+/** The terminator in effect at `offset` (after every DELIMITER line before it); null at or after a refused line. */
+export function delimiterAt(text: string, offset: number): string | null {
+  const { problem, changes } = parse(text, ';');
+  if (problem && offset >= problem.start) return null;
+  let delimiter = ';';
+  for (const c of changes) {
+    if (c.end > offset) break;
+    delimiter = c.delimiter;
+  }
+  return delimiter;
 }
 
 /** The server's refusal for a run past its limits, word for word, or null when it fits. */
