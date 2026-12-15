@@ -806,6 +806,11 @@ export async function startServer(): Promise<void> {
 // createDbWiring's quit), all under one 5 s deadline. Each step logs its own failure, so none holds up quit.
 const closeDbConnections = (): Promise<void> => dbWiring.quit();
 
+/** Console transactions still open, for Electron's quit and window-close dialogs; [] while the beta is off (F16, in the wiring). */
+export function getOpenDbTransactions(): { dataSourceName: string; windowId: string | null }[] {
+  return dbWiring.openTransactions();
+}
+
 export async function shutdownServer(): Promise<void> {
   updateService.stop();
   // Database pools close alongside the sessions, not before them; a failing close never holds up the sessions.

@@ -28,6 +28,7 @@ import {
 import { buildCaskCurrentCheck, buildPhase1Script, buildPhase2Script } from './brewUpdate.js';
 import { decideQuitConfirmation } from './quitPolicy.js';
 import type { QuitSummary } from './quitPolicy.js';
+import { quitTxPrompt, windowCloseTxPrompt, type OpenDbTx } from './dbTxPrompt.js';
 import {
   createAppWindow, destroyAppWindow, focusAppWindow, getAppWindow, getMainWindow,
   getFocusedWindowId, setKeyOverlayOwners, showWindow, saveAllWindowStates, setSecondaryCloseHandler,
@@ -485,6 +486,7 @@ let setConfirmExitOnQuit: ((v: boolean) => Promise<void>) | null = null;
 let getConfirmQuitDirectSessions: (() => boolean) | null = null;
 let setConfirmQuitDirectSessions: ((v: boolean) => Promise<void>) | null = null;
 let getActiveSessionSummaries: (() => QuitSummary[]) | null = null;
+let getOpenDbTransactions: (() => OpenDbTx[]) | null = null;
 
 // Window-registry entry points, captured from the in-process server in main().
 interface WindowRegistryStateLike {
@@ -1327,6 +1329,7 @@ async function main() {
   getConfirmQuitDirectSessions = server.getConfirmQuitDirectSessions as () => boolean;
   setConfirmQuitDirectSessions = server.setConfirmQuitDirectSessions as (v: boolean) => Promise<void>;
   getActiveSessionSummaries = server.getActiveSessionSummaries as () => QuitSummary[];
+  getOpenDbTransactions = server.getOpenDbTransactions as () => OpenDbTx[];
 
   hostCreateWindowFn = server.hostCreateWindow as () => Promise<void>;
   hostDeleteWindowFn = server.hostDeleteWindow as (id: string) => Promise<void>;
@@ -1340,13 +1343,19 @@ async function main() {
   });
   // Secondary red-button close → server deletes the record (sessions merge back
   // to main) → onClose hook destroys the BrowserWindow.
-  setSecondaryCloseHandler((id) => { void hostDeleteWindowFn?.(id).catch(console.error); });
+  // An open console transaction in the window asks first (a reminder: closing ends no transaction).
+  setSecondaryCloseHandler((id) => {
+    void confirmWindowClose(id)
+      .then((go) => (go ? hostDeleteWindowFn?.(id) : undefined))
+      .catch(console.error);
+  });
   // Main red-button close → server promotes the oldest surviving window
   // (its BrowserWindow is adopted as the new main); with no other windows,
   // fall back to hide-and-keep-alive.
   const hostCloseMainRequestFn = server.hostCloseMainRequest as () => Promise<string | null>;
   setMainCloseHandler(() => {
     void (async () => {
+      if (!(await confirmWindowClose('main'))) return;
       const promotedId = await hostCloseMainRequestFn();
       if (!promotedId) {
         hideMainWindow();
@@ -1738,11 +1747,65 @@ function showQuitDialog(opts: Electron.MessageBoxOptions) {
   return dialog.showMessageBox(opts);
 }
 
+/** Open console transactions; a failing lookup never holds up quit or a window close. */
+function openDbTransactions(): OpenDbTx[] {
+  try {
+    return getOpenDbTransactions?.() ?? [];
+  } catch (err) {
+    console.error('[db] listing open transactions failed:', err);
+    return [];
+  }
+}
+
+// Windows whose open-transaction sheet is up: a second close while it shows asks nothing more.
+const windowCloseAsking = new Set<string>();
+
+/**
+ * Closing a window whose consoles hold open transactions: a sheet on that window reminds that
+ * they stay open (closing a window ends no transaction). True to go on with the close.
+ */
+async function confirmWindowClose(windowId: string): Promise<boolean> {
+  const opts = windowCloseTxPrompt(openDbTransactions(), windowId);
+  if (!opts) return true;
+  if (windowCloseAsking.has(windowId)) return false;
+  const win = getAppWindow(windowId);
+  windowCloseAsking.add(windowId);
+  try {
+    const r = win && !win.isDestroyed() ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+    if (r.response !== 1) return false;
+    // The window may have gone, or been promoted to main, while the sheet was up.
+    return !win || (!win.isDestroyed() && windowIdOf(win.webContents) === windowId);
+  } finally {
+    windowCloseAsking.delete(windowId);
+  }
+}
+
 let quitting = false;
+// A quit dialog is up: another ⌘Q meanwhile shows no second one.
+let quitAsking = false;
 app.on('before-quit', (e) => {
   if (quitting) return;
   e.preventDefault();
+  if (quitAsking) return;
 
+  // Open console transactions ask first: Cancel keeps the app before any other dialog.
+  const txOpts = quitTxPrompt(openDbTransactions());
+  if (!txOpts) {
+    askAboutSessionsAndQuit();
+    return;
+  }
+  quitAsking = true;
+  showQuitDialog(txOpts)
+    .then((r) => {
+      quitAsking = false;
+      if (r.response === 0) return; // Cancel — stay open, transactions untouched.
+      askAboutSessionsAndQuit();
+    })
+    .catch((err) => { quitAsking = false; console.error(err); askAboutSessionsAndQuit(); });
+});
+
+/** The session confirmations (stop-all / direct), then shutdown and quit. */
+function askAboutSessionsAndQuit(): void {
   // "Quit & Stop All" (explicit menu item) sets the flag; the Confirmations setting
   // makes plain Cmd+Q terminate everything too. Either one means stop-all.
   const explicitStopAll = getStopAllOnQuit();
@@ -1808,13 +1871,15 @@ app.on('before-quit', (e) => {
       checkboxLabel: "Don't ask again",
       checkboxChecked: false,
     };
+    quitAsking = true;
     showQuitDialog(opts)
       .then((r) => {
+        quitAsking = false;
         if (r.response === 0) return; // Cancel — stay open, sessions untouched.
         if (r.checkboxChecked) setConfirmExitOnQuit?.(false).catch(console.error);
         proceed();
       })
-      .catch((err) => { console.error(err); proceed(); });
+      .catch((err) => { quitAsking = false; console.error(err); proceed(); });
     return;
   }
 
@@ -1833,15 +1898,17 @@ app.on('before-quit', (e) => {
       checkboxLabel: "Don't ask again",
       checkboxChecked: false,
     };
+    quitAsking = true;
     showQuitDialog(opts)
       .then((r) => {
+        quitAsking = false;
         if (r.response === 0) return; // Cancel — stay open, sessions untouched.
         if (r.checkboxChecked) setConfirmQuitDirectSessions?.(false).catch(console.error);
         proceed();
       })
-      .catch((err) => { console.error(err); proceed(); });
+      .catch((err) => { quitAsking = false; console.error(err); proceed(); });
     return;
   }
 
   proceed();
-});
+}

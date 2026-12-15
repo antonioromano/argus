@@ -97,6 +97,11 @@ export function createDbWiring(deps: DbWiringDeps): {
   quit: (deadlineMs?: number) => Promise<void>;
   /** `db:changed` for a data source create / update / delete; gated like the rest. */
   notifyChanged: () => void;
+  /**
+   * Every console transaction still open, for the quit and window-close dialogs: its source's name
+   * and owning window (null when unowned or the window is gone, F10). Empty while the beta is off (F16).
+   */
+  openTransactions: () => { dataSourceName: string; windowId: string | null }[];
 } {
   const changed = () => { if (deps.isEnabled()) deps.emitChanged(); };
   // A tunnel whose one reconnect failed leaves its holders with errors until they close: close
@@ -268,5 +273,18 @@ export function createDbWiring(deps: DbWiringDeps): {
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await closeAll();
   };
-  return { connections, tabs, consoleText, history, consoles, exports, changes, agent, tunnels, applyBeta, closeAll, quit, notifyChanged: changed };
+  // The live name and owner first, the snapshot taken when it opened after a delete or tab close (F9).
+  const openTransactions = (): { dataSourceName: string; windowId: string | null }[] => {
+    if (!deps.isEnabled()) return [];
+    const out: { dataSourceName: string; windowId: string | null }[] = [];
+    for (const { tabId, dataSourceId } of consoles.openTransactions()) {
+      const opened = txOpenedOn.get(tabId);
+      const dataSourceName = deps.dataSource(dataSourceId)?.name ?? opened?.dataSourceName;
+      if (dataSourceName === undefined) continue;
+      const owner = consoleText.ownerOf(tabId) ?? opened?.windowId;
+      out.push({ dataSourceName, windowId: owner !== undefined && deps.isLiveWindow(owner) ? owner : null });
+    }
+    return out;
+  };
+  return { connections, tabs, consoleText, history, consoles, exports, changes, agent, tunnels, applyBeta, closeAll, quit, notifyChanged: changed, openTransactions };
 }

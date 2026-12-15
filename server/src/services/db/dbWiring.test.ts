@@ -828,3 +828,45 @@ test('wiring: quit and beta off close the consoles quietly (no lost toast)', asy
   await h.w.applyBeta();
   assert.deepEqual(calls, [{ quiet: true }, { quiet: true }]);
 });
+
+// ---- open transactions for the quit / window-close dialogs (Task 13) ----
+
+test('wiring: openTransactions names each open transaction and its owner; no owner or a closed window → null (F10)', async () => {
+  const h = harness();
+  h.sources.set('ds2', { id: 'ds2', name: 'Two', color: 'none', readOnly: false });
+  const owned = await consoleTab(h);
+  const unowned = await consoleTab(h);
+  const gone = await consoleTab(h);
+  h.w.consoleText.claim(owned, 'w1');
+  h.w.consoleText.claim(gone, 'w-closed');
+  h.w.consoles.openTransactions = () => [
+    { tabId: owned, dataSourceId: 'ds1', since: 1 },
+    { tabId: unowned, dataSourceId: 'ds2', since: 2 },
+    { tabId: gone, dataSourceId: 'ds1', since: 3 },
+  ];
+  assert.deepEqual(h.w.openTransactions(), [
+    { dataSourceName: 'One', windowId: 'w1' },
+    { dataSourceName: 'Two', windowId: null },
+    { dataSourceName: 'One', windowId: null },
+  ]);
+});
+
+test('wiring: openTransactions falls back to the name and owner taken when the transaction opened (F9)', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoleText.claim(tabId, 'w1');
+  txDeps(h).onTxState(tabId, OPEN);
+  h.sources.delete('ds1');
+  await h.w.consoleText.remove(tabId);
+  h.w.consoles.openTransactions = () => [{ tabId, dataSourceId: 'ds1', since: 1 }];
+  assert.deepEqual(h.w.openTransactions(), [{ dataSourceName: 'One', windowId: 'w1' }]);
+});
+
+test('wiring: openTransactions is empty while the beta is off (F16)', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoles.openTransactions = () => [{ tabId, dataSourceId: 'ds1', since: 1 }];
+  assert.equal(h.w.openTransactions().length, 1);
+  h.setEnabled(false);
+  assert.deepEqual(h.w.openTransactions(), []);
+});
