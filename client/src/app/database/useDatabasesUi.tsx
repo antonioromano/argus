@@ -204,9 +204,10 @@ export function useDatabasesUi(
     if (!enabled) return;
     // A console write or DDL (an `ok` statement) may change a table's primary key: its source's
     // tree forgets the table details, so Copy as SQL UPDATE describes the table again.
-    const r = new DbRunRegistry(socket, windowId, (tabId) => {
-      const tab = tabsRef.current.find((t) => t.id === tabId);
-      if (tab) stores.current.get(tab.dataSourceId)?.forgetTables();
+    // A grid Submit names its data source itself: its tab may be closed by the time it applies.
+    const r = new DbRunRegistry(socket, windowId, (tabId, dataSourceId) => {
+      const id = dataSourceId ?? tabsRef.current.find((t) => t.id === tabId)?.dataSourceId;
+      if (id) stores.current.get(id)?.forgetTables();
     });
     setRegistry(r);
     // Closing the window cancels what its tabs are running.
@@ -444,6 +445,7 @@ export function useDatabasesUi(
         treeStore={storeOf(activeDs.id)}
         // storeFor in render only looks up (or creates once) a tab's store; dropRuns frees it.
         storeFor={(tabId) => registry.storeFor(tabId)}
+        editsFor={(tabId, runId, index, dataSourceId) => registry.editsFor(tabId, runId, index, dataSourceId)}
         owners={owners}
         windowId={windowId}
         onSelectTab={(t) => showDatabase(t.id)}

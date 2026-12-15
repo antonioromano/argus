@@ -9,15 +9,16 @@ import { contributedCommands } from '../../commands/registry.js';
 import { SchemaTreeStore, tableKey, type SchemaTreeState, type TreeLoad } from './schemaTreeStore.js';
 import type { DataSourceView, DbTableDetail } from '@argus/shared';
 import { dbExports } from './exportTracker.js';
+import { EditStore } from './editStore.js';
 
 const mocks = vi.hoisted(() => ({
-  fetchCell: vi.fn(), toastError: vi.fn(), pushToast: vi.fn(),
+  fetchCell: vi.fn(), toastError: vi.fn(), pushToast: vi.fn(), describeTable: vi.fn(), submitChanges: vi.fn(),
   startExport: vi.fn(), getExport: vi.fn(), cancelExport: vi.fn(), revealExport: vi.fn(),
 }));
 vi.mock('../../services/api.js', async (orig) => ({
   ...(await orig<typeof import('../../services/api.js')>()),
   api: {
-    fetchDbCell: mocks.fetchCell, startDbExport: mocks.startExport, getDbExport: mocks.getExport,
+    fetchDbCell: mocks.fetchCell, describeDbTable: mocks.describeTable, submitDbChanges: mocks.submitChanges, startDbExport: mocks.startExport, getDbExport: mocks.getExport,
     cancelDbExport: mocks.cancelExport, revealDbExport: mocks.revealExport,
   },
 }));
@@ -63,6 +64,8 @@ beforeEach(() => {
   mocks.fetchCell.mockReset();
   mocks.toastError.mockReset();
   mocks.pushToast.mockReset();
+  mocks.describeTable.mockReset();
+  mocks.submitChanges.mockReset();
   mocks.startExport.mockReset();
   mocks.getExport.mockReset();
   mocks.cancelExport.mockReset().mockResolvedValue(undefined);
@@ -758,5 +761,144 @@ describe('ResultsPanel export', () => {
     expect(cmd.title).toBe('Export results…');
     act(() => cmd.run());
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+});
+
+describe('ResultsPanel editing', () => {
+  const cols = [colDef('id', { primaryKey: true, numeric: true, type: 'INT' }), colDef('name')];
+  const tableDetail: DbTableDetail = {
+    columns: [
+      { name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: true },
+      { name: 'name', type: 'varchar(20)', nullable: true, primaryKey: false, defaultValue: null, generated: false, autoIncrement: false },
+    ],
+    indexes: [], foreignKeys: [], engine: 'InnoDB',
+  };
+  const rowsRun = () => fakeStore(run([result(0, { columns: cols, rows: [[1, 'a'], [2, 'b']] })]));
+  function renderEditable(opts: { ds?: DataSourceView; visible?: boolean; store?: ReturnType<typeof fakeStore> } = {}) {
+    const edits = new EditStore();
+    const reload = vi.fn();
+    const storeFor = vi.fn(() => edits);
+    const store = opts.store ?? rowsRun();
+    act(() => root.render(
+      <ResultsPanel dataSource={opts.ds ?? dataSource()} store={store as unknown as RunStore} visible={opts.visible} edit={{ storeFor, reload }} />,
+    ));
+    return { edits, reload, storeFor, store };
+  }
+  const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+  const command = (id: string) => contributedCommands().find((c) => c.id === id);
+  const bar = () => container.querySelector('[data-testid="db-edit-bar"]');
+
+  it('an editable result shows the edit bar above an editable grid', async () => {
+    mocks.describeTable.mockResolvedValue(tableDetail);
+    const { storeFor } = renderEditable();
+    await settle();
+    expect(storeFor).toHaveBeenCalledWith('r1', 0);
+    expect(mocks.describeTable).toHaveBeenCalledWith('ds1', 's', 't');
+    expect(bar()).not.toBeNull();
+    expect(bar()!.textContent).toContain('0 changes');
+    expect(container.querySelector('[role="grid"]')!.getAttribute('aria-readonly')).toBeNull();
+  });
+
+  it('a read-only data source shows the reason in a banner, no bar, and a read-only grid', async () => {
+    renderEditable({ ds: dataSource({ readOnly: true }) });
+    await settle();
+    expect(bar()).toBeNull();
+    expect(container.querySelector('[data-testid="db-edit-readonly"]')!.textContent).toBe('Read-only: this data source is read-only.');
+    expect(container.querySelector('[role="grid"]')!.getAttribute('aria-readonly')).toBe('true');
+    expect(mocks.describeTable).not.toHaveBeenCalled();
+  });
+
+  it('a failed table detail shows an inline error in place of the bar, and Retry asks again', async () => {
+    mocks.describeTable.mockRejectedValueOnce(new Error('boom')).mockResolvedValue(tableDetail);
+    renderEditable();
+    await settle();
+    expect(bar()).toBeNull();
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(container.querySelector('[role="grid"]')!.getAttribute('aria-readonly')).toBe('true');
+    act(() => button('Retry')!.click());
+    await settle();
+    expect(bar()).not.toBeNull();
+  });
+
+  it('without edit wiring a result stays as it was: no bar, no banner', () => {
+    render(rowsRun());
+    expect(bar()).toBeNull();
+    expect(container.querySelector('[data-testid="db-edit-readonly"]')).toBeNull();
+    expect(mocks.describeTable).not.toHaveBeenCalled();
+  });
+
+  it('registers the grid’s edit commands only while visible', async () => {
+    mocks.describeTable.mockResolvedValue(tableDetail);
+    const { edits } = renderEditable({ visible: false });
+    await settle();
+    expect(command('database:add-row')).toBeUndefined();
+    act(() => root.render(
+      <ResultsPanel dataSource={dataSource()} store={rowsRun() as unknown as RunStore} visible edit={{ storeFor: () => edits, reload: vi.fn() }} />,
+    ));
+    await settle();
+    for (const id of ['database:add-row', 'database:delete-rows', 'database:set-null', 'database:submit-changes', 'database:revert-changes', 'database:preview-sql']) {
+      expect(command(id), id).toBeDefined();
+    }
+    expect(command('database:add-row')!.shortcut).toBe('mod+alt+n');
+    expect(command('database:submit-changes')!.shortcut).toBe('mod+s');
+    expect(command('database:submit-changes')!.when).toBe(false);
+    act(() => command('database:add-row')!.run());
+    expect(edits.getSnapshot().pending.added).toHaveLength(1);
+    expect(bar()!.textContent).toContain('1 change');
+    expect(command('database:submit-changes')!.when).toBe(true);
+  });
+
+  it('Delete rows and Set to NULL act on the active row from the palette', async () => {
+    mocks.describeTable.mockResolvedValue(tableDetail);
+    const { edits } = renderEditable({ visible: true });
+    await settle();
+    const cells = container.querySelectorAll<HTMLElement>('[role="gridcell"]');
+    act(() => { cells[1]!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
+    act(() => command('database:set-null')!.run());
+    expect(edits.getSnapshot().pending.updates.get(0)?.get(1)).toBeNull();
+    act(() => command('database:delete-rows')!.run());
+    expect(edits.getSnapshot().pending.deleted.has(0)).toBe(true);
+  });
+
+  it('a prod Submit asks with the counts first, then sends confirmed and reloads', async () => {
+    mocks.describeTable.mockResolvedValue(tableDetail);
+    const { edits, reload } = renderEditable({ ds: dataSource({ color: 'prod', name: 'Live' }) });
+    await settle();
+    act(() => command('database:add-row')!.run());
+    act(() => button('Submit')!.click());
+    await settle();
+    expect(mocks.submitChanges).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Submit 1 change to Live?');
+    expect(document.body.textContent).toContain('1 insert in s.t. This can’t be undone.');
+    mocks.submitChanges.mockResolvedValue({ kind: 'applied', updated: 0, inserted: 1, deleted: 0 });
+    await act(async () => { button('Submit changes')!.click(); });
+    await settle();
+    expect(mocks.submitChanges.mock.calls[0]![1]).toMatchObject({ confirmed: true, changes: [{ op: 'insert', values: {} }] });
+    expect(edits.getSnapshot().pending.added).toHaveLength(0);
+    expect(reload).toHaveBeenCalledWith(expect.objectContaining({ index: 0, sql: 'SELECT 0' }));
+  });
+
+  it('Preview SQL… shows the server’s statements', async () => {
+    mocks.describeTable.mockResolvedValue(tableDetail);
+    renderEditable();
+    await settle();
+    act(() => command('database:add-row')!.run());
+    mocks.submitChanges.mockResolvedValue({ kind: 'preview', statements: ['INSERT INTO `s`.`t` () VALUES ()'] });
+    act(() => button('Preview SQL…')!.click());
+    await settle();
+    expect(mocks.submitChanges.mock.calls[0]![1]).toMatchObject({ dryRun: true });
+    expect(document.querySelector('[data-testid="db-preview-sql"]')!.textContent).toBe('INSERT INTO `s`.`t` () VALUES ();');
+  });
+
+  it('a failed Submit shows the failure in the bar and keeps the changes', async () => {
+    mocks.describeTable.mockResolvedValue(tableDetail);
+    const { edits } = renderEditable();
+    await settle();
+    act(() => command('database:add-row')!.run());
+    mocks.submitChanges.mockResolvedValue({ kind: 'failed', change: 0, error: "Field 'x' doesn't have a default value." });
+    await act(async () => { button('Submit')!.click(); });
+    await settle();
+    expect(bar()!.querySelector('[role="alert"]')!.textContent).toBe("New row 1: Field 'x' doesn't have a default value. Nothing was saved.");
+    expect(edits.getSnapshot().pending.added).toHaveLength(1);
   });
 });

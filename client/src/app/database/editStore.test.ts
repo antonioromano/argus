@@ -60,6 +60,17 @@ describe('EditStore', () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
+  it('saved after dispose still reports the write (a Submit applied after its tab closed)', () => {
+    const onSaved = vi.fn();
+    const s = new EditStore(onSaved);
+    s.update((p) => addRow(p, 'n1'));
+    s.dispose();
+    expect(s.isDisposed()).toBe(true);
+    s.saved();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(s.getSnapshot()).toEqual({ pending: NO_EDITS, submitting: false, failure: null });
+  });
+
   it('a disposed store is empty and ignores every later change', () => {
     const s = new EditStore();
     s.update((p) => addRow(p, 'n1'));

@@ -180,6 +180,8 @@ const DUPLICATED_CONSTS = [
   { name: 'EXPORT_BODY_MAX_BYTES', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/limits.ts' },
   // The export sheet refuses a delimiter with the server's own words.
   { name: 'DELIMITER_MESSAGE', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/export/writers.ts' },
+  // Grid Submit refuses past the server's limit before sending.
+  { name: 'MAX_CHANGES_PER_SUBMIT', shared: 'client/src/app/database/editModel.ts', server: 'server/src/services/db/limits.ts' },
   // Copy quotes identifiers with a copy of the server's quoteIdent.
   { name: 'MAX_IDENT_CHARS', shared: 'client/src/app/database/copyFormats.ts', server: 'server/src/services/db/classify.ts' },
   // The renderer-only Databases gate: the header the window sends and the server reads.

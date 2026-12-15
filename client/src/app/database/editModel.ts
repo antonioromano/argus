@@ -9,6 +9,12 @@ import type { Editability } from './editability.js';
  * cell can't move an edit to another row. Every update copies the maps it changes.
  */
 
+/**
+ * Most row changes in one Submit: a copy of the server's limit (server code can't be imported
+ * here), pinned by scripts/check-dep-sync.mjs. Above it Submit refuses before sending.
+ */
+export const MAX_CHANGES_PER_SUBMIT = 5000;
+
 export interface AddedRow { id: string; values: ReadonlyMap<number, DbEditValue> }
 export interface PendingEdits {
   /** data row index → column index → new value */

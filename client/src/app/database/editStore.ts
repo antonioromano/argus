@@ -57,12 +57,19 @@ export class EditStore {
 
   /**
    * A Submit was applied: the edits are now the table's rows. Resets, and reports the write so
-   * the tab's data source forgets its table details (Copy as SQL UPDATE describes them again).
+   * the tab's data source forgets its table details (Copy as SQL UPDATE describes them again);
+   * reported even after dispose.
    */
   saved(): void {
-    if (this.disposed) return;
-    this.reset();
+    // A Submit can be applied after its tab closed (the store is disposed): the write still
+    // happened, so the data source must still forget its table details.
+    if (!this.disposed) this.reset();
     this.onSaved?.();
+  }
+
+  /** The result is gone (its run was replaced, or its tab closed): edits are ignored. */
+  isDisposed(): boolean {
+    return this.disposed;
   }
 
   /** Registry: the result is gone. Empties the store (listeners see it) and ignores every later change. */

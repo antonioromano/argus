@@ -504,6 +504,17 @@ describe('DbRunRegistry edit stores', () => {
     expect(registry.editsFor('tab-a', 'r1', 0)).not.toBe(s);
   });
 
+  it('a store saved after its tab was dropped reports the write with the data source it was made for', () => {
+    const onWrite = vi.fn();
+    const r = new DbRunRegistry(socket as never, 'win-1', onWrite);
+    const s = r.editsFor('tab-a', 'r1', 0, 'ds-1');
+    s.update((p) => addRow(p, 'n1'));
+    r.drop('tab-a');
+    s.saved();
+    expect(onWrite).toHaveBeenCalledExactlyOnceWith('tab-a', 'ds-1');
+    r.dispose();
+  });
+
   it('drop of a tab with edit stores but no run store still drops them', () => {
     const s = registry.editsFor('tab-x', 'r1', 0);
     s.update((p) => addRow(p, 'n1'));
@@ -529,7 +540,7 @@ describe('DbRunRegistry edit stores', () => {
     const s = r.editsFor('tab-a', 'r1', 0);
     s.update((p) => addRow(p, 'n1'));
     s.saved();
-    expect(onWrite).toHaveBeenCalledExactlyOnceWith('tab-a');
+    expect(onWrite).toHaveBeenCalledExactlyOnceWith('tab-a', undefined);
     expect(r.pendingTabs().size).toBe(0);
     r.dispose();
   });

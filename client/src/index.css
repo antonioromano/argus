@@ -3975,6 +3975,30 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
   background: var(--material-toolbar);
 }
 .argus-db-results-viewer { flex: 0 0 36%; min-width: 0; min-height: 0; }
+/* Grid editing: the edit bar (or the read-only line, or the detail's load error) sits between
+   the toolbar and an editable grid. Its height never depends on hover. */
+.argus-db-edit-bar {
+  flex-shrink: 0;
+  min-width: 0;
+  padding: var(--s-1) var(--s-2);
+  border-bottom: var(--hairline) solid var(--line-2);
+}
+.argus-db-edit-failure { min-width: 0; flex: 0 1 auto; }
+/* Preview SQL: the server's statements, read-only, selectable. */
+.argus-db-preview-sql {
+  margin: 0;
+  max-height: 50vh;
+  overflow: auto;
+  padding: var(--s-2) var(--s-3);
+  border: var(--hairline) solid var(--line-2);
+  border-radius: var(--r-2);
+  background: var(--bg-1);
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 /* Export sheet: the Rows choice is native radios with a label and an optional hint line;
    Delimiter and Quote are one character each, so their fields stay narrow. */
 .argus-db-export-label { color: var(--fg-2); }

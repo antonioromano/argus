@@ -11,7 +11,8 @@ import { useRegisterCommands } from '../../commands/registry.js';
 import type { Command } from '../../commands/types.js';
 import { toastError } from '../../errors/toastError.js';
 import { formatCombo } from '../../keyboard/combo.js';
-import { ResultsPanel, type TableDetails } from './ResultsPanel.js';
+import { ResultsPanel, type ResultsEditing, type TableDetails } from './ResultsPanel.js';
+import type { EditStore } from './editStore.js';
 import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
 import { splitSql, statementAt } from './sqlStatements.js';
@@ -70,13 +71,20 @@ interface ConsoleTabProps {
   visible?: boolean;
   /** The data source's schema tree: Copy as SQL UPDATE reads table keys from it. */
   tree?: TableDetails;
+  /** The pending grid changes of a result of the tab's run; absent → read-only results. */
+  edits?: (runId: string, index: number) => EditStore;
 }
 
-export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = true, tree }: ConsoleTabProps) {
+export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = true, tree, edits }: ConsoleTabProps) {
   const saved = useConsoleText(tab.id, windowId, owner);
   const { text, setText, claim, flush } = saved;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const busy = state.running || state.results.some((r) => r.loadingMore);
+  // After a Submit the edited statement runs again alone (its result replaces the run's others).
+  const editing = useMemo<ResultsEditing | undefined>(
+    () => (edits ? { storeFor: edits, reload: (r) => { void store.run([r.sql]).then(reportAck); } } : undefined),
+    [edits, store],
+  );
 
   // The store must know the text the editor shows: loads included.
   useEffect(() => { store.setText(text); }, [store, text]);
@@ -209,7 +217,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
       </Row>
       <div className="argus-db-console-editor">{editor}</div>
       <div className="argus-db-console-results">
-        <ResultsPanel dataSource={dataSource} store={store} visible={visible} tree={tree} />
+        <ResultsPanel dataSource={dataSource} store={store} visible={visible} tree={tree} edit={editing} />
       </div>
       <AlertSheet
         isOpen={!!pending && visible}

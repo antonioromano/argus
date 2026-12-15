@@ -11,6 +11,7 @@ import { SchemaTree } from './SchemaTree.js';
 import { TableTab } from './TableTab.js';
 import { effectiveTls } from './dataSourceForm.js';
 import type { RunStore } from './runStore.js';
+import type { EditStore } from './editStore.js';
 import type { SchemaTreeStore } from './schemaTreeStore.js';
 
 interface DatabaseSurfaceProps {
@@ -29,6 +30,8 @@ interface DatabaseSurfaceProps {
   treeStore: SchemaTreeStore;
   /** A tab's results (the window's DbRunRegistry keeps them across tab switches). */
   storeFor: (tabId: string) => RunStore;
+  /** The pending grid changes of result `index` of a tab's run (bound to the tab's data source). */
+  editsFor: (tabId: string, runId: string, index: number, dataSourceId: string) => EditStore;
   /** The window that owns each console (workspace `owners`). */
   owners: Readonly<Record<string, string>>;
   /** This window's id. */
@@ -61,7 +64,7 @@ export type TreeMode =
  * console's body is freed. Leaving the surface unmounts them all.
  */
 export function DatabaseSurface({
-  tabs, dataSources, activeTab, pendingTabIds, dataSource, connection, treeStore, storeFor, owners, windowId,
+  tabs, dataSources, activeTab, pendingTabIds, dataSource, connection, treeStore, storeFor, editsFor, owners, windowId,
   onSelectTab, onCloseTab, onOpenTable, onNewConsole, tree = { state: 'live' },
 }: DatabaseSurfaceProps) {
   useOverlaySuppression('all');
@@ -134,7 +137,10 @@ export function DatabaseSurface({
         </aside>
         <div className="argus-db-tab-body" role="tabpanel" aria-label={activeTab.title}>
           {isTable && (
-            <TableTab key={activeTab.id} tab={activeTab} dataSource={dataSource} store={storeFor(activeTab.id)} paused={tree.state === 'idle'} tree={detailTree} />
+            <TableTab
+              key={activeTab.id} tab={activeTab} dataSource={dataSource} store={storeFor(activeTab.id)} paused={tree.state === 'idle'} tree={detailTree}
+              edits={(runId, index) => editsFor(activeTab.id, runId, index, dataSource.id)}
+            />
           )}
           {mounted.map((id) => {
             const tab = tabs.find((t) => t.id === id);
@@ -145,6 +151,7 @@ export function DatabaseSurface({
               <div key={id} className="argus-db-console-slot" data-testid="db-console-slot" data-hidden={!shown || undefined} inert={!shown || undefined}>
                 <ConsoleTab
                   tab={tab} dataSource={ds} owner={owners[id]} store={storeFor(id)} windowId={windowId} visible={shown}
+                  edits={(runId, index) => editsFor(id, runId, index, ds.id)}
                   // treeStore is the active source's tree: a console of another source gets none.
                   tree={ds.id === dataSource.id ? detailTree : undefined}
                 />

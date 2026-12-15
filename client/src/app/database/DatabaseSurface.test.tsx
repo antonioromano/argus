@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DataSourceView, DbConnectionState, DbTab } from '@argus/shared';
 import { DatabaseSurface } from './DatabaseSurface.js';
+import { EditStore } from './editStore.js';
 import { RunStore } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
 
@@ -74,6 +75,7 @@ async function render(activeId: string, connection?: DbConnectionState, list: Db
         connection={connection}
         treeStore={store()}
         storeFor={storeFor}
+        editsFor={() => new EditStore()}
         owners={{ 'Console 1': 'w2' }}
         windowId="w1"
         {...h}
@@ -222,7 +224,7 @@ describe('DatabaseSurface', () => {
       root.render(
         <DatabaseSurface
           tabs={tabs} dataSources={sources} activeTab={active} pendingTabIds={new Set()} dataSource={sources[0]} treeStore={store()}
-          storeFor={storeFor} owners={{}} windowId="w1"
+          storeFor={storeFor} editsFor={() => new EditStore()} owners={{}} windowId="w1"
           tree={{ state: 'idle', onConnect }}
           onSelectTab={vi.fn()} onCloseTab={vi.fn()} onOpenTable={vi.fn()} onNewConsole={vi.fn()}
         />,

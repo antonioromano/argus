@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { RotateCw, Unplug } from 'lucide-react';
 import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
 import { Button } from '../../components/primitives/Button.js';
@@ -6,7 +6,8 @@ import { Row, Spacer } from '../../components/primitives/Layout.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/primitives/States.js';
 import { Tooltip } from '../../components/primitives/Tooltip.js';
 import { toastError } from '../../errors/toastError.js';
-import { ResultsPanel, type TableDetails } from './ResultsPanel.js';
+import { ResultsPanel, type ResultsEditing, type TableDetails } from './ResultsPanel.js';
+import type { EditStore } from './editStore.js';
 import type { RunStore } from './runStore.js';
 
 /*
@@ -27,11 +28,13 @@ interface TableTabProps {
   paused?: boolean;
   /** The data source's schema tree: Copy as SQL UPDATE reads table keys from it. */
   tree?: TableDetails;
+  /** The pending grid changes of a result of the tab's run; absent → read-only rows. */
+  edits?: (runId: string, index: number) => EditStore;
 }
 
 const ran = (s: ReturnType<RunStore['getSnapshot']>) => s.runId !== null || s.running || s.results.length > 0;
 
-export function TableTab({ tab, dataSource, store, paused = false, tree }: TableTabProps) {
+export function TableTab({ tab, dataSource, store, paused = false, tree, edits }: TableTabProps) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const busy = state.running || state.results.some((r) => r.loadingMore);
   /** Why the last run was refused, shown while there are no rows to show instead. */
@@ -53,10 +56,16 @@ export function TableTab({ tab, dataSource, store, paused = false, tree }: Table
     start();
   }, [store, paused, start]);
 
+  // After a Submit the page query runs again, so the rows are the table's as saved.
+  const editing = useMemo<ResultsEditing | undefined>(
+    () => (edits ? { storeFor: edits, reload: () => start() } : undefined),
+    [edits, start],
+  );
+
   const error = refused?.store === store ? refused.message : null;
   let body;
   if (state.results.length > 0 || state.running) {
-    body = <ResultsPanel dataSource={dataSource} store={store} tree={tree} />;
+    body = <ResultsPanel dataSource={dataSource} store={store} tree={tree} edit={editing} />;
   } else if (error !== null) {
     body = <ErrorState title="Couldn’t load the rows" detail={error} onRetry={load} />;
   } else if (paused) {

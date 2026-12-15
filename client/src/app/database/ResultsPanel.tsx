@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, ChevronDown, ClipboardCopy, Download, Rows3 } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ClipboardCopy, Download, Eye, Plus, Rows3, Send, Trash2, Undo2 } from 'lucide-react';
 import type { DataSourceView, DbExportRequest, DbResultColumn, DbTableDetail } from '@argus/shared';
 import { api } from '../../services/api.js';
 import { toastError } from '../../errors/toastError.js';
 import { AlertSheet } from '../../components/primitives/AlertSheet.js';
 import { Button } from '../../components/primitives/Button.js';
 import { ContextMenu, type ContextMenuEntry } from '../../components/primitives/ContextMenu.js';
-import { EmptyState, LoadingState } from '../../components/primitives/States.js';
+import { EmptyState, InlineErrorState, LoadingState } from '../../components/primitives/States.js';
 import { Row, Spacer, Stack, Text } from '../../components/primitives/Layout.js';
 import { pushToast } from '../../components/primitives/Toast.js';
 import { useRegisterCommands } from '../../commands/registry.js';
 import type { Command } from '../../commands/types.js';
 import { CellViewer } from './CellViewer.js';
 import { ExportSheet } from './ExportSheet.js';
-import { ResultGrid } from './ResultGrid.js';
+import { ResultGrid, type GridEditActions } from './ResultGrid.js';
+import { GridEditBar } from './GridEditBar.js';
+import { PreviewSqlSheet } from './PreviewSqlSheet.js';
+import type { EditStore } from './editStore.js';
+import { confirmCopy, useGridEdits, type LongEdit } from './useGridEdits.js';
 import { copyCells, copyTextNow, selectedData, type CopyCellsInput } from './copyCells.js';
 import { canCopyAsUpdate, columnNames, formatCopy, notCopiedAsUpdate, PRIMARY_KEY_NOT_LOADED, type CopyFormat, type UpdatePlan } from './copyFormats.js';
 import { fullValueRequest } from './fullValue.js';
@@ -54,25 +58,43 @@ function tabLabel(r: StatementResult, i: number): string {
 
 /** The open cell: which result, and where in its (unsorted) rows. */
 interface Open { runId: string | null; index: number; row: number; col: number }
+/** A long value being edited in the cell viewer, for one result. */
+interface OpenEdit { runId: string | null; index: number; edit: LongEdit }
+
+/**
+ * Grid editing (Plan 4): the pending changes of each result of the run, and how to reload a
+ * result after a Submit (table tab: its page query; console: that statement alone). Absent →
+ * every grid is read-only, with no edit bar.
+ */
+export interface ResultsEditing {
+  storeFor(runId: string, index: number): EditStore;
+  reload(result: StatementResult): void;
+}
 
 /** Where Copy as SQL UPDATE finds a table's primary key: the data source's schema tree. */
 export type TableDetails = Pick<SchemaTreeStore, 'getSnapshot' | 'subscribe' | 'describe'>;
 
-export function ResultsPanel({ dataSource, store, visible = true, tree }: {
+export function ResultsPanel({ dataSource, store, visible = true, tree, edit }: {
   dataSource: DataSourceView;
   store: RunStore;
   visible?: boolean;
   /** The schema tree of this result's data source; without it SQL UPDATE stays off. */
   tree?: TableDetails;
+  edit?: ResultsEditing;
 }) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const { results, runId } = state;
   // The selected result and the open cell belong to the run they were picked in.
   const [picked, setPicked] = useState<{ runId: string | null; pos: number }>({ runId, pos: 0 });
   const [open, setOpen] = useState<Open | null>(null);
+  const [longEdit, setLongEdit] = useState<OpenEdit | null>(null);
   const pos = picked.runId === runId ? Math.min(picked.pos, Math.max(results.length - 1, 0)) : 0;
   const current = results[pos];
   const viewer = open && open.runId === runId && current && open.index === current.index ? open : null;
+  const editing = longEdit && longEdit.runId === runId && current && longEdit.index === current.index ? longEdit.edit : null;
+  // The edits of a result belong to its run: a store only while it holds rows to edit.
+  const editStore = edit && runId !== null && current?.status === 'rows' ? edit.storeFor(runId, current.index) : null;
+  const reloadResult = edit?.reload;
   const exporter = useDbExport(dataSource, { key: store, paused: !visible });
   const dataSourceId = dataSource.id;
   // A question the server asked about the last run's result doesn't carry over to a new run.
@@ -136,9 +158,27 @@ export function ResultsPanel({ dataSource, store, visible = true, tree }: {
             visible={visible}
             tree={tree}
             onLoadMore={loadMore}
-            onOpenCell={(row, col) => setOpen({ runId, index: current.index, row, col })}
+            onOpenCell={(row, col) => { setLongEdit(null); setOpen({ runId, index: current.index, row, col }); }}
+            editStore={editStore}
+            onReload={reloadResult}
+            onEditLong={(e) => { setOpen(null); setLongEdit({ runId, index: current.index, edit: e }); }}
           />
-          {viewer && current.columns[viewer.col] && current.rows[viewer.row] && (
+          {editing && (
+            <div className="argus-db-results-viewer">
+              <CellViewer
+                column={editing.column}
+                cell={editing.value}
+                canFetchFull={false}
+                onFetchFull={() => Promise.reject(new Error('This value is already loaded in full.'))}
+                onClose={() => setLongEdit(null)}
+                editing={{
+                  onApply: (value) => { editing.apply(value); setLongEdit(null); },
+                  onCancel: () => setLongEdit(null),
+                }}
+              />
+            </div>
+          )}
+          {!editing && viewer && current.columns[viewer.col] && current.rows[viewer.row] && (
             <div className="argus-db-results-viewer">
               <CellViewer
                 column={current.columns[viewer.col]}
@@ -166,7 +206,14 @@ interface ExportProps {
   exporter: DbExportHandle;
 }
 
-function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, ...exp }: ExportProps & {
+/** What a rowset needs to edit: its result's store (null: read-only, no bar), reload, long edits. */
+interface EditProps {
+  editStore: EditStore | null;
+  onReload: ((r: StatementResult) => void) | undefined;
+  onEditLong(edit: LongEdit): void;
+}
+
+function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, editStore, onReload, onEditLong, ...exp }: ExportProps & EditProps & {
   result: StatementResult;
   visible: boolean;
   tree: TableDetails | undefined;
@@ -191,7 +238,12 @@ function ResultBody({ result: r, visible, tree, onLoadMore, onOpenCell, ...exp }
     );
   }
   if (r.status === 'running' && r.columns.length === 0) return <LoadingState label="Running" />;
-  return <RowsView result={r} visible={visible} tree={tree} onLoadMore={onLoadMore} onOpenCell={onOpenCell} {...exp} />;
+  return (
+    <RowsView
+      result={r} visible={visible} tree={tree} onLoadMore={onLoadMore} onOpenCell={onOpenCell}
+      editStore={editStore} onReload={onReload} onEditLong={onEditLong} {...exp}
+    />
+  );
 }
 
 const FORMAT_LABEL: Record<CopyFormat, string> = {
@@ -234,8 +286,11 @@ function primaryKeyOf(
   return { key: null, why: 'Loading the table’s primary key' };
 }
 
-/** A rowset: the toolbar with Copy as, and the grid with its selection and copy. */
-function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource, tabId, runId, exporter }: ExportProps & {
+/** The Preview SQL… sheet: closed, or open on a dry run (loading, its statements, or why not). */
+type Preview = { open: false } | { open: true; loading: boolean; statements: string[] | null; error: unknown };
+
+/** A rowset: the toolbar with Copy as, the edit bar, and the grid with its selection and copy. */
+function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource, tabId, runId, exporter, editStore, onReload, onEditLong }: ExportProps & EditProps & {
   result: StatementResult;
   visible: boolean;
   tree: TableDetails | undefined;
@@ -256,6 +311,28 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
   const exporting = exporter.exporting;
   const confirming = asking ?? exporter.needsConfirm;
   const openExport = useCallback(() => { if (!exporting) setExportOpen(true); }, [exporting]);
+
+  // ---- Grid editing ----
+  const edits = useGridEdits({
+    dataSource, result: r, store: editStore, order, onEditLong,
+    reload: () => onReload?.(r),
+  });
+  const editActions = useRef<GridEditActions | null>(null);
+  const editable = edits.grid !== undefined;
+  const { count, state: { submitting } } = edits;
+  const [preview, setPreview] = useState<Preview>({ open: false });
+  const previewSeq = useRef(0);
+  const { preview: dryRun, submit, revertAll } = edits;
+  const openPreview = useCallback(() => {
+    if (count === 0) return;
+    const seq = ++previewSeq.current;
+    setPreview({ open: true, loading: true, statements: null, error: null });
+    dryRun().then(
+      (statements) => { if (previewSeq.current === seq) setPreview({ open: true, loading: false, statements, error: null }); },
+      (error: unknown) => { if (previewSeq.current === seq) setPreview({ open: true, loading: false, statements: null, error }); },
+    );
+  }, [count, dryRun]);
+  const closePreview = useCallback(() => { previewSeq.current++; setPreview({ open: false }); }, []);
 
   // Rows sent in the request body must fit the route's limit; past it only Whole result is left.
   const tooLarge = useMemo(() => {
@@ -416,6 +493,39 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
   // One key per grid: a hidden console's grid contributes nothing.
   useRegisterCommands(`database-grid:${commandKey}`, visible ? commands : NO_COMMANDS);
 
+  // Edit commands, only while the grid is editable (and visible). Edit ▸ Delete stays the text
+  // fields' native role: grid rows are deleted with ⌫, the context menu or Delete rows here.
+  const editCommands = useMemo<Command[]>(() => (editable ? [
+    {
+      id: 'database:add-row', title: 'Add row', category: 'Beta', keywords: 'database grid edit insert new row',
+      shortcut: 'mod+alt+n', icon: Plus, source: 'database', run: () => editActions.current?.addRow(),
+    },
+    {
+      id: 'database:delete-rows', title: 'Delete rows', category: 'Beta', keywords: 'database grid edit remove selected rows',
+      icon: Trash2, source: 'database', run: () => editActions.current?.deleteRows(),
+    },
+    {
+      id: 'database:set-null', title: 'Set to NULL', category: 'Beta', keywords: 'database grid edit cell null empty',
+      source: 'database', run: () => editActions.current?.setNull(),
+    },
+    {
+      id: 'database:submit-changes', title: 'Submit changes', category: 'Beta', keywords: 'database grid edit save commit write',
+      shortcut: 'mod+s', icon: Send, source: 'database', when: count > 0 && !submitting, run: () => { void submit(); },
+    },
+    {
+      id: 'database:revert-changes', title: 'Revert changes', category: 'Beta', keywords: 'database grid edit discard undo pending',
+      icon: Undo2, source: 'database', when: count > 0 && !submitting, run: revertAll,
+    },
+    {
+      id: 'database:preview-sql', title: 'Preview SQL…', category: 'Beta', keywords: 'database grid edit statements dry run',
+      icon: Eye, source: 'database', when: count > 0, run: openPreview,
+    },
+  ] : NO_COMMANDS as Command[]), [editable, count, submitting, submit, revertAll, openPreview]);
+  useRegisterCommands(`database-grid-edit:${commandKey}`, visible ? editCommands : NO_COMMANDS);
+  const confirmText = edits.confirm && edits.editability?.editable
+    ? confirmCopy(edits.confirm, edits.editability.schema, edits.editability.table)
+    : null;
+
   const menuItems: ContextMenuEntry[] = [
     ...COPY_FORMATS.map((f): ContextMenuEntry => {
       const off = (f === 'sql-update' && !canUpdate) || (f === 'sql-insert' && !canInsert);
@@ -450,6 +560,26 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
           </Button>
         </span>
       </Row>
+      {editStore && edits.detailError && (
+        <div className="argus-db-edit-bar" data-testid="db-edit-error">
+          <InlineErrorState error={edits.detailError.error} fallbackTitle="Couldn’t load the table, so its rows can’t be edited" onRetry={edits.detailError.retry} />
+        </div>
+      )}
+      {editable && (
+        <GridEditBar
+          count={count}
+          submitting={submitting}
+          failure={edits.failureText}
+          onSubmit={() => { void submit(); }}
+          onRevert={revertAll}
+          onPreview={openPreview}
+        />
+      )}
+      {editStore && edits.editability && !edits.editability.editable && (
+        <Row className="argus-db-edit-bar argus-db-edit-readonly">
+          <Text size="caption" tone="muted" truncate title={edits.editability.reason} data-testid="db-edit-readonly">{edits.editability.reason}</Text>
+        </Row>
+      )}
       <ResultGrid
         columns={r.columns}
         rows={r.rows}
@@ -465,6 +595,8 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
         onCopyColumnNames={copyNames}
         copying={copying > 0}
         onExport={exporting ? undefined : openExport}
+        edit={edits.grid}
+        editActions={editActions}
         footerStatus={exporter.active && (
           <Row gap={1}>
             <Text size="caption" tone="muted" role="status">{`Exporting… ${exporter.active.rows.toLocaleString()} ${exporter.active.rows === 1 ? 'row' : 'rows'}`}</Text>
@@ -494,6 +626,23 @@ function RowsView({ result: r, visible, tree, onLoadMore, onOpenCell, dataSource
           if (req) void exporter.start({ ...req, confirmed: true });
         }}
         onCancel={() => { setAsking(null); exporter.dismissConfirm(); }}
+      />
+      <PreviewSqlSheet
+        isOpen={preview.open && visible}
+        statements={preview.open ? preview.statements : null}
+        loading={preview.open && preview.loading}
+        error={preview.open ? preview.error : null}
+        onClose={closePreview}
+        onSubmit={() => { closePreview(); void submit(); }}
+      />
+      <AlertSheet
+        isOpen={confirmText !== null && visible}
+        title={confirmText?.title ?? ''}
+        message={confirmText?.message ?? ''}
+        confirmLabel="Submit changes"
+        confirmDestructive
+        onConfirm={() => { void edits.confirmSubmit(); }}
+        onCancel={edits.dismissConfirm}
       />
       {menuAt && createPortal(
         <ContextMenu x={menuAt.x} y={menuAt.y} items={menuItems} onClose={() => setMenuAt(null)} anchor={menuButton} />,

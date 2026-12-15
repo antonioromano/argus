@@ -1214,6 +1214,8 @@ export const api = {
    * Grid changes in one transaction. Every answer of the transaction is a 200 (`preview`,
    * `confirm`, `applied`, or `failed` = rolled back); anything else (invalid changeset, unknown
    * source, read-only source, a save already running for the table) rejects with an ApiError.
+   * No AbortSignal on purpose: aborting wouldn't stop the server's transaction, and the
+   * `applied` answer (which resets the edits and forgets the table) would be lost.
    */
   submitDbChanges: async (id: string, req: DbChangesetRequest): Promise<DbChangesetResponse> => {
     const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/changes`, {

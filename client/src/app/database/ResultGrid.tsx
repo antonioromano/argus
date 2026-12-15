@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
+import type { KeyboardEvent, MouseEvent, MutableRefObject, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Rows3 } from 'lucide-react';
@@ -102,7 +102,12 @@ interface ResultGridProps {
   footerStatus?: ReactNode;
   /** Editing; absent → a read-only grid. */
   edit?: GridEditProps;
+  /** Filled by the grid while `edit` is set: the palette's row actions, on the selection or the active cell. */
+  editActions?: MutableRefObject<GridEditActions | null>;
 }
+
+/** What the palette can ask an editable grid to do (the same as its keys and context menu). */
+export interface GridEditActions { addRow(): void; deleteRows(): void; setNull(): void }
 
 interface Sort { columns: DbResultColumn[]; col: number; dir: SortDir }
 /** The active cell, on a data row (index into `rows`, so it follows its record through a sort
@@ -248,7 +253,7 @@ const GridRow = memo(function GridRow({
 
 export function ResultGrid({
   columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange, footerNote,
-  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false, onExport, footerStatus, edit,
+  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false, onExport, footerStatus, edit, editActions,
 }: ResultGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
@@ -577,9 +582,7 @@ export function ResultGrid({
     const body = text.replace(/\r?\n$/, '');
     if (body === '') return;
     const matrix = Papa.parse<string[]>(body, { delimiter: '\t' }).data;
-    const block = selection
-      ? selectedBlock(selection, total, columns.length)
-      : active && activeRow !== null && activeRow >= 0 ? { rows: [activeRow], cols: [active.col] } : null;
+    const block = currentBlock();
     if (!block) return;
     const cells = pasteTargets(matrix, block)
       .filter((t) => t.row < total && t.col < columns.length)
@@ -753,6 +756,35 @@ export function ResultGrid({
     ];
   };
 
+  const nullableCol = (col: number): boolean => {
+    if (!edit) return false;
+    const e = edit.editability;
+    return e.detail.columns.find((c) => c.name === e.target[col])?.nullable ?? false;
+  };
+  /** Set to NULL over a block (view positions); cells that can't take it are counted as skipped. */
+  const setNullOn = (block: { rows: number[]; cols: number[] }) => {
+    if (!edit) return;
+    const cells = block.rows.flatMap((view) => block.cols.map((col) => ({ view, col, value: null })));
+    const usable = cells.filter((c) => nullableCol(c.col));
+    const refused = applyValues(usable).length + (cells.length - usable.length);
+    if (refused > 0) edit.onPasteSkipped(refused);
+  };
+  /** The selection as a block, else the active cell, else nothing. */
+  const currentBlock = (): { rows: number[]; cols: number[] } | null => {
+    if (selection) return selectedBlock(selection, total, columns.length);
+    return active && activeRow !== null && activeRow >= 0 ? { rows: [activeRow], cols: [active.col] } : null;
+  };
+  // The palette reaches the same actions as the keys and the context menu.
+  useEffect(() => {
+    if (!editActions) return;
+    editActions.current = edit ? {
+      addRow: addRowHere,
+      deleteRows: () => deleteTargets(),
+      setNull: () => { const b = currentBlock(); if (b) setNullOn(b); },
+    } : null;
+  });
+  useEffect(() => () => { if (editActions) editActions.current = null; }, [editActions]);
+
   // The cell context menu (editable grids only): Edit, Set to NULL, Add / Delete / Revert rows.
   const [cellMenu, setCellMenu] = useState<{ x: number; y: number; view: number; col: number } | null>(null);
   const onContextMenu = (e: MouseEvent) => {
@@ -777,7 +809,6 @@ export function ResultGrid({
     const refs = block.rows.map(rowAt).filter((r): r is RowRef => r !== null);
     const live = (r: RowRef) => r.kind === 'added' || !p.deleted.has(r.data);
     const touched = (r: RowRef) => r.kind === 'added' || p.deleted.has(r.data) || p.updates.has(r.data);
-    const nullable = (col: number) => e.detail.columns.find((c) => c.name === e.target[col])?.nullable ?? false;
     const ref = rowAt(m.view);
     const here = ref?.kind === 'row' ? loadedCell(ref.data, m.col) : null;
     const column = columns[m.col];
@@ -785,21 +816,13 @@ export function ResultGrid({
     const binary = (here !== null && typeof here === 'object' && here.kind === 'binary') || (!!info && isBinaryType(info.type));
     const canEdit = !!ref && e.cellEditable[m.col]! && live(ref);
     const canNull = block.rows.some((v) => { const r = rowAt(v); return !!r && live(r); })
-      && block.cols.some((c) => e.cellEditable[c] && nullable(c));
+      && block.cols.some((c) => e.cellEditable[c] && nullableCol(c));
     const many = refs.length > 1;
     const t = targetRows(block.rows);
     return [
       ...(binary ? [] : [
         { id: 'edit', label: 'Edit', disabled: !canEdit, onClick: () => { startEdit(m.view, m.col); } },
-        {
-          id: 'set-null', label: 'Set to NULL', disabled: !canNull,
-          onClick: () => {
-            const cells = block.rows.flatMap((view) => block.cols.map((col) => ({ view, col, value: null })));
-            const usable = cells.filter((c) => nullable(c.col));
-            const refused = applyValues(usable).length + (cells.length - usable.length);
-            if (refused > 0) edit.onPasteSkipped(refused);
-          },
-        },
+        { id: 'set-null', label: 'Set to NULL', disabled: !canNull, onClick: () => setNullOn(block) },
         { separator: true } as const,
       ]),
       { id: 'add-row', label: 'Add Row', onClick: addRowHere },

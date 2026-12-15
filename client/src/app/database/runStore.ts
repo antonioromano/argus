@@ -365,13 +365,14 @@ export class DbRunRegistry {
 
   private readonly socket: DbSocket;
   private readonly windowId: string;
-  private readonly onWrite: ((tabId: string) => void) | undefined;
+  private readonly onWrite: ((tabId: string, dataSourceId?: string) => void) | undefined;
 
   /**
-   * `onWrite(tabId)`: a statement of that tab's run answered `ok` (a write or DDL), or a Submit of
-   * one of its results was applied (`EditStore.saved`).
+   * `onWrite(tabId, dataSourceId?)`: a statement of that tab's run answered `ok` (a write or DDL),
+   * or a Submit of one of its results was applied (`EditStore.saved`, with the data source the
+   * store was made for: the tab may be closed by then).
    */
-  constructor(socket: DbSocket, windowId: string, onWrite?: (tabId: string) => void) {
+  constructor(socket: DbSocket, windowId: string, onWrite?: (tabId: string, dataSourceId?: string) => void) {
     this.socket = socket;
     this.windowId = windowId;
     this.onWrite = onWrite;
@@ -392,8 +393,10 @@ export class DbRunRegistry {
   /**
    * The pending edits of result `index` of the tab's run `runId`, created on first use. A runId
    * other than the tab's current one disposes the stores of the old run (and their edits).
+   * `dataSourceId` is bound to the store, so a Submit applied after the tab closed still
+   * reaches `onWrite` with it.
    */
-  editsFor(tabId: string, runId: string, index: number): EditStore {
+  editsFor(tabId: string, runId: string, index: number, dataSourceId?: string): EditStore {
     let tab = this.edits.get(tabId);
     if (tab && tab.runId !== runId) {
       this.disposeEdits(tabId);
@@ -405,7 +408,7 @@ export class DbRunRegistry {
     }
     const found = tab.stores.get(index);
     if (found) return found.store;
-    const store = new EditStore(() => this.onWrite?.(tabId));
+    const store = new EditStore(() => this.onWrite?.(tabId, dataSourceId));
     const off = store.subscribe(() => this.syncPending());
     tab.stores.set(index, { store, off });
     return store;
