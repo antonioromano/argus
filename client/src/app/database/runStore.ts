@@ -28,7 +28,7 @@ import { runLimitError } from './sqlStatements.js';
  * run never carries a statement the user did not see in the confirmation.
  *
  * A table tab runs with `runTable(query)` (its filter and server sort); the store keeps the last
- * query sent (`lastTable`) so Refresh and the reload after a Submit run the same one.
+ * query the server accepted (`lastTable`) so Refresh and the reload after a Submit run the same one.
  */
 
 /** A table tab's filter text, in characters (pinned to the server's by scripts/check-dep-sync.mjs). */
@@ -231,7 +231,7 @@ export class RunStore {
     return this.start(undefined, false, copy);
   }
 
-  /** The table query last sent: Refresh and the reload after a Submit reuse it. */
+  /** The table query last accepted: Refresh and the reload after a Submit reuse it. */
   lastTable(): DbTableQuery {
     const q = this.table;
     return { ...(q.filter !== undefined ? { filter: q.filter } : {}), ...(q.orderBy ? { orderBy: { ...q.orderBy } } : {}) };
@@ -256,7 +256,6 @@ export class RunStore {
     const runId = crypto.randomUUID();
     const sent = statements ? [...statements] : undefined;
     const textAtRun = this.text;
-    if (table) this.table = table;
     this.onRunStart?.();
     this.set({ runId, running: true, cancelled: false, results: [], pendingConfirm: null });
     const req: DbRunRequest = { tabId: this.tabId, windowId: this.windowId, runId, statements: sent, confirmed };
@@ -264,7 +263,16 @@ export class RunStore {
     return this.request<DbRunAck>((done) => {
       this.socket.emit('db:run', req, done);
     }, (ack) => {
-      if (this.state.runId !== runId || ack.ok) return;
+      if (this.state.runId !== runId) return;
+      if (ack.ok) {
+        // Only an accepted query is kept: Refresh never repeats a refused filter or sort.
+        if (table) {
+          this.table = table;
+          // A new snapshot: what reads lastTable (the filter field, the sort arrows) renders again.
+          this.set({ ...this.state });
+        }
+        return;
+      }
       const pendingConfirm = 'confirm' in ack && sent && this.text === textAtRun
         ? { target: ack.confirm.target, writes: [...ack.confirm.statements], statements: sent, text: textAtRun }
         : null;

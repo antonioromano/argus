@@ -185,14 +185,27 @@ describe('RunStore.run', () => {
     expect(socket.last('db:run').payload).toEqual({
       tabId: 'tab-t', windowId: 'win-1', runId: expect.stringMatching(UUID), statements: undefined, confirmed: false, table: q,
     });
-    expect(store.lastTable()).toEqual(q);
+    // Kept only once the server accepts it.
+    expect(store.lastTable()).toEqual({});
     q.filter = 'changed later';
-    expect(store.lastTable().filter).toBe('id > 1');
     socket.last('db:run').ack!({ ok: true });
     await expect(p).resolves.toEqual({ ok: true });
+    expect(store.lastTable()).toEqual({ filter: 'id > 1', orderBy: { column: 'name', dir: 'desc' } });
     socket.fire('db:result', { runId: socket.last('db:run').payload.runId, type: 'end', cancelled: false });
     void store.runTable(store.lastTable());
     expect(socket.last('db:run').payload.table).toEqual({ filter: 'id > 1', orderBy: { column: 'name', dir: 'desc' } });
+  });
+
+  it('a refused filter or sort isn’t kept: Refresh runs the last accepted query', async () => {
+    const store = registry.storeFor('tab-t');
+    void store.runTable({ filter: 'id > 1' });
+    socket.last('db:run').ack!({ ok: true });
+    await Promise.resolve();
+    socket.fire('db:result', { runId: socket.last('db:run').payload.runId, type: 'end', cancelled: false });
+    const refused = store.runTable({ filter: 'x INTO OUTFILE', orderBy: { column: 'nope', dir: 'asc' } });
+    socket.last('db:run').ack!({ ok: false, error: 'The filter can only read data.' });
+    await refused;
+    expect(store.lastTable()).toEqual({ filter: 'id > 1' });
   });
 
   it('runTable follows run’s rules: busy, closed, disconnected and the filter limit refuse without sending', async () => {

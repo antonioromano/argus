@@ -112,6 +112,8 @@ describe('TableTab', () => {
       expect(runCalls()).toHaveLength(4);
       expect(tableOf()).toEqual({});
       expect(input().value).toBe('');
+      // Applied once the server accepts it.
+      ack({ ok: true });
       expect(button('Clear filter')).toBeUndefined();
     });
 
