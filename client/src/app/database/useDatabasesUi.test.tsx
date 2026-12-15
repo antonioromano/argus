@@ -27,10 +27,10 @@ vi.mock('../../services/api.js', async (orig) => ({
 
 // The tab bodies: each records the run store it was handed, by tab id.
 type EditsOf = (runId: string, index: number) => import('./editStore.js').EditStore;
-const shown = vi.hoisted(() => new Map<string, { store: unknown; owner?: string; windowId?: string; edits?: EditsOf }>());
+const shown = vi.hoisted(() => new Map<string, { store: unknown; owner?: string; windowId?: string; edits?: EditsOf; transactions?: unknown }>());
 vi.mock('./ConsoleTab.js', () => ({
-  ConsoleTab: (p: { tab: { id: string }; store: unknown; owner?: string; windowId: string; edits?: EditsOf }) => {
-    shown.set(p.tab.id, { store: p.store, owner: p.owner, windowId: p.windowId, edits: p.edits });
+  ConsoleTab: (p: { tab: { id: string }; store: unknown; owner?: string; windowId: string; edits?: EditsOf; transactions?: unknown }) => {
+    shown.set(p.tab.id, { store: p.store, owner: p.owner, windowId: p.windowId, edits: p.edits, transactions: p.transactions });
     return <div data-testid="console-tab" />;
   },
 }));
@@ -600,6 +600,23 @@ describe('useDatabasesUi', () => {
       expect(socket.listeners('db:tx-lost')).toBe(1);
       await mount(false);
       expect(ui().txRegistry).toBeNull();
+      expect(socket.listeners('db:tx')).toBe(0);
+      expect(socket.listeners('db:tx-lost')).toBe(0);
+    });
+
+    it('hands each console the window’s registry', async () => {
+      mocks.list.mockResolvedValue([view('a')]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+      await mount();
+      act(() => ui().surface.showDatabase('t1'));
+      await flush();
+      expect(shown.get('t1')!.transactions).toBe(ui().txRegistry);
+    });
+
+    it('the page going away disposes the registry', async () => {
+      await mount();
+      expect(socket.listeners('db:tx')).toBe(1);
+      act(() => { window.dispatchEvent(new Event('pagehide')); });
       expect(socket.listeners('db:tx')).toBe(0);
       expect(socket.listeners('db:tx-lost')).toBe(0);
     });

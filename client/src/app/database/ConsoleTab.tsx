@@ -1,15 +1,18 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { AppWindow, Play, Square, SquareTerminal } from 'lucide-react';
-import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
+import { AppWindow, Check, Play, Square, SquareTerminal, Undo2 } from 'lucide-react';
+import type { DataSourceView, DbRunAck, DbTab, DbTxAck } from '@argus/shared';
 import { AlertSheet } from '../../components/primitives/AlertSheet.js';
+import { Badge } from '../../components/primitives/Badge.js';
 import { Button } from '../../components/primitives/Button.js';
 import { Row, Spacer, Text } from '../../components/primitives/Layout.js';
+import { Segmented } from '../../components/primitives/Segmented.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/primitives/States.js';
 import { pushToast } from '../../components/primitives/Toast.js';
 import { Tooltip } from '../../components/primitives/Tooltip.js';
 import { useRegisterCommands } from '../../commands/registry.js';
 import type { Command } from '../../commands/types.js';
 import { toastError } from '../../errors/toastError.js';
+import { useNow } from '../../hooks/useNow.js';
 import { formatCombo } from '../../keyboard/combo.js';
 import { ResultsPanel, type ResultsEditing, type TableDetails } from './ResultsPanel.js';
 import type { EditStore } from './editStore.js';
@@ -18,6 +21,7 @@ import { SqlEditor, type SqlRunMode, type SqlSelection } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
 import { delimiterAt, parseScript, rerunsSafely, statementAt } from './sqlStatements.js';
 import type { TextRange } from './statementHighlight.js';
+import { formatTxAge, useTx, type DbTxRegistry } from './txStore.js';
 import { NOT_RERUN_MESSAGE } from './useGridEdits.js';
 import { useConsoleText } from './useConsoleText.js';
 import { pendingInRun, submittingInRun, useDiscardGuard } from './useDiscardGuard.js';
@@ -39,6 +43,11 @@ import { pendingInRun, submittingInRun, useDiscardGuard } from './useDiscardGuar
  * A user Run (button, ⌘↵, ⌘⇧↵, palette) replaces the run's results and drops their grid
  * changes: with changes pending it asks first (useDiscardGuard). The reload after a Submit
  * isn't asked: it runs only when no other result holds changes.
+ *
+ * Transactions (with a `transactions` registry): an Auto / Manual switch (not on a read-only
+ * source, locked while a transaction is open) and, whenever the server reports one open, a badge
+ * with its age plus Commit and Roll back. Commit on a prod-colored source asks first (so does a
+ * `confirm` answer from the server); Roll back never asks.
  */
 
 const NO_COMMANDS: readonly Command[] = [];
@@ -65,6 +74,19 @@ function reportAck(ack: DbRunAck): void {
   if (!ack.ok && 'error' in ack) toastError(new Error(ack.error), 'Couldn’t run the statements');
 }
 
+function reportTxError(ack: DbTxAck, fallback: string): void {
+  if (!ack.ok && 'error' in ack) toastError(new Error(ack.error), fallback);
+}
+
+/** `HH:MM`, local time. */
+function clockTime(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+type TxMode = 'auto' | 'manual';
+const AUTO_LOCKED_HINT = 'Commit or roll back the open transaction first.';
+
 interface ConsoleTabProps {
   tab: DbTab;
   dataSource: DataSourceView;
@@ -81,9 +103,11 @@ interface ConsoleTabProps {
   tree?: TableDetails;
   /** The pending grid changes of a result of the tab's run; absent → read-only results. */
   edits?: (runId: string, index: number) => EditStore;
+  /** The window's console transactions; absent → no transaction controls. */
+  transactions?: DbTxRegistry;
 }
 
-export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = true, tree, edits }: ConsoleTabProps) {
+export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = true, tree, edits, transactions }: ConsoleTabProps) {
   const saved = useConsoleText(tab.id, windowId, owner);
   const { text, setText, claim, flush } = saved;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -178,6 +202,29 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
     setText(next);
   }, [store, setText]);
 
+  // ---- transactions ----
+  const tx = useTx(transactions ?? null, tab.id);
+  const txOpen = !!transactions && tx.open;
+  const now = useNow(1000, txOpen);
+  // The Commit question: the data source it names, or null while closed.
+  const [commitAsk, setCommitAsk] = useState<string | null>(null);
+  const setMode = useCallback((mode: TxMode) => {
+    if (!transactions) return;
+    void transactions.setMode(tab.id, mode === 'manual').then((a) => reportTxError(a, 'Couldn’t change the transaction mode'));
+  }, [transactions, tab.id]);
+  const endTx = useCallback((action: 'commit' | 'rollback', confirmed?: boolean) => {
+    if (!transactions) return;
+    void transactions.end(tab.id, action, confirmed).then((a) => {
+      if (!a.ok && 'confirm' in a) setCommitAsk(a.confirm.target);
+      else reportTxError(a, action === 'commit' ? 'Couldn’t commit the transaction' : 'Couldn’t roll back the transaction');
+    });
+  }, [transactions, tab.id]);
+  const commit = useCallback(() => {
+    if (dataSource.color === 'prod') setCommitAsk(dataSource.name);
+    else endTx('commit');
+  }, [dataSource.color, dataSource.name, endTx]);
+  const rollback = useCallback(() => endTx('rollback'), [endTx]);
+
   const editable = !saved.loading && !saved.error && !saved.ownedElsewhere;
   const commands = useMemo<Command[]>(() => [
     {
@@ -192,7 +239,15 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
       id: 'database:cancel', title: 'Cancel running statement', category: 'Beta', keywords: 'database sql console stop kill',
       icon: Square, source: 'database', when: busy, run: cancel,
     },
-  ], [editable, busy, runCurrent, runAll, cancel]);
+    {
+      id: 'database:commit', title: 'Commit transaction', category: 'Beta', keywords: 'database sql console transaction commit save',
+      icon: Check, source: 'database', when: txOpen && !busy, run: commit,
+    },
+    {
+      id: 'database:rollback', title: 'Roll back transaction', category: 'Beta', keywords: 'database sql console transaction rollback undo discard',
+      icon: Undo2, source: 'database', when: txOpen && !busy, run: rollback,
+    },
+  ], [editable, busy, runCurrent, runAll, cancel, txOpen, commit, rollback]);
   // One key per console: a hidden one contributes nothing and can't replace the visible one's.
   useRegisterCommands(`database-console:${tab.id}`, visible ? commands : NO_COMMANDS);
 
@@ -257,6 +312,30 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
             <Button size="sm" variant="ghost" icon={Square} onClick={cancel}>Cancel</Button>
           </Tooltip>
         )}
+        {transactions && !dataSource.readOnly && (
+          <Segmented<TxMode>
+            label="Transaction mode"
+            compact
+            value={tx.manual ? 'manual' : 'auto'}
+            options={[
+              { value: 'auto', label: 'Auto', title: txOpen ? AUTO_LOCKED_HINT : undefined },
+              { value: 'manual', label: 'Manual' },
+            ]}
+            onChange={setMode}
+            disabled={busy || txOpen}
+          />
+        )}
+        {txOpen && (
+          <Row gap={1} className="argus-db-console-tx" data-testid="db-console-tx">
+            <Tooltip content={`Open since ${clockTime(tx.since ?? now)}. Commit or roll back to end it.`} position="bottom">
+              <span>
+                <Badge label={`Transaction open · ${formatTxAge(now - (tx.since ?? now))}`} color="var(--warn)" />
+              </span>
+            </Tooltip>
+            <Button size="sm" variant="ghost" icon={Check} disabled={busy} onClick={commit}>Commit</Button>
+            <Button size="sm" variant="ghost" icon={Undo2} disabled={busy} onClick={rollback}>Roll back</Button>
+          </Row>
+        )}
         {problem && (
           <Text size="caption" tone="warn" role="status">{problem.message}</Text>
         )}
@@ -278,6 +357,15 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         confirmDestructive
         onConfirm={() => { void store.runConfirmed().then(reportAck); }}
         onCancel={() => { setSentSpan(null); store.dismissConfirm(); }}
+      />
+      <AlertSheet
+        isOpen={commitAsk !== null && txOpen && visible}
+        title={`Commit on ${commitAsk ?? dataSource.name}?`}
+        message="The transaction’s changes become permanent. This can’t be undone."
+        confirmLabel="Commit"
+        confirmDestructive
+        onConfirm={() => { setCommitAsk(null); endTx('commit', true); }}
+        onCancel={() => setCommitAsk(null)}
       />
       {discardSheet}
     </div>

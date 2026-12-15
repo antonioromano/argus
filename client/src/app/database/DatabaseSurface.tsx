@@ -13,6 +13,7 @@ import { effectiveTls } from './dataSourceForm.js';
 import type { RunStore } from './runStore.js';
 import type { EditStore } from './editStore.js';
 import type { SchemaTreeStore } from './schemaTreeStore.js';
+import type { DbTxRegistry } from './txStore.js';
 
 interface DatabaseSurfaceProps {
   /** Every open tab, from every data source (the strip lists them all). */
@@ -36,6 +37,8 @@ interface DatabaseSurfaceProps {
   owners: Readonly<Record<string, string>>;
   /** This window's id. */
   windowId: string;
+  /** The window's console transactions (Commit / Roll back in each console's toolbar). */
+  transactions?: DbTxRegistry;
   onSelectTab: (tab: DbTab) => void;
   onCloseTab: (tab: DbTab) => void;
   onOpenTable: (schema: string, table: string) => void;
@@ -64,7 +67,7 @@ export type TreeMode =
  * console's body is freed. Leaving the surface unmounts them all.
  */
 export function DatabaseSurface({
-  tabs, dataSources, activeTab, pendingTabIds, dataSource, connection, treeStore, storeFor, editsFor, owners, windowId,
+  tabs, dataSources, activeTab, pendingTabIds, dataSource, connection, treeStore, storeFor, editsFor, owners, windowId, transactions,
   onSelectTab, onCloseTab, onOpenTable, onNewConsole, tree = { state: 'live' },
 }: DatabaseSurfaceProps) {
   useOverlaySuppression('all');
@@ -157,7 +160,7 @@ export function DatabaseSurface({
               <div key={id} className="argus-db-console-slot" data-testid="db-console-slot" data-hidden={!shown || undefined} inert={!shown || undefined}>
                 <ConsoleTab
                   tab={tab} dataSource={ds} owner={owners[id]} store={storeFor(id)} windowId={windowId} visible={shown}
-                  edits={editsByTab.get(id)}
+                  edits={editsByTab.get(id)} transactions={transactions}
                   // treeStore is the active source's tree: a console of another source gets none.
                   tree={ds.id === dataSource.id ? detailTree : undefined}
                 />

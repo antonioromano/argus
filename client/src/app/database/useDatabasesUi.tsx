@@ -261,7 +261,11 @@ export function useDatabasesUi(
     if (!enabled) return;
     const r = new DbTxRegistry(socket, windowId);
     setTxRegistry(r);
+    // Like the run registry: a closing window stops listening and settles its in-flight acks.
+    const onPageHide = () => r.dispose();
+    window.addEventListener('pagehide', onPageHide);
     return () => {
+      window.removeEventListener('pagehide', onPageHide);
       r.dispose();
       setTxRegistry((cur) => (cur === r ? null : cur));
     };
@@ -543,6 +547,7 @@ export function useDatabasesUi(
         editsFor={editsFor}
         owners={owners}
         windowId={windowId}
+        transactions={txRegistry ?? undefined}
         onSelectTab={(t) => showDatabase(t.id)}
         onCloseTab={closeDbTab}
         onOpenTable={(schema, table) => { void openAndShow({ dataSourceId: activeDs.id, kind: 'table', schema, table }); }}

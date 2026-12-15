@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
 import { ConsoleTab } from './ConsoleTab.js';
 import { DbRunRegistry, RunStore } from './runStore.js';
+import { DbTxRegistry } from './txStore.js';
 import { EditStore } from './editStore.js';
 import { addRow } from './editModel.js';
 import { NOT_RERUN_MESSAGE } from './useGridEdits.js';
@@ -538,6 +539,187 @@ describe('ConsoleTab', () => {
       act(() => button('Run all')!.click());
       expect(sheet()).toBeNull();
       expect(runCalls()).toHaveLength(2);
+    });
+  });
+
+  describe('transactions', () => {
+    let tx: DbTxRegistry;
+    const open = (since: number, manual = true) => act(() => tx.seed({ t1: { open: true, since, manual, seq: 1 } }));
+    const renderTx = (source: DataSourceView = ds, visible = true) => act(() => root.render(
+      <ConsoleTab tab={tab} dataSource={source} owner="w1" store={store} windowId="w1" visible={visible} transactions={tx} />,
+    ));
+    const devDs: DataSourceView = { ...ds, name: 'dev-db', color: 'test' };
+    const txCalls = (ev: string) => socket.emit.mock.calls.filter((c) => c[0] === ev);
+    const ackTx = (ev: string, a: unknown) => {
+      const calls = txCalls(ev);
+      act(() => { calls[calls.length - 1][2]!(a); });
+    };
+    const radio = (label: string) => [...container.querySelectorAll('[role="radio"]')].find((b) => b.textContent === label) as HTMLButtonElement | undefined;
+    const sheetButton = (label: string) => [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+    // Contributions keep `when: false` rows; the palette drops them.
+    const txCommands = () => contributedCommands()
+      .filter((c) => (c.id === 'database:commit' || c.id === 'database:rollback') && c.when !== false).map((c) => c.id);
+    const closedState = { open: false, since: null, manual: true, seq: 2 };
+
+    beforeEach(() => { tx = new DbTxRegistry(socket as never, 'w1'); });
+    afterEach(() => { vi.useRealTimers(); tx.dispose(); });
+
+    it('shows no controls without a registry', async () => {
+      render();
+      await settle();
+      expect(container.querySelector('[aria-label="Transaction mode"]')).toBeNull();
+    });
+
+    it('hides the mode switch on a read-only source', async () => {
+      renderTx({ ...ds, readOnly: true } as DataSourceView);
+      await settle();
+      expect(container.querySelector('[aria-label="Transaction mode"]')).toBeNull();
+    });
+
+    it('Manual calls setMode(tab, true) and Auto setMode(tab, false)', async () => {
+      renderTx();
+      await settle();
+      expect(radio('Auto')!.getAttribute('aria-checked')).toBe('true');
+      act(() => radio('Manual')!.click());
+      expect(txCalls('db:tx-mode').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', manual: true }]);
+      ackTx('db:tx-mode', { ok: true, state: { open: false, since: null, manual: true, seq: 1 } });
+      expect(radio('Manual')!.getAttribute('aria-checked')).toBe('true');
+      act(() => radio('Auto')!.click());
+      expect(txCalls('db:tx-mode').map((c) => (c[1] as { manual: boolean }).manual)).toEqual([true, false]);
+    });
+
+    it('a failed mode switch toasts through toastError', async () => {
+      renderTx();
+      await settle();
+      act(() => radio('Manual')!.click());
+      ackTx('db:tx-mode', { ok: false, error: 'The console is busy.' });
+      await settle();
+      expect(mocks.toastError).toHaveBeenCalledTimes(1);
+      expect((mocks.toastError.mock.calls[0][0] as Error).message).toBe('The console is busy.');
+    });
+
+    it('disables the switch while a transaction is open, with the hint on Auto', async () => {
+      renderTx();
+      await settle();
+      open(Date.now());
+      expect(radio('Auto')!.disabled).toBe(true);
+      expect(radio('Manual')!.disabled).toBe(true);
+      act(() => radio('Auto')!.click());
+      expect(txCalls('db:tx-mode')).toHaveLength(0);
+      expect(radio('Auto')!.getAttribute('aria-description')).toBe('Commit or roll back the open transaction first.');
+    });
+
+    it('the badge shows how long the transaction has been open and ticks', async () => {
+      renderTx();
+      await settle();
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      open(Date.now() - 5000);
+      act(() => { vi.advanceTimersByTime(0); });
+      expect(container.textContent).toContain('Transaction open · 0:05');
+      act(() => { vi.advanceTimersByTime(2000); });
+      expect(container.textContent).toContain('Transaction open · 0:07');
+    });
+
+    it('the badge, Commit and Roll back show only while a transaction is open, in Auto too', async () => {
+      renderTx();
+      await settle();
+      expect(container.textContent).not.toContain('Transaction open');
+      expect(button('Commit')).toBeUndefined();
+      open(Date.now(), false);
+      expect(container.textContent).toContain('Transaction open');
+      expect(button('Commit')).toBeDefined();
+      expect(button('Roll back')).toBeDefined();
+      act(() => tx.seed({ t1: closedState }));
+      expect(container.textContent).not.toContain('Transaction open');
+      expect(button('Roll back')).toBeUndefined();
+    });
+
+    it('Commit on a non-prod source ends the transaction at once', async () => {
+      renderTx(devDs);
+      await settle();
+      open(Date.now());
+      act(() => button('Commit')!.click());
+      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'commit' }]);
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    });
+
+    it('Commit on prod asks first and sends confirmed only from the sheet', async () => {
+      renderTx();
+      await settle();
+      open(Date.now());
+      act(() => button('Commit')!.click());
+      expect(txCalls('db:tx-end')).toHaveLength(0);
+      const sheet = document.querySelector('[role="alertdialog"]')!;
+      expect(sheet.textContent).toContain('Commit on prod-db?');
+      expect(sheet.textContent).toContain('The transaction’s changes become permanent. This can’t be undone.');
+      act(() => sheetButton('Cancel').click());
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(txCalls('db:tx-end')).toHaveLength(0);
+      act(() => button('Commit')!.click());
+      act(() => sheetButton('Commit').click());
+      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'commit', confirmed: true }]);
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    });
+
+    it('a confirm ack opens the sheet, whose Commit sends confirmed', async () => {
+      renderTx(devDs);
+      await settle();
+      open(Date.now());
+      act(() => button('Commit')!.click());
+      ackTx('db:tx-end', { ok: false, confirm: { target: 'dev-db' } });
+      await settle();
+      expect(document.querySelector('[role="alertdialog"]')!.textContent).toContain('Commit on dev-db?');
+      expect(mocks.toastError).not.toHaveBeenCalled();
+      act(() => sheetButton('Commit').click());
+      expect(txCalls('db:tx-end').map((c) => (c[1] as { confirmed?: boolean }).confirmed)).toEqual([undefined, true]);
+    });
+
+    it('Roll back on prod never asks', async () => {
+      renderTx();
+      await settle();
+      open(Date.now());
+      act(() => button('Roll back')!.click());
+      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'rollback' }]);
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    });
+
+    it('a failed end toasts through toastError', async () => {
+      renderTx();
+      await settle();
+      open(Date.now());
+      act(() => button('Roll back')!.click());
+      ackTx('db:tx-end', { ok: false, error: 'The connection closed.' });
+      await settle();
+      expect(mocks.toastError).toHaveBeenCalledTimes(1);
+      expect((mocks.toastError.mock.calls[0][0] as Error).message).toBe('The connection closed.');
+    });
+
+    it('the switch and the buttons are disabled while the console is busy', async () => {
+      renderTx();
+      await settle();
+      act(() => { void store.run(['SELECT 1']); });
+      expect(radio('Manual')!.disabled).toBe(true);
+      open(Date.now());
+      expect(button('Commit')!.disabled).toBe(true);
+      expect(button('Roll back')!.disabled).toBe(true);
+    });
+
+    it('palette Commit and Roll back exist only while open, not busy, and on the visible tab', async () => {
+      renderTx(devDs);
+      await settle();
+      expect(txCommands()).toEqual([]);
+      open(Date.now());
+      expect(txCommands().sort()).toEqual(['database:commit', 'database:rollback']);
+      expect(contributedCommands().find((c) => c.id === 'database:commit')!.title).toBe('Commit transaction');
+      expect(contributedCommands().find((c) => c.id === 'database:rollback')!.title).toBe('Roll back transaction');
+      act(() => contributedCommands().find((c) => c.id === 'database:rollback')!.run());
+      expect(txCalls('db:tx-end').map((c) => (c[1] as { action: string }).action)).toEqual(['rollback']);
+      renderTx(devDs, false);
+      expect(txCommands()).toEqual([]);
+      renderTx(devDs, true);
+      act(() => { void store.run(['SELECT 1']); });
+      expect(txCommands()).toEqual([]);
+      act(() => tx.seed({ t1: closedState }));
     });
   });
 });
