@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DataSource, DbResultEvent, DbTab } from '@argus/shared';
+import type { DataSource, DbResultEvent, DbTab, DbTxEvent, DbTxLost, DbTxState } from '@argus/shared';
 import { createDbWiring } from './dbWiring.js';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
@@ -20,6 +20,10 @@ function harness() {
   let emitted = 0;
   let closed = 0;
   let saved: DbTab[] = [];
+  const sources = new Map<string, Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'>>([['ds1', { id: 'ds1', name: 'One', color: 'none', readOnly: false }]]);
+  const liveWindows = new Set<string>(['main', 'w1']);
+  const tx: DbTxEvent[] = [];
+  const txLost: DbTxLost[] = [];
   const queries: Array<{ sql: string; params: unknown[] }> = [];
   const pool: DbPool = { query: async (sql, params) => { queries.push({ sql, params }); return []; }, serverVersion: () => '8.0', close: async () => { closed++; } };
   const w = createDbWiring({
@@ -27,13 +31,16 @@ function harness() {
     emitChanged: () => { emitted++; },
     driver: { openPool: async () => pool, openSession: async () => { throw new Error('no sessions here'); } },
     resolve: (id) => (id === 'ds1' ? opts : null),
-    dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
+    dataSource: (id) => sources.get(id),
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
     dataSources: () => [],
     requestWrite: () => undefined,
     onAgentWrite: () => {},
+    emitTx: (e) => { tx.push(e); },
+    emitTxLost: (e) => { txLost.push(e); },
+    isLiveWindow: (id) => liveWindows.has(id),
   });
   return {
     w,
@@ -41,6 +48,10 @@ function harness() {
     emitted: () => emitted,
     closed: () => closed,
     queries,
+    sources,
+    liveWindows,
+    tx,
+    txLost,
   };
 }
 
@@ -169,6 +180,9 @@ function runningHarness() {
     dataSources: () => [],
     requestWrite: () => undefined,
     onAgentWrite: () => {},
+    emitTx: () => {},
+    emitTxLost: () => {},
+    isLiveWindow: () => true,
   });
   return { w, setEnabled: (v: boolean) => { enabled = v; }, poolsOpened: () => poolsOpened, queries };
 }
@@ -384,6 +398,9 @@ test("changes uses the wiring's driver", async () => {
     dataSources: () => [],
     requestWrite: () => undefined,
     onAgentWrite: () => {},
+    emitTx: () => {},
+    emitTxLost: () => {},
+    isLiveWindow: () => true,
   });
   const r = await w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
   assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
@@ -664,6 +681,9 @@ test('the wiring builds the statement history over the given store', async () =>
     dataSources: () => [],
     requestWrite: () => undefined,
     onAgentWrite: () => {},
+    emitTx: () => {},
+    emitTxLost: () => {},
+    isLiveWindow: () => true,
   });
   assert.ok(w.history instanceof DbHistoryService);
   await w.history.append({ dataSourceId: 'ds1', source: 'agent', sessionId: 's', sessionName: 'S', sql: 'SELECT 1', kind: 'read', outcome: 'ok' });
@@ -710,10 +730,101 @@ test('the agent service writes through the wiring: activity and the approval hoo
     tabStore: { load: async () => [], save: async () => {} } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
+    emitTx: () => {},
+    emitTxLost: () => {},
+    isLiveWindow: () => true,
   });
   const r = await w.agent.execute({ sessionId: 's1', name: 'S' }, 'p1', 'DELETE FROM t');
   assert.equal(r.kind, 'ok');
   assert.equal(gateCalls.length, 1);
   assert.deepEqual(activity, [{ dataSourceName: 'Prod', sessionName: 'S', affectedRows: 2 }]);
   assert.deepEqual(w.history.list('p1').map((e) => e.outcome), ['ok']);
+});
+
+// ---- transactions: db:tx / db:tx-lost ----
+
+type TxDeps = { onTxState: (tabId: string, state: DbTxState) => void; onTxLost: (tabId: string, dataSourceId: string) => void };
+/** The callbacks the wiring handed ConsoleService (what its retire / readTx call). */
+const txDeps = (h: ReturnType<typeof harness>) => (h.w.consoles as unknown as { deps: TxDeps }).deps;
+const OPEN: DbTxState = { open: true, since: 1000, manual: false, seq: 1 };
+const CLOSED: DbTxState = { open: false, since: null, manual: false, seq: 2 };
+
+async function consoleTab(h: ReturnType<typeof harness>): Promise<string> {
+  const opened = await h.w.tabs.open({ dataSourceId: 'ds1', kind: 'console' }, true);
+  assert.ok(opened.ok);
+  return opened.tab.id;
+}
+
+test('wiring: a transaction state change emits db:tx; a loss emits db:tx-lost with the source name and the owner', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoleText.claim(tabId, 'w1');
+  txDeps(h).onTxState(tabId, OPEN);
+  assert.deepEqual(h.tx, [{ tabId, state: OPEN }]);
+  txDeps(h).onTxState(tabId, CLOSED);
+  txDeps(h).onTxLost(tabId, 'ds1');
+  assert.deepEqual(h.tx.at(-1), { tabId, state: CLOSED });
+  assert.deepEqual(h.txLost, [{ tabId, dataSourceName: 'One', windowId: 'w1' }]);
+});
+
+test('wiring: the live name and owner win over the snapshot taken when the transaction opened', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoleText.claim(tabId, 'w1');
+  txDeps(h).onTxState(tabId, OPEN);
+  h.sources.get('ds1')!.name = 'Renamed';
+  h.liveWindows.add('w2');
+  h.w.consoleText.claim(tabId, 'w2');
+  txDeps(h).onTxLost(tabId, 'ds1');
+  assert.deepEqual(h.txLost, [{ tabId, dataSourceName: 'Renamed', windowId: 'w2' }]);
+});
+
+test('wiring: after a delete the loss still names the source and its window, from the snapshot (F9)', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoleText.claim(tabId, 'w1');
+  txDeps(h).onTxState(tabId, OPEN);
+  // The delete route removes the source first; the tab close drops the owner in parallel.
+  h.sources.delete('ds1');
+  await h.w.consoleText.remove(tabId);
+  assert.equal(h.w.consoleText.ownerOf(tabId), undefined);
+  txDeps(h).onTxState(tabId, CLOSED);
+  txDeps(h).onTxLost(tabId, 'ds1');
+  assert.deepEqual(h.txLost, [{ tabId, dataSourceName: 'One', windowId: 'w1' }]);
+});
+
+test('wiring: an owner that is not a live window, or no owner, reports windowId null (F10)', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  txDeps(h).onTxState(tabId, OPEN);
+  txDeps(h).onTxLost(tabId, 'ds1');
+  h.w.consoleText.claim(tabId, 'w-closed');
+  txDeps(h).onTxState(tabId, OPEN);
+  txDeps(h).onTxLost(tabId, 'ds1');
+  assert.deepEqual(h.txLost, [
+    { tabId, dataSourceName: 'One', windowId: null },
+    { tabId, dataSourceName: 'One', windowId: null },
+  ]);
+});
+
+test('wiring: with the beta off nothing is emitted for transactions', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoleText.claim(tabId, 'w1');
+  h.setEnabled(false);
+  txDeps(h).onTxState(tabId, OPEN);
+  txDeps(h).onTxLost(tabId, 'ds1');
+  assert.deepEqual(h.tx, []);
+  assert.deepEqual(h.txLost, []);
+});
+
+test('wiring: quit and beta off close the consoles quietly (no lost toast)', async () => {
+  const h = harness();
+  const calls: unknown[] = [];
+  h.w.consoles.closeAll = async (o) => { calls.push(o); };
+  await h.w.quit();
+  assert.deepEqual(calls, [{ quiet: true }]);
+  h.setEnabled(false);
+  await h.w.applyBeta();
+  assert.deepEqual(calls, [{ quiet: true }, { quiet: true }]);
 });

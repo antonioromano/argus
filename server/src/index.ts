@@ -632,6 +632,10 @@ const dbWiring = createDbWiring({
   requestWrite: () => mcpDbWriteHook,
   // Payload-light (no SQL, no rows), local-only room, beta on only.
   onAgentWrite: (a) => { if (isDatabaseEnabled()) io.to(DB_LOCAL_ROOM).emit('db:agent-activity', a); },
+  // Console transactions: the wiring calls these only while the beta is on. Local-only room, no SQL.
+  emitTx: (e) => { io.to(DB_LOCAL_ROOM).emit('db:tx', e); },
+  emitTxLost: (e) => { io.to(DB_LOCAL_ROOM).emit('db:tx-lost', e); },
+  isLiveWindow: (id) => windowRegistry.getState().windows.some((w) => w.id === id),
 });
 app.use('/api/databases', createDatabaseRoutes({
   isEnabled: isDatabaseEnabled,

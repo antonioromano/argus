@@ -196,6 +196,9 @@ test('the kill path is tunneled (through the wiring\'s own TunnelManager)', asyn
     dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
     tabStore: { load: async () => saved, save: async (tabs: DbTab[]) => { saved = tabs; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    emitTx: () => {},
+    emitTxLost: () => {},
+    isLiveWindow: () => true,
   });
   // The console's kill, as ConsoleService calls it: over connections.use → the metadata pool.
   const deps = (w.consoles as unknown as { deps: { kill: (id: string, t: number, mayOpen: boolean) => Promise<void> } }).deps;

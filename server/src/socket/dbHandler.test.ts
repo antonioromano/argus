@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Socket } from 'socket.io';
-import type { ClientToServerEvents, DbFetchMoreRequest, DbResultEvent, DbRunRequest, ServerToClientEvents } from '@argus/shared';
+import type {
+  ClientToServerEvents, DbFetchMoreRequest, DbResultEvent, DbRunRequest, DbTxEndRequest, DbTxModeRequest, DbTxState, ServerToClientEvents,
+} from '@argus/shared';
 import { FILTER_MAX_CHARS, RUN_STATEMENTS_MAX_BYTES } from '../services/db/limits.js';
 import { attachDbSocketHandlers, BETA_OFF, type DbSocketDeps } from './dbHandler.js';
 import { RENDERER_ONLY } from '../middleware/dbRendererGate.js';
@@ -28,15 +30,20 @@ function fakeSocket(given: Record<string, unknown> | null | 'local' = 'local') {
   return { socket: socket as unknown as Socket<ClientToServerEvents, ServerToClientEvents>, emitted, trigger, listeners: socket.listeners };
 }
 
+const TX_STATE: DbTxState = { open: false, since: null, manual: true, seq: 2 };
+
 function fakeConsoles() {
+  const txCalls = { mode: [] as DbTxModeRequest[], end: [] as DbTxEndRequest[] };
   const calls = { run: [] as Array<[DbRunRequest, DbResultSink]>, fetchMore: [] as Array<[DbFetchMoreRequest, DbResultSink]>, cancel: [] as Array<[string, string]>, dropSink: [] as DbResultSink[] };
   const consoles: DbSocketDeps['consoles'] = {
     run: async (req, sink) => { calls.run.push([req, sink]); return { ok: true }; },
     fetchMore: async (req, sink) => { calls.fetchMore.push([req, sink]); return { ok: true }; },
     cancel: async (tabId, runId) => { calls.cancel.push([tabId, runId]); },
     dropSink: (sink) => { calls.dropSink.push(sink); },
+    setTxMode: async (req) => { txCalls.mode.push(req); return { ok: true, state: TX_STATE }; },
+    endTx: async (req) => { txCalls.end.push(req); return { ok: true, state: TX_STATE }; },
   };
-  return { consoles, calls };
+  return { consoles, calls, txCalls };
 }
 
 /** The handshake already ran the gate; the handlers read `socket.data.dbRenderer`. */
@@ -243,4 +250,103 @@ test('db: a handler re-checks the renderer flag on every event', async () => {
   assert.deepEqual(calls.run, []);
   assert.deepEqual(calls.fetchMore, []);
   assert.deepEqual(calls.cancel, []);
+});
+
+// ---- transactions: db:tx-mode / db:tx-end ----
+
+const INVALID = 'Couldn’t read the request. Reload the window and try again.';
+const okMode = { tabId: TAB, windowId: 'w_1', manual: true };
+const okEnd = { tabId: TAB, windowId: 'w_1', action: 'commit' };
+
+test('db: a local renderer socket gets db:tx-mode and db:tx-end listeners; an exposed one none', () => {
+  const s = fakeSocket();
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles: fakeConsoles().consoles });
+  for (const ev of ['db:tx-mode', 'db:tx-end']) assert.equal(s.listeners(ev).length, 1, ev);
+  const x = fakeSocket({ exposedRequest: true });
+  attachDbSocketHandlers(x.socket, { rendererGate, isEnabled: () => true, consoles: fakeConsoles().consoles });
+  for (const ev of ['db:tx-mode', 'db:tx-end']) assert.equal(x.listeners(ev).length, 0, ev);
+});
+
+test('db: a valid db:tx-mode / db:tx-end reaches the service with a fresh object and acks its answer', async () => {
+  const s = fakeSocket();
+  const { consoles, txCalls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
+  const mode = { ...okMode, extra: 'x' };
+  assert.deepEqual(await ackOf(s.trigger, 'db:tx-mode', mode), { ok: true, state: TX_STATE });
+  assert.deepEqual(txCalls.mode, [{ tabId: TAB, windowId: 'w_1', manual: true }]);
+  assert.notEqual(txCalls.mode[0], mode);
+  await ackOf(s.trigger, 'db:tx-mode', { ...okMode, manual: false });
+  assert.equal(txCalls.mode[1].manual, false);
+
+  const end = { ...okEnd, confirmed: true, extra: 1 };
+  assert.deepEqual(await ackOf(s.trigger, 'db:tx-end', end), { ok: true, state: TX_STATE });
+  assert.deepEqual(txCalls.end[0], { tabId: TAB, windowId: 'w_1', action: 'commit', confirmed: true });
+  assert.notEqual(txCalls.end[0], end);
+  await ackOf(s.trigger, 'db:tx-end', { ...okEnd, action: 'rollback' });
+  assert.deepEqual(txCalls.end[1], { tabId: TAB, windowId: 'w_1', action: 'rollback', confirmed: false });
+  // Only a literal true confirms.
+  for (const confirmed of ['yes', 'true', 1, {}]) {
+    await ackOf(s.trigger, 'db:tx-end', { ...okEnd, confirmed });
+    assert.equal(txCalls.end.at(-1)!.confirmed, false, JSON.stringify(confirmed));
+  }
+});
+
+test('db: malformed db:tx-mode / db:tx-end payloads are refused and never reach the service', async () => {
+  const s = fakeSocket();
+  const { consoles, txCalls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
+  const badModes: unknown[] = [
+    null, 'x', [], {}, { ...okMode, tabId: 7 }, { ...okMode, tabId: '../x' }, { ...okMode, windowId: 'w 1' },
+    { ...okMode, windowId: undefined }, { ...okMode, manual: 'true' }, { ...okMode, manual: 1 }, { tabId: TAB, windowId: 'w_1' },
+  ];
+  for (const p of badModes) assert.deepEqual(await ackOf(s.trigger, 'db:tx-mode', p), { ok: false, error: INVALID }, JSON.stringify(p));
+  const badEnds: unknown[] = [
+    null, {}, { ...okEnd, tabId: 'a'.repeat(65) }, { ...okEnd, windowId: 5 },
+    { ...okEnd, action: 'COMMIT' }, { ...okEnd, action: 'Rollback' }, { ...okEnd, action: 'end' }, { ...okEnd, action: '' },
+    { ...okEnd, action: undefined }, { ...okEnd, action: ['commit'] }, { tabId: TAB, windowId: 'w_1' },
+  ];
+  for (const p of badEnds) assert.deepEqual(await ackOf(s.trigger, 'db:tx-end', p), { ok: false, error: INVALID }, JSON.stringify(p));
+  // No ack at all: no throw, still no call.
+  await s.trigger('db:tx-end', { ...okEnd, action: 'end' });
+  await s.trigger('db:tx-mode', null, 'not a function');
+  assert.deepEqual(txCalls, { mode: [], end: [] });
+});
+
+test('db: beta off refuses db:tx-mode / db:tx-end with BETA_OFF and never calls the service', async () => {
+  const s = fakeSocket();
+  const { consoles, txCalls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => false, consoles });
+  assert.deepEqual(await ackOf(s.trigger, 'db:tx-mode', okMode), { ok: false, error: BETA_OFF });
+  assert.deepEqual(await ackOf(s.trigger, 'db:tx-end', okEnd), { ok: false, error: BETA_OFF });
+  assert.deepEqual(txCalls, { mode: [], end: [] });
+});
+
+test('db: db:tx-mode / db:tx-end refuse a socket without the renderer secret', async () => {
+  for (const data of [{ exposedRequest: false }, { exposedRequest: false, dbRenderer: 'true' }]) {
+    const s = fakeSocket(data);
+    const { consoles, txCalls } = fakeConsoles();
+    attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
+    assert.deepEqual(await ackOf(s.trigger, 'db:tx-mode', okMode), { ok: false, error: RENDERER_ONLY }, JSON.stringify(data));
+    assert.deepEqual(await ackOf(s.trigger, 'db:tx-end', { ...okEnd, confirmed: true }), { ok: false, error: RENDERER_ONLY });
+    assert.deepEqual(txCalls, { mode: [], end: [] });
+  }
+  // The flag is re-checked on every event, too.
+  const s = fakeSocket();
+  const { consoles, txCalls } = fakeConsoles();
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
+  (s.socket.data as { dbRenderer: boolean }).dbRenderer = false;
+  assert.deepEqual(await ackOf(s.trigger, 'db:tx-mode', okMode), { ok: false, error: RENDERER_ONLY });
+  assert.deepEqual(await ackOf(s.trigger, 'db:tx-end', okEnd), { ok: false, error: RENDERER_ONLY });
+  assert.deepEqual(txCalls, { mode: [], end: [] });
+});
+
+test('db: a db:tx-mode / db:tx-end that throws acks the fixed copy, never the error text', async () => {
+  const s = fakeSocket();
+  const { consoles } = fakeConsoles();
+  consoles.setTxMode = async () => { throw new Error('boom password=hunter2'); };
+  consoles.endTx = async () => { throw new Error('boom password=hunter2'); };
+  attachDbSocketHandlers(s.socket, { rendererGate, isEnabled: () => true, consoles });
+  const failed = { ok: false, error: 'Couldn’t update the transaction. Try again.' };
+  assert.deepEqual(await ackOf(s.trigger, 'db:tx-mode', okMode), failed);
+  assert.deepEqual(await ackOf(s.trigger, 'db:tx-end', okEnd), failed);
 });

@@ -57,6 +57,9 @@ test('export integration: whole result streams with bounded memory, XLSX cut, ro
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     exportHost: () => ({ pickSavePath: async (o) => path.join(dir, o.defaultName), reveal: () => {} }),
+    emitTx: () => {},
+    emitTxLost: () => {},
+    isLiveWindow: () => true,
   });
 
   /** Runs a tab (table tab, or console statements) and waits for its end. */

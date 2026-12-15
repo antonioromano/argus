@@ -1,4 +1,4 @@
-import type { DataSource, DbAgentActivity, DbWriteApprovalRequest, DbWriteDecision } from '@argus/shared';
+import type { DataSource, DbAgentActivity, DbTxEvent, DbTxLost, DbTxState, DbWriteApprovalRequest, DbWriteDecision } from '@argus/shared';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import type { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
@@ -41,6 +41,12 @@ export interface DbWiringDeps {
   requestWrite: () => ((req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>) | undefined;
   /** An agent write that ran, or an approved one that didn't: index.ts emits `db:agent-activity` to the local-only room, beta on only. */
   onAgentWrite: (a: DbAgentActivity) => void;
+  /** `db:tx` to the local-only room (a console tab's transaction state changed); called only while the beta is on. */
+  emitTx: (e: DbTxEvent) => void;
+  /** `db:tx-lost` to the local-only room (MySQL rolled a console's transaction back); called only while the beta is on. */
+  emitTxLost: (e: DbTxLost) => void;
+  /** Is this an open Argus window? A console owned by a closed one reports its loss to the main window (`windowId: null`). */
+  isLiveWindow: (windowId: string) => boolean;
   /** The save dialog and Reveal in Finder, injected by Electron main (`setDbExportHost`); undefined → 501. */
   exportHost?: () => DbExportHost | undefined;
   /** Tests only: the export file writer. */
@@ -54,9 +60,10 @@ export interface DbWiringDeps {
 /**
  * The server's database state: pools, open tabs, console text and ownership,
  * console sessions, exports and grid changesets. A pool, tab or owner changing (or a saved data
- * source changing, via `notifyChanged`) emits `db:changed`, but only while the
- * beta is on. `applyBeta` runs on every config change: with the beta off,
- * everything is closed at once (`closeAll`) instead of waiting for the idle timer.
+ * source changing, via `notifyChanged`) emits `db:changed`, and a console transaction changing or
+ * being lost emits `db:tx` / `db:tx-lost`, but only while the beta is on. `applyBeta` runs on
+ * every config change: with the beta off, everything is closed at once (`closeAll`) instead of
+ * waiting for the idle timer.
  *
  * The wiring owns the one TunnelManager, and every service gets the one tunnel-wrapped driver
  * (ruling G1): no service is handed `deps.driver`, so nothing reaches a database around the tunnel.
@@ -79,7 +86,8 @@ export function createDbWiring(deps: DbWiringDeps): {
   /**
    * Beta off (G5): consoles, exports, changesets and agent statements stop together first, so their KILLs still find the pools
    * open (a close path never opens one, and a dropped socket is the backstop); then the pools
-   * close, and the SSH tunnels last. A failing step is logged and the next one still runs.
+   * close, and the SSH tunnels last. A failing step is logged and the next one still runs. An open
+   * console transaction is rolled back without a lost toast (as on quit).
    */
   closeAll: () => Promise<void>;
   /**
@@ -113,14 +121,49 @@ export function createDbWiring(deps: DbWiringDeps): {
   const tabs = new DbTabService({ store: deps.tabStore, onChange: changed });
   const consoleText = new ConsoleTextService({ store: deps.consoleStore, onChange: changed, tabs });
   const history = new DbHistoryService({ store: deps.historyStore });
+  const tabOf = (tabId: string) => tabs.list().find((t) => t.id === tabId);
+  /**
+   * Per console tab with a transaction open: its source's name and owner when it opened (F9). A
+   * delete removes the source before its sessions close, and a tab close drops the owner alongside,
+   * so the lost toast falls back to these. Taken on every open state, dropped once the tab's
+   * transaction is closed (after the loss, if any, was reported: retire reports it synchronously
+   * right after the state change).
+   */
+  const txOpenedOn = new Map<string, { dataSourceName?: string; windowId?: string }>();
+  const onTxState = (tabId: string, state: DbTxState): void => {
+    if (state.open) {
+      const tab = tabOf(tabId);
+      const name = tab ? deps.dataSource(tab.dataSourceId)?.name : undefined;
+      const prev = txOpenedOn.get(tabId);
+      txOpenedOn.set(tabId, { dataSourceName: name ?? prev?.dataSourceName, windowId: consoleText.ownerOf(tabId) ?? prev?.windowId });
+    } else {
+      queueMicrotask(() => { if (!consoles.txState(tabId).open) txOpenedOn.delete(tabId); });
+    }
+    if (deps.isEnabled()) deps.emitTx({ tabId, state });
+  };
+  const onTxLost = (tabId: string, dataSourceId: string): void => {
+    const opened = txOpenedOn.get(tabId);
+    txOpenedOn.delete(tabId);
+    if (!deps.isEnabled()) return;
+    const dataSourceName = deps.dataSource(dataSourceId)?.name ?? opened?.dataSourceName;
+    if (dataSourceName === undefined) {
+      console.warn('[db] a console transaction was rolled back, but its data source is unknown');
+      return;
+    }
+    // F10: a closed window's console is told in the main window.
+    const owner = consoleText.ownerOf(tabId) ?? opened?.windowId;
+    deps.emitTxLost({ tabId, dataSourceName, windowId: owner !== undefined && deps.isLiveWindow(owner) ? owner : null });
+  };
   const consoles = new ConsoleService({
     driver,
     resolve: deps.resolve,
     dataSource: deps.dataSource,
-    tab: (tabId) => tabs.list().find((t) => t.id === tabId),
+    tab: tabOf,
     ownerOf: (tabId) => consoleText.ownerOf(tabId),
     describe,
     kill,
+    onTxState,
+    onTxLost,
   });
   const exports = new ExportService({
     driver,
@@ -175,8 +218,9 @@ export function createDbWiring(deps: DbWiringDeps): {
       console.error(`[db] closing ${what} failed:`, err);
     }
   };
+  // Beta off and quit: consoles roll back without a lost toast (quit asked first; beta off is a residual).
   const stopAll = () => Promise.all([
-    logged('consoles', () => consoles.closeAll())(),
+    logged('consoles', () => consoles.closeAll({ quiet: true }))(),
     logged('exports', () => exports.closeAll())(),
     logged('changesets', () => changes.closeAll())(),
     logged('agent statements', () => agent.closeAll())(),

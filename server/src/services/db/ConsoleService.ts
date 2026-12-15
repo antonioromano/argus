@@ -359,11 +359,19 @@ export class ConsoleService {
     return { dataSourceId: last.dataSourceId, sql: paged.sql, params: [...paged.params], schema };
   }
 
-  /** A console tab's transaction state; with no session, closed in the tab's mode. */
+  /**
+   * A console tab's transaction state; with no session, closed in the tab's mode. A read-only
+   * source always reports Auto (it reopens with autocommit on; its Manual is kept for when it's writable again).
+   */
   txState(tabId: string): DbTxState {
     const entry = this.sessions.get(tabId);
     const open = entry?.txOpen === true;
-    return { open, since: open ? entry!.txSince : null, manual: this.manual.has(tabId), seq: this.txSeq.get(tabId) ?? 0 };
+    return { open, since: open ? entry!.txSince : null, manual: this.manual.has(tabId) && !this.readOnlySource(tabId), seq: this.txSeq.get(tabId) ?? 0 };
+  }
+
+  private readOnlySource(tabId: string): boolean {
+    const tab = this.deps.tab(tabId);
+    return !!tab && this.deps.dataSource(tab.dataSourceId)?.readOnly === true;
   }
 
   /** Every console tab with a session or in Manual mode. */

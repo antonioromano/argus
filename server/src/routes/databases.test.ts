@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import type { Server } from 'http';
 import type { AddressInfo } from 'net';
-import type { DataSource, DataSourceInput, DataSourceView, DbObjectKind, DbTab, TestConnectionResult } from '@argus/shared';
+import type { DataSource, DataSourceInput, DataSourceView, DbObjectKind, DbTab, DbTxState, TestConnectionResult } from '@argus/shared';
 import { createDatabaseRoutes } from './databases.js';
 import { stripDataSource } from '../persistence/DataSourceStore.js';
 import { createJsonBodyParser } from '../middleware/bodyParsers.js';
@@ -133,6 +133,8 @@ const newConsoleText = () => new ConsoleTextService({
 });
 let consoleText = newConsoleText();
 let consoleCalls: string[] = [];
+/** What the fake ConsoleService reports from transactions(). */
+let consoleTx: Record<string, DbTxState> = {};
 
 let introspected: Array<{ fn: string; args: unknown[] }> = [];
 let tableDetail: unknown = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false }], indexes: [], foreignKeys: [], engine: 'InnoDB' };
@@ -240,6 +242,7 @@ before(async () => {
       sweep: () => consoleText.sweep(),
     },
     consoles: {
+      transactions: () => consoleTx,
       closeTab: async (id) => { consoleCalls.push(`closeTab:${id}`); },
       closeForDataSource: async (id) => {
         consoleCalls.push(`closeForDataSource:${id}`);
@@ -305,7 +308,7 @@ beforeEach(async () => {
   await connections.closeAll();
   connections = newConnections(); connectError = null; opened = []; poolsClosed = 0; closedIds = [];
   tabSvc = newTabs(); removedFor = []; introspected = []; dsChanged = 0;
-  consoleDisk = {}; consoleText = newConsoleText(); consoleCalls = []; poolAnswers = []; poolQueries = [];
+  consoleDisk = {}; consoleText = newConsoleText(); consoleCalls = []; consoleTx = {}; poolAnswers = []; poolQueries = [];
   tableDetail = { columns: [{ name: 'id', type: 'int', nullable: false, primaryKey: true, defaultValue: null, generated: false, autoIncrement: false }], indexes: [], foreignKeys: [], engine: 'InnoDB' };
   await exportSvc.closeAll();
   exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = []; exportFail = null;
@@ -426,7 +429,7 @@ test('invalid create input is a 400 from the service', async () => {
   app.use(express.json());
   app.use('/d', createDatabaseRoutes({
     isEnabled: () => true, rendererGate, service: bad, testConnection: async () => ({ ok: true, steps: [] }),
-    connections, tabs: tabSvc, consoleText, consoles: { closeTab: async () => {}, closeForDataSource: async () => {} },
+    connections, tabs: tabSvc, consoleText, consoles: { transactions: () => ({}), closeTab: async () => {}, closeForDataSource: async () => {} },
   }));
   const s = await new Promise<Server>((r) => { const x = app.listen(0, '127.0.0.1', () => r(x)); });
   try {
@@ -885,6 +888,17 @@ test('GET /workspace owners cover only listed console tabs', async () => {
   await call('POST', `/consoles/${c.id}/claim`, { windowId: 'w1' });
   consoleText.claim('ghost', 'w9'); // ownership of a tab that is gone
   assert.deepEqual((await (await call('GET', '/workspace')).json()).owners, { [c.id]: 'w1' });
+});
+
+test('GET /workspace carries the transaction state of listed console tabs only', async () => {
+  saved();
+  const c = await openConsole();
+  const t = await (await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'app', table: 'users' })).json();
+  const open: DbTxState = { open: true, since: 1000, manual: true, seq: 3 };
+  const closed: DbTxState = { open: false, since: null, manual: false, seq: 1 };
+  // A table tab and a tab that is gone are never listed.
+  consoleTx = { [c.id]: open, [t.id]: closed, ghost: closed };
+  assert.deepEqual((await (await call('GET', '/workspace')).json()).transactions, { [c.id]: open });
 });
 
 test('GET /workspace drops console text and owners of tabs that are gone', async () => {

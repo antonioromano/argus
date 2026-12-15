@@ -31,6 +31,8 @@ interface FakeSession extends DbSession {
   lose(): void;
   /** Statements matching it fail with a server error (its message holds the password). */
   failOn: RegExp | null;
+  /** Statements matching it hang until killed, closed or destroyed. */
+  hangOn: RegExp | null;
 }
 
 /** What a statement does, by its text. */
@@ -46,7 +48,7 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
     }
     return { kind: 'rows', stopped: false, tx: tx() };
   };
-  if (/SLEEP/.test(sql)) return new Promise<DbRunOutcome>(() => {});
+  if (/SLEEP/.test(sql) || s.hangOn?.test(sql)) return new Promise<DbRunOutcome>(() => {});
   if (/^(BEGIN|START TRANSACTION)$/i.test(sql)) {
     s.tx.inTransaction = true;
     return { kind: 'ok', affectedRows: 0, info: '', tx: tx() };
@@ -113,6 +115,7 @@ function makeSession(threadId: number, canKill: boolean, tableRows: () => number
     probes: 0,
     probeError: null,
     failOn: null,
+    hangOn: null,
     probeTx: async () => {
       s.probes++;
       if (s.probeError) throw s.probeError;
@@ -1346,4 +1349,43 @@ test('mode: a console on a source made read-only reopens with autocommit on, and
   await runOn(h, ['SELECT n']);
   assert.deepEqual(h.inits.map((i) => [i.readOnly, i.autocommit]), [[true, true]]);
   assert.equal(h.svc.txState('c1').manual, false);
+});
+
+test('txState and transactions() report Auto for a read-only source, even with Manual recorded', async () => {
+  const h = setup();
+  await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: true });
+  assert.equal(h.svc.txState('c1').manual, true);
+  h.sources.get('ds1')!.readOnly = true;
+  assert.equal(h.svc.txState('c1').manual, false);
+  assert.equal(h.svc.transactions().c1.manual, false);
+  h.sources.get('ds1')!.readOnly = false;
+  assert.equal(h.svc.txState('c1').manual, true, 'the recorded mode comes back with a writable source');
+});
+
+test('lost: closeTab while a Commit is running reports the loss exactly once', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  h.sessions[0].hangOn = /^COMMIT$/;
+  const commit = h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit' });
+  await until(() => h.sessions[0].runs.at(-1)?.sql === 'COMMIT');
+  await h.svc.closeTab('c1');
+  const ack = await commit;
+  assert.equal(ack.ok, false);
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  assert.equal(h.svc.txState('c1').open, false);
+});
+
+test('idle close: a timer armed before a transaction opened keeps the session (its own txOpen re-check)', async () => {
+  const h = setup({ idleMs: 20 });
+  await runOn(h, ['SELECT n']); // arms the idle timer, no transaction
+  // The transaction state turns open without a re-arm: the timer must re-check when it fires.
+  const entry = (h.svc as unknown as { sessions: Map<string, { txOpen: boolean; idle: unknown }> }).sessions.get('c1')!;
+  assert.ok(entry.idle, 'the idle timer is armed');
+  entry.txOpen = true;
+  await pause(60);
+  assert.equal(h.sessions[0].closed, 0, 'not closed while open');
+  assert.deepEqual(h.lost, []);
+  entry.txOpen = false;
+  await h.svc.closeAll({ quiet: true });
 });

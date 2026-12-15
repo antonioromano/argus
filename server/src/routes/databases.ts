@@ -35,8 +35,8 @@ export interface DatabaseRouteDeps {
   connections: Pick<ConnectionManager, 'acquire' | 'use' | 'state' | 'close'>;
   tabs: Pick<DbTabService, 'ready' | 'list' | 'open' | 'close' | 'removeForDataSource'>;
   consoleText: Pick<ConsoleTextService, 'ready' | 'get' | 'save' | 'claim' | 'owners' | 'remove' | 'sweep'>;
-  /** Console / table-tab sessions: closed with their tab, and when their data source changes or goes. */
-  consoles: Pick<ConsoleService, 'closeTab' | 'closeForDataSource'>;
+  /** Console / table-tab sessions: closed with their tab, and when their data source changes or goes; their transaction state. */
+  consoles: Pick<ConsoleService, 'transactions' | 'closeTab' | 'closeForDataSource'>;
   /** Exports to a file: stopped (file removed) when their data source changes or goes. */
   exports: Pick<ExportService, 'start' | 'status' | 'cancel' | 'reveal' | 'closeForDataSource'>;
   /** Grid edits: submitted in one transaction; in-flight ones are stopped (rolled back) when their data source changes or goes. */
@@ -278,7 +278,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       tabs: listed,
       connections: connections.state(),
       owners: Object.fromEntries(Object.entries(consoleText.owners()).filter(([tabId]) => consoleIds.has(tabId))),
-      transactions: {},
+      transactions: Object.fromEntries(Object.entries(consoles.transactions()).filter(([tabId]) => consoleIds.has(tabId))),
     };
     res.json(body);
   }));
