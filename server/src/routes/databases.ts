@@ -48,8 +48,8 @@ export interface DatabaseRouteDeps {
    * first, so a use() during the close dials a fresh one, and ends the detached ones last.
    */
   tunnels: Pick<TunnelManager, 'detach'>;
-  /** Agent statement history: read per source, and removed with its source. */
-  history: Pick<DbHistoryService, 'ready' | 'list' | 'removeForDataSource'>;
+  /** Agent statement history: read per source, removed with its source, pruned of sources that are gone. */
+  history: Pick<DbHistoryService, 'ready' | 'list' | 'removeForDataSource' | 'prune'>;
   /** Defaults to `services/db/introspect`; tests pass fakes. */
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   /** After a successful create / update / delete; production wires the gated `db:changed`. */
@@ -526,6 +526,9 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   router.get('/:id/history', asyncHandler(async (req, res) => {
     if (!known(res, req.params.id)) return;
     await history.ready();
+    // A delete whose history cleanup failed left entries of a source that no longer exists:
+    // drop them here (like /workspace does for tabs). A failure only skips the write.
+    await history.prune(service.list().map((d) => d.id)).catch((err) => console.warn('[databases] history prune failed:', err));
     const body: DbHistoryResponse = { entries: history.list(req.params.id) };
     res.json(body);
   }));

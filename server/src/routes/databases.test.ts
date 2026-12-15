@@ -284,6 +284,7 @@ before(async () => {
       ready: () => historySvc.ready(),
       list: (id, limit) => { historyHits++; return historySvc.list(id, limit); },
       removeForDataSource: async (id) => { historyRemovals.push(id); await historySvc.removeForDataSource(id); },
+      prune: (ids) => historySvc.prune(ids),
     },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
@@ -685,6 +686,15 @@ test('GET /:id/history: newest first for a known source, 404 for an unknown one'
   assert.equal((await call('GET', '/missing/history')).status, 404);
   assert.equal((await call('GET', '/bad%20id/history')).status, 404);
   assert.equal(historyHits, 1, 'an unknown source never reaches the history');
+});
+
+test('GET /:id/history prunes the history of sources that no longer exist', async () => {
+  saved();
+  for (const ds of ['abc', 'gone']) {
+    await historySvc.append({ dataSourceId: ds, source: 'agent', sessionId: 's', sessionName: 'S', sql: 'SELECT 1', kind: 'read', outcome: 'ok' });
+  }
+  assert.equal((await call('GET', '/abc/history')).status, 200);
+  assert.deepEqual(historyDisk.map((e) => e.dataSourceId), ['abc']);
 });
 
 test('GET /:id/history behind the gates: exposure 403 before the beta 404, no secret 403, beta off 404', async () => {

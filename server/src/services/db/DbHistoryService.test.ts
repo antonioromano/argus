@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DbHistoryEntry } from '@argus/shared';
 import { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
-import { DbHistoryService, redactSqlSecrets } from './DbHistoryService.js';
+import { DbHistoryService } from './DbHistoryService.js';
 import { DB_HISTORY_ERROR_MAX_CHARS, DB_HISTORY_MAX_PER_SOURCE, DB_HISTORY_SQL_MAX_CHARS } from './limits.js';
 
 const dir = (t: any) => { const d = mkdtempSync(path.join(os.tmpdir(), 'argus-dbhs-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
@@ -82,35 +82,6 @@ test('append redacts the error text too', async (t) => {
   assert.ok(!readFileSync(file, 'utf-8').includes('p4ss'));
 });
 
-test('redactSqlSecrets: each pattern, escaped quotes, other strings untouched', () => {
-  const cases: Array<[string, string]> = [
-    ["CREATE USER u IDENTIFIED BY 'p4ss'", "CREATE USER u IDENTIFIED BY '***'"],
-    ['ALTER USER u IDENTIFIED BY "p4ss"', "ALTER USER u IDENTIFIED BY '***'"],
-    ["create user u identified with caching_sha2_password by 'p4ss'", "create user u identified with caching_sha2_password by '***'"],
-    ["SET PASSWORD = PASSWORD('p4ss')", "SET PASSWORD = PASSWORD('***')"],
-    ["SET PASSWORD = 'p4ss'", "SET PASSWORD = '***'"],
-    ["SET PASSWORD FOR 'u'@'%' = 'p4ss'", "SET PASSWORD FOR 'u'@'%' = '***'"],
-    ["set password for u = \"p4ss\"", "set password for u = '***'"],
-    ["CHANGE MASTER TO MASTER_USER='r', MASTER_PASSWORD='p4ss'", "CHANGE MASTER TO MASTER_USER='r', MASTER_PASSWORD='***'"],
-    ["CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD = 'p4ss'", "CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD = '***'"],
-    ["ALTER USER u IDENTIFIED BY 'new' REPLACE 'p4ss'", "ALTER USER u IDENTIFIED BY '***' REPLACE '***'"],
-    // Escaped quotes inside the literal: nothing after the escape leaks.
-    ["CREATE USER u IDENTIFIED BY 'a\\'p4ss'", "CREATE USER u IDENTIFIED BY '***'"],
-    ["CREATE USER u IDENTIFIED BY 'a''p4ss'", "CREATE USER u IDENTIFIED BY '***'"],
-    ['ALTER USER u IDENTIFIED BY "a""p4ss"', "ALTER USER u IDENTIFIED BY '***'"],
-    ["SET PASSWORD = 'a''p4ss'", "SET PASSWORD = '***'"],
-    ["SET PASSWORD = PASSWORD('a\\'p4ss')", "SET PASSWORD = PASSWORD('***')"],
-    // Other quoted strings stay as they are.
-    ["SELECT 'hello', \"world\" FROM t WHERE name = 'bob'", "SELECT 'hello', \"world\" FROM t WHERE name = 'bob'"],
-    ["CREATE USER u IDENTIFIED BY 'p4ss'; SELECT 'keep'", "CREATE USER u IDENTIFIED BY '***'; SELECT 'keep'"],
-  ];
-  for (const [sql, out] of cases) {
-    const got = redactSqlSecrets(sql);
-    assert.equal(got, out, sql);
-    assert.ok(!got.includes('p4ss'), sql);
-  }
-});
-
 test('redaction runs before truncation: a cut never leaves half a secret', async (t) => {
   const { svc, file } = make(t);
   // The literal straddles the cut: redacted first, so nothing of it survives.
@@ -155,4 +126,55 @@ test('removeForDataSource drops only that source', async (t) => {
   await again.ready();
   assert.deepEqual(again.list('A'), []);
   assert.equal(again.list('B').length, 1);
+});
+
+test('append keeps only the entry fields: extra keys never reach list()', async (t) => {
+  const { svc, file } = make(t);
+  await svc.append({ ...I({ rowCount: undefined }), password: 'hunter2', nested: { a: 1 } } as unknown as Parameters<DbHistoryService['append']>[0]);
+  const [e] = svc.list('A');
+  assert.deepEqual(Object.keys(e).sort(), ['at', 'dataSourceId', 'id', 'kind', 'outcome', 'sessionId', 'sessionName', 'source', 'sql']);
+  assert.ok(!readFileSync(file, 'utf-8').includes('hunter2'));
+});
+
+test('ready re-applies the per-source cap and the sql and error limits to a loaded file', async (t) => {
+  const file = path.join(dir(t), 'h.json');
+  const raw = (i: number, ds = 'A', over: Record<string, unknown> = {}) => ({
+    id: `e-${ds}-${i}`, dataSourceId: ds, at: i, source: 'agent', sessionId: 's', sessionName: 'S', sql: `SELECT ${i}`, kind: 'read', outcome: 'ok', ...over,
+  });
+  const entries = [
+    ...Array.from({ length: DB_HISTORY_MAX_PER_SOURCE + 3 }, (_, i) => raw(i)),
+    raw(0, 'B', { sql: 'y'.repeat(DB_HISTORY_SQL_MAX_CHARS + 10), outcome: 'error', error: 'z'.repeat(DB_HISTORY_ERROR_MAX_CHARS + 10) }),
+  ];
+  writeFileSync(file, JSON.stringify(entries));
+  const svc = new DbHistoryService({ store: new DbHistoryStore(file) });
+  await svc.ready();
+  const a = svc.list('A', 10_000);
+  assert.equal(a.length, DB_HISTORY_MAX_PER_SOURCE);
+  assert.equal(a[0].sql, `SELECT ${DB_HISTORY_MAX_PER_SOURCE + 2}`, 'the newest are kept');
+  const [b] = svc.list('B');
+  assert.equal(b.sql.length, DB_HISTORY_SQL_MAX_CHARS);
+  assert.equal(b.error?.length, DB_HISTORY_ERROR_MAX_CHARS);
+});
+
+test('prune drops the entries of sources that no longer exist, and writes only when it changed something', async (t) => {
+  const file = path.join(dir(t), 'h.json');
+  const store = new DbHistoryStore(file);
+  let saves = 0;
+  const real = store.save.bind(store);
+  store.save = async (e) => { saves++; return real(e); };
+  const svc = new DbHistoryService({ store });
+  await svc.append(I());
+  await svc.append(I({ dataSourceId: 'B' }));
+  await svc.append(I({ dataSourceId: 'C' }));
+  saves = 0;
+  await svc.prune(['A', 'C']);
+  assert.deepEqual(svc.list('B'), []);
+  assert.equal(svc.list('A').length, 1);
+  assert.equal(svc.list('C').length, 1);
+  assert.equal(saves, 1);
+  await svc.prune(['A', 'C', 'D']);
+  assert.equal(saves, 1, 'nothing to prune → no write');
+  const again = new DbHistoryService({ store: new DbHistoryStore(file) });
+  await again.ready();
+  assert.deepEqual(again.list('B'), []);
 });

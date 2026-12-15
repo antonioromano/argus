@@ -2,43 +2,29 @@ import { randomUUID } from 'crypto';
 import type { DbHistoryEntry } from '@argus/shared';
 import type { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
 import { DB_HISTORY_ERROR_MAX_CHARS, DB_HISTORY_MAX_PER_SOURCE, DB_HISTORY_SQL_MAX_CHARS } from './limits.js';
+import { redactErrorSecrets, redactSqlSecrets } from './redactSql.js';
 
 /** `list` returns at most this many entries unless asked for another number. */
 const DEFAULT_LIST_LIMIT = 200;
 
-/**
- * A quoted SQL string literal: single or double quotes, with backslash escapes and doubled
- * quotes inside (`'a\'b'`, `'a''b'`), so an escaped quote never ends the match early.
- */
-const LIT = String.raw`(?:'(?:[^'\\]|\\[\s\S]|'')*'|"(?:[^"\\]|\\[\s\S]|"")*")`;
-const re = (prefix: string, suffix = '') => new RegExp(`(${prefix})${LIT}${suffix ? `(${suffix})` : ''}`, 'gi');
-
-/** Each pattern keeps its first group, replaces the literal with '***', and keeps a closing group if any. */
-const SECRET_PATTERNS: RegExp[] = [
-  // CREATE / ALTER USER … IDENTIFIED [WITH plugin] BY|AS [PASSWORD] '…'
-  re(String.raw`\bIDENTIFIED\s+(?:WITH\s+\S+\s+)?(?:BY|AS)\s+(?:PASSWORD\s+)?`),
-  // ALTER USER … IDENTIFIED BY 'new' REPLACE 'old'
-  re(String.raw`\bREPLACE\s+`),
-  // PASSWORD('…') (MySQL 5.7 and older)
-  re(String.raw`\bPASSWORD\s*\(\s*`, String.raw`\s*\)`),
-  // SET PASSWORD [FOR user] = '…' (MySQL 8)
-  re(String.raw`\bSET\s+PASSWORD\b[^=;]*=\s*`),
-  // MASTER_PASSWORD = '…', SOURCE_PASSWORD='…' and any other *PASSWORD assignment
-  re(String.raw`\b\w*PASSWORD\s*=\s*`),
-];
-
-/**
- * Best-effort redaction of password literals in SQL (G15): the literal after `IDENTIFIED BY`,
- * `REPLACE`, `PASSWORD(…)`, `SET PASSWORD … =` and `…PASSWORD =` becomes `'***'`. Other quoted
- * strings are left as they are.
- */
-export function redactSqlSecrets(sql: string): string {
-  let out = sql;
-  for (const p of SECRET_PATTERNS) out = out.replace(p, (_m, pre: string, ...rest: unknown[]) => {
-    const post = typeof rest[0] === 'string' ? rest[0] : '';
-    return `${pre}'***'${post}`;
-  });
+/** Cuts the SQL and error to their limits; redaction has already run on both. */
+function limitText(e: DbHistoryEntry): DbHistoryEntry {
+  const out = { ...e, sql: e.sql.slice(0, DB_HISTORY_SQL_MAX_CHARS) };
+  if (e.error !== undefined) out.error = e.error.slice(0, DB_HISTORY_ERROR_MAX_CHARS);
   return out;
+}
+
+/** Keeps the newest DB_HISTORY_MAX_PER_SOURCE of each source (or of `only`), in order. */
+function capPerSource(entries: DbHistoryEntry[], only?: string): DbHistoryEntry[] {
+  const seen = new Map<string, number>();
+  const keep: boolean[] = new Array(entries.length);
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const ds = entries[i].dataSourceId;
+    const n = (seen.get(ds) ?? 0) + 1;
+    seen.set(ds, n);
+    keep[i] = (only !== undefined && ds !== only) || n <= DB_HISTORY_MAX_PER_SOURCE;
+  }
+  return entries.filter((_, i) => keep[i]);
 }
 
 /**
@@ -62,8 +48,9 @@ export class DbHistoryService {
     this.newId = deps.newId ?? randomUUID;
   }
 
+  /** Loads the file and re-applies the limits to it (a hand-edited or older file is capped too). */
   ready(): Promise<void> {
-    this.loaded ??= this.store.load().then((l) => { this.items = l; });
+    this.loaded ??= this.store.load().then((l) => { this.items = capPerSource(l.map(limitText)); });
     return this.loaded;
   }
 
@@ -81,22 +68,18 @@ export class DbHistoryService {
   }
 
   append(e: Omit<DbHistoryEntry, 'id' | 'at'>): Promise<void> {
+    // Only the entry's own fields, so a caller's extra keys never reach memory, disk or GET /history.
     const entry: DbHistoryEntry = {
-      ...e,
-      id: this.newId(),
-      at: this.now(),
-      sql: redactSqlSecrets(e.sql).slice(0, DB_HISTORY_SQL_MAX_CHARS),
+      id: this.newId(), dataSourceId: e.dataSourceId, at: this.now(), source: e.source,
+      sessionId: e.sessionId, sessionName: e.sessionName,
+      sql: redactSqlSecrets(e.sql), kind: e.kind, outcome: e.outcome,
     };
-    if (e.error !== undefined) entry.error = redactSqlSecrets(e.error).slice(0, DB_HISTORY_ERROR_MAX_CHARS);
+    if (e.rowCount !== undefined) entry.rowCount = e.rowCount;
+    if (e.affectedRows !== undefined) entry.affectedRows = e.affectedRows;
+    if (e.error !== undefined) entry.error = redactErrorSecrets(e.error, e.sql);
+    const limited = limitText(entry);
     return this.locked(async () => {
-      let next = [...this.items, entry];
-      const ofSource = next.filter((x) => x.dataSourceId === entry.dataSourceId);
-      const excess = ofSource.length - DB_HISTORY_MAX_PER_SOURCE;
-      if (excess > 0) {
-        const drop = new Set(ofSource.slice(0, excess));
-        next = next.filter((x) => !drop.has(x));
-      }
-      await this.commit(next);
+      await this.commit(capPerSource([...this.items, limited], limited.dataSourceId));
     });
   }
 
@@ -107,6 +90,15 @@ export class DbHistoryService {
       if (this.items[i].dataSourceId === dataSourceId) out.push({ ...this.items[i] });
     }
     return out;
+  }
+
+  /** Drops the entries of every data source not in `keep` (a delete whose cleanup failed). Writes only on a change. */
+  prune(keep: Iterable<string>): Promise<void> {
+    const ids = new Set(keep);
+    return this.locked(async () => {
+      if (this.items.every((x) => ids.has(x.dataSourceId))) return;
+      await this.commit(this.items.filter((x) => ids.has(x.dataSourceId)));
+    });
   }
 
   removeForDataSource(dataSourceId: string): Promise<void> {
