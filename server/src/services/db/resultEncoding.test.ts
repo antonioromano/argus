@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DbCell, DbCellLong } from '@argus/shared';
 import { CELL_CAP_BYTES, EMIT_CAP_BYTES } from './limits.js';
-import { ChunkBuffer, encodeCell } from './resultEncoding.js';
+import { ChunkBuffer, encodeCell, encodeCellCapped } from './resultEncoding.js';
 
 const jsonBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 
@@ -170,4 +170,35 @@ test('ChunkBuffer end() flushes the remainder, and nothing when empty', () => {
   assert.deepEqual(out, [{ rows: [['a'], ['b']], offset: 3 }]);
   buf.end();
   assert.equal(out.length, 1);
+});
+
+test('encodeCellCapped cuts at the given cap', () => {
+  const c = encodeCellCapped('é'.repeat(600), 1024) as DbCellLong;
+  assert.deepEqual(c, { kind: 'text', preview: 'é'.repeat(512), bytes: 1200, truncated: true });
+  assert.equal(encodeCellCapped('x'.repeat(1024), 1024), 'x'.repeat(1024));
+  // encodeCell is encodeCellCapped at CELL_CAP_BYTES.
+  const big = 'é'.repeat(35000);
+  assert.deepEqual(encodeCell(big), encodeCellCapped(big, CELL_CAP_BYTES));
+  const bin = encodeCellCapped(Uint8Array.from([0, 255, 1, 2]), 4) as DbCellLong;
+  assert.deepEqual(bin, { kind: 'binary', preview: '0x00ff', bytes: 4, truncated: true });
+});
+
+test('encodeCellCapped never splits a UTF-8 sequence or a surrogate pair', () => {
+  // 4-byte emoji: a cap of 1023 keeps 255 whole emoji (1020 bytes).
+  const e = encodeCellCapped('😀'.repeat(300), 1023) as DbCellLong;
+  assert.equal(e.preview, '😀'.repeat(255));
+  assert.equal(e.bytes, 1200);
+  // Cuts that land on each byte of an emoji, after an ASCII offset.
+  for (let pad = 0; pad < 4; pad++) {
+    for (let cap = 1020; cap < 1024; cap++) {
+      const p = (encodeCellCapped('a'.repeat(pad) + '😀'.repeat(400), cap) as DbCellLong).preview;
+      assert.ok(Buffer.byteLength(p) <= cap && Buffer.byteLength(p) > cap - 4, `pad ${pad} cap ${cap}`);
+      assert.ok(!p.includes('\uFFFD'), 'no replacement character');
+      assert.match(p, /^a*(😀)*$/u, 'whole emoji only');
+    }
+  }
+  // 3-byte CJK: 341 characters fill 1023 of 1024 bytes.
+  const cjk = encodeCellCapped('中'.repeat(400), 1024) as DbCellLong;
+  assert.equal(cjk.preview, '中'.repeat(341));
+  assert.equal(cjk.bytes, 1200);
 });

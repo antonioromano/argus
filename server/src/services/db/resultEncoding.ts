@@ -10,9 +10,21 @@ function utf8Prefix(buf: Buffer, maxBytes: number): string {
   return buf.subarray(0, end).toString('utf8');
 }
 
+/**
+ * The first `capBytes` UTF-8 bytes of `s`, backed off to a whole character. Encodes only a
+ * head of the string: each UTF-16 unit is at least one UTF-8 byte, so `capBytes` units (one
+ * more if the last starts a surrogate pair) hold the prefix.
+ */
+function stringPrefix(s: string, capBytes: number): string {
+  let units = Math.max(0, capBytes);
+  const last = s.charCodeAt(units - 1);
+  if (last >= 0xd800 && last <= 0xdbff) units++;
+  return utf8Prefix(Buffer.from(s.slice(0, units), 'utf8'), capBytes);
+}
+
 function textCell(s: string, capBytes: number, totalBytes = Buffer.byteLength(s)): DbCell {
   if (totalBytes <= capBytes) return s;
-  return { kind: 'text', preview: utf8Prefix(Buffer.from(s, 'utf8'), capBytes), bytes: totalBytes, truncated: true };
+  return { kind: 'text', preview: stringPrefix(s, capBytes), bytes: totalBytes, truncated: true };
 }
 
 function binaryCell(buf: Uint8Array, capHexChars: number): DbCellLong {
@@ -22,23 +34,28 @@ function binaryCell(buf: Uint8Array, capHexChars: number): DbCellLong {
 }
 
 /**
- * A driver value as it goes to the client. Strings pass through exactly (BIGINT, DECIMAL,
- * DATETIME and JSON arrive as strings) unless longer than CELL_CAP_BYTES; binary values
- * become a hex preview of at most CELL_CAP_BYTES hex characters.
+ * A driver value as a cell. Strings pass through exactly (BIGINT, DECIMAL, DATETIME and JSON
+ * arrive as strings) unless longer than `capBytes` UTF-8 bytes, then they become a preview cut
+ * on a character boundary; binary values become a hex preview of at most `capBytes` hex characters.
  */
-export function encodeCell(v: unknown): DbCell {
+export function encodeCellCapped(v: unknown, capBytes: number): DbCell {
   if (v === null || v === undefined) return null;
-  if (typeof v === 'string') return textCell(v, CELL_CAP_BYTES);
+  if (typeof v === 'string') return textCell(v, capBytes);
   if (typeof v === 'number') return Number.isFinite(v) ? v : String(v);
   if (typeof v === 'bigint' || typeof v === 'boolean') return String(v);
-  if (v instanceof Uint8Array) return binaryCell(v, CELL_CAP_BYTES);
+  if (v instanceof Uint8Array) return binaryCell(v, capBytes);
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? String(v) : v.toISOString();
   if (typeof v === 'object') {
     let json: string | undefined;
     try { json = JSON.stringify(v); } catch { /* cyclic: fall through */ }
-    return textCell(json ?? String(v), CELL_CAP_BYTES);
+    return textCell(json ?? String(v), capBytes);
   }
-  return textCell(String(v), CELL_CAP_BYTES);
+  return textCell(String(v), capBytes);
+}
+
+/** A driver value as it goes to the client: `encodeCellCapped` at CELL_CAP_BYTES. */
+export function encodeCell(v: unknown): DbCell {
+  return encodeCellCapped(v, CELL_CAP_BYTES);
 }
 
 /** A cell's preview cut to `budget` bytes (hex characters for binary). Numbers and nulls are kept. */
