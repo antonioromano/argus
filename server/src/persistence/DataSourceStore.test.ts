@@ -10,6 +10,7 @@ const D = (id: string, over: Record<string, unknown> = {}): DataSource => ({
   id, name: id, engine: 'mysql', host: 'db.local', port: 3306, user: 'root',
   color: 'none', readOnly: false, ...over,
 } as DataSource);
+const FP = 'SHA256:bYkOTJkRhRan65rALE5R7JM8EHGwJtWKAs0DMVoP+BA';
 const dir = (t: any) => { const d = mkdtempSync(path.join(os.tmpdir(), 'argus-dss-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 
 test('missing file → empty list', async (t) => {
@@ -19,7 +20,7 @@ test('missing file → empty list', async (t) => {
 test('round-trip including ssh and options', async (t) => {
   const s = new DataSourceStore(path.join(dir(t), 'ds.json'));
   const full = D('a', { database: 'app', color: 'prod', readOnly: true,
-    ssh: { host: 'bastion', port: 22, user: 'me', keyPath: '/k', hostKeyFingerprint: 'SHA256:x' },
+    ssh: { host: 'bastion', port: 22, user: 'me', keyPath: '/k', hostKeyFingerprint: FP },
     options: { tls: 'encrypt', connectTimeoutMs: 5000 } });
   await s.save([full, D('b')]);
   assert.deepEqual(await s.load(), [full, D('b')]);
@@ -104,4 +105,34 @@ test('validateDataSource: connectTimeoutMs must be an integer from 1000 to 12000
     assert.equal(validateDataSource(D('a', { options: { connectTimeoutMs: ok } })), null, String(ok));
   }
   assert.equal(validateDataSource(D('a', { options: {} })), null);
+});
+
+test('ssh validation', () => {
+  const ssh = { host: 'bastion', port: 22, user: 'me' };
+  const ok = (v: Record<string, unknown>) => validateDataSource(D('a', { ssh: { ...ssh, ...v } }));
+  assert.equal(ok({ keyPath: '/k' }), null, 'legacy: no keySource');
+  assert.equal(ok({ keySource: 'file', keyPath: '/k', hostKeyFingerprint: FP }), null);
+  assert.equal(ok({ keySource: 'argus', publicKey: 'ssh-ed25519 AAAAC3Nz argus-x' }), null);
+  assert.equal(ok({ keySource: 'argus' }), null, 'argus before the server set its key');
+  for (const bad of [
+    {}, { keyPath: '' }, { keySource: 'file' }, { keySource: 'file', keyPath: '' }, { keySource: 'file', keyPath: 3 },
+    { keySource: 'argus', keyPath: '/k' }, { keySource: 'argus', keyPath: '' },
+    { keySource: 'agent', keyPath: '/k' }, { keySource: null, keyPath: '/k' },
+    { keyPath: '/k', hostKeyFingerprint: 'md5:aa' }, { keyPath: '/k', hostKeyFingerprint: 'SHA256:x' },
+    { keySource: 'argus', publicKey: 'ssh-rsa AAAA argus-x' },
+    { keySource: 'argus', publicKey: `ssh-ed25519 ${'A'.repeat(1024)}` },
+    { keySource: 'argus', publicKey: 7 },
+  ]) {
+    assert.notEqual(ok(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('strip keeps keySource, publicKey and hostKeyFingerprint, and drops other ssh keys', async (t) => {
+  const f = path.join(dir(t), 'ds.json');
+  const ssh = { host: 'h', port: 22, user: 'u', keySource: 'argus', publicKey: 'ssh-ed25519 AAAA argus-a', hostKeyFingerprint: FP };
+  await new DataSourceStore(f).save([D('a', { ssh: { ...ssh, privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----', extra: 1 } })]);
+  const raw = readFileSync(f, 'utf-8');
+  assert.ok(!raw.includes('PRIVATE KEY'));
+  assert.deepEqual(JSON.parse(raw)[0].ssh, ssh);
+  assert.deepEqual((await new DataSourceStore(f).load())[0].ssh, ssh);
 });

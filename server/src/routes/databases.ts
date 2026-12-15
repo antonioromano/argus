@@ -101,18 +101,21 @@ function canonical(v: unknown): string {
 
 /**
  * Does an update change what the open pool, console sessions and exports were made for (ruling
- * G13)? The target and its options, the SSH hop, read-only, or a password / passphrase in the
- * body (any value, '' included). Name and color never close anything.
+ * G13)? The target and its options, the SSH hop (a new Argus key included), read-only, or a
+ * password / passphrase in the body (any value, '' included). Name and color never close anything.
  *
  * The renderer keeps a copy (client/src/app/database/dataSourceForm.ts, pinned with `canonical` by
  * check-dep-sync) to ask before a save that would drop pending grid changes; this one decides.
  */
 export function needsReconnect(before: DataSource, after: DataSource, body: DataSourceInput): boolean {
   const carries = (k: 'password' | 'sshPassphrase') => !!body && typeof body === 'object' && Object.hasOwn(body, k);
+  // A new Argus key changes `ssh.publicKey`, which the server sets after the body is sent: the
+  // renderer's copy can only see the request for one.
+  const newArgusKey = after.ssh?.keySource === 'argus' && !!body && typeof body === 'object' && body.regenerateSshKey === true;
   return before.engine !== after.engine || before.host !== after.host || before.port !== after.port
     || before.user !== after.user || (before.database ?? null) !== (after.database ?? null)
     || canonical(before.options) !== canonical(after.options) || canonical(before.ssh) !== canonical(after.ssh)
-    || before.readOnly !== after.readOnly || carries('password') || carries('sshPassphrase');
+    || before.readOnly !== after.readOnly || carries('password') || carries('sshPassphrase') || newArgusKey;
 }
 
 /** A `DbConnectError` → its status and safe message; anything else is rethrown (generic 500). */
@@ -123,13 +126,25 @@ function sendDbError(res: Response, err: unknown): void {
 const PLACEHOLDER_ID = 'unsaved';
 const TARGET_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'color', 'readOnly', 'ssh', 'options'] as const;
 
-/** True when everything a password could be sent to is unchanged. */
-function sameTarget(a: DataSource, b: DataSource): boolean {
-  const ssh = (d: DataSource) => (d.ssh ? [d.ssh.host, d.ssh.port, d.ssh.user, d.ssh.keyPath] : null);
+/**
+ * The SSH key and passphrase pair on the hop alone (ruling G3): host, port, user and which key.
+ * Public-key auth signs the session id, so a new host key can't relay them; the fingerprint is ignored.
+ */
+export function sameSshKeyTarget(a: DataSource, b: DataSource): boolean {
+  const ssh = (d: DataSource) => (d.ssh ? [d.ssh.host, d.ssh.port, d.ssh.user, d.ssh.keySource ?? 'file', d.ssh.keyPath ?? null] : null);
+  return JSON.stringify(ssh(a)) === JSON.stringify(ssh(b));
+}
+
+/**
+ * True when everything a password could be sent to is unchanged: the DB target, its TLS mode, the
+ * SSH hop, and the hop's host key, unless TLS verifies the server (then a new host key can't read it).
+ */
+export function sameTarget(a: DataSource, b: DataSource): boolean {
   return a.host === b.host && a.port === b.port && a.user === b.user
     && (a.database ?? null) === (b.database ?? null)
     && effectiveTlsMode(a) === effectiveTlsMode(b)
-    && JSON.stringify(ssh(a)) === JSON.stringify(ssh(b));
+    && sameSshKeyTarget(a, b)
+    && ((a.ssh?.hostKeyFingerprint ?? null) === (b.ssh?.hostKeyFingerprint ?? null) || effectiveTlsMode(b) === 'verify');
 }
 
 /**

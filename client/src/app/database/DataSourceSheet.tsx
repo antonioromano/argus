@@ -41,6 +41,7 @@ const COLOR_OPTIONS: readonly { value: DataSourceColor; label: string }[] = [
 
 const STEP_LABEL: Record<TestConnectionStepId, string> = {
   ssh: 'SSH tunnel',
+  sshAuth: 'SSH key accepted',
   connect: 'Connect',
   login: 'Log in',
   query: 'Run a query',
@@ -48,6 +49,7 @@ const STEP_LABEL: Record<TestConnectionStepId, string> = {
 
 const STEP_FAILED: Record<TestConnectionStepId, string> = {
   ssh: 'Couldn’t open the SSH tunnel',
+  sshAuth: 'The bastion rejected the key',
   connect: 'Couldn’t reach the server',
   login: 'Couldn’t log in',
   query: 'The test query failed',

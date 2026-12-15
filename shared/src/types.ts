@@ -2211,7 +2211,15 @@ export type DataSourceColor = 'none' | 'test' | 'prod';
  * off for loopback hosts, verify for everything else.
  */
 export type TlsMode = 'verify' | 'encrypt' | 'off';
-export interface DataSourceSsh { host: string; port: number; user: string; keyPath: string; hostKeyFingerprint?: string }
+export type SshKeySource = 'file' | 'argus';
+/** keySource missing = 'file'. 'file' needs keyPath; 'argus' has no keyPath and a server-set publicKey. */
+export interface DataSourceSsh {
+  host: string; port: number; user: string;
+  keySource?: SshKeySource; keyPath?: string;
+  /** OpenSSH public key of the Argus key pair. Set by the server only; ignored in input. */
+  publicKey?: string;
+  hostKeyFingerprint?: string;
+}
 export interface DataSource {
   id: string; name: string; engine: DbEngine;
   host: string; port: number; user: string; database?: string;
@@ -2221,11 +2229,15 @@ export interface DataSource {
 }
 /** What the renderer sees: never a secret. */
 export interface DataSourceView extends DataSource { hasPassword: boolean; hasSshPassphrase: boolean }
-/** Create/update body. `password`: undefined = unchanged, '' = clear, other = set. */
-export interface DataSourceInput extends Omit<DataSource, 'id'> { password?: string; sshPassphrase?: string }
-export type TestConnectionStepId = 'ssh' | 'connect' | 'login' | 'query';
+/**
+ * Create/update body. `password`: undefined = unchanged, '' = clear, other = set.
+ * `regenerateSshKey`: replace the Argus key pair on save.
+ */
+export interface DataSourceInput extends Omit<DataSource, 'id'> { password?: string; sshPassphrase?: string; regenerateSshKey?: boolean }
+export type TestConnectionStepId = 'ssh' | 'sshAuth' | 'connect' | 'login' | 'query';
 export interface TestConnectionStep { id: TestConnectionStepId; ok: boolean; ms: number; error?: string }
-export interface TestConnectionResult { ok: boolean; steps: TestConnectionStep[]; serverVersion?: string }
+export interface SshHostKeyCheck { status: 'unknown' | 'mismatch'; fingerprint: string; expected?: string }
+export interface TestConnectionResult { ok: boolean; steps: TestConnectionStep[]; serverVersion?: string; hostKey?: SshHostKeyCheck }
 export interface DataSourceListResponse { dataSources: DataSourceView[] }
 /** PUT answer: `reconnected` — the update closed the source's pool and sessions (runs and grid edits are gone). */
 export interface DataSourceUpdateResponse extends DataSourceView { reconnected: boolean }

@@ -2,6 +2,7 @@ import { readFile, copyFile } from 'fs/promises';
 import type { DataSource, DataSourceSsh } from '@argus/shared';
 import { atomicWrite } from '../utils/atomicWrite.js';
 import { isTlsMode } from '../services/db/tls.js';
+import { FINGERPRINT_RE } from '../services/db/ssh/sshIdentity.js';
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const COLORS = new Set(['none', 'test', 'prod']);
@@ -10,11 +11,21 @@ const isPort = (n: unknown): n is number => Number.isInteger(n) && (n as number)
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isTimeout = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1000 && (n as number) <= 120000;
 
+const PUBLIC_KEY_MAX = 1024;
+
+/**
+ * keySource missing = 'file' (sources saved before Argus keys). A file key needs a path; an Argus
+ * key has none, and its publicKey (server-set) is an ed25519 line.
+ */
 function isSsh(v: unknown): v is DataSourceSsh {
   const s = v as DataSourceSsh;
-  return !!s && typeof s === 'object'
-    && isStr(s.host) && isPort(s.port) && isStr(s.user) && isStr(s.keyPath)
-    && (s.hostKeyFingerprint === undefined || isStr(s.hostKeyFingerprint));
+  if (!s || typeof s !== 'object' || !isStr(s.host) || !isPort(s.port) || !isStr(s.user)) return false;
+  if (s.hostKeyFingerprint !== undefined && !(isStr(s.hostKeyFingerprint) && FINGERPRINT_RE.test(s.hostKeyFingerprint))) return false;
+  if (s.publicKey !== undefined
+    && !(isStr(s.publicKey) && s.publicKey.startsWith('ssh-ed25519 ') && s.publicKey.length <= PUBLIC_KEY_MAX)) return false;
+  const source = s.keySource === undefined ? 'file' : s.keySource;
+  if (source === 'file') return isStr(s.keyPath) && s.keyPath.length > 0;
+  return source === 'argus' && s.keyPath === undefined;
 }
 
 /** First failing rule as a user-facing message, or null when valid. */
@@ -54,8 +65,10 @@ function strip(d: DataSource): DataSource {
   };
   if (d.database !== undefined) out.database = d.database;
   if (d.ssh) {
-    out.ssh = { host: d.ssh.host, port: d.ssh.port, user: d.ssh.user, keyPath: d.ssh.keyPath };
-    if (d.ssh.hostKeyFingerprint !== undefined) out.ssh.hostKeyFingerprint = d.ssh.hostKeyFingerprint;
+    out.ssh = { host: d.ssh.host, port: d.ssh.port, user: d.ssh.user };
+    for (const k of ['keySource', 'keyPath', 'publicKey', 'hostKeyFingerprint'] as const) {
+      if (d.ssh[k] !== undefined) (out.ssh as unknown as Record<string, unknown>)[k] = d.ssh[k];
+    }
   }
   if (d.options) {
     out.options = {};

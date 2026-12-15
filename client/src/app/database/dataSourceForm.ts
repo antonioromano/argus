@@ -124,7 +124,7 @@ export function tlsWarning(form: Pick<DataSourceForm, 'host' | 'tls'>): string |
 
 /** True when anything a saved password would be sent to differs from the saved source. */
 function targetChanged(form: DataSourceForm, saved: DataSource): boolean {
-  const ssh = (s?: DataSourceSsh) => (s ? [s.host, s.port, s.user, s.keyPath] : null);
+  const ssh = (s?: DataSourceSsh) => (s ? [s.host, s.port, s.user, s.keyPath ?? null] : null);
   const input = toInput(form);
   return input.host !== saved.host || input.port !== saved.port || input.user !== saved.user
     || (input.database ?? null) !== (saved.database ?? null)
@@ -163,10 +163,13 @@ function canonical(v: unknown): string {
  */
 export function needsReconnect(before: DataSource, after: DataSource, body: DataSourceInput): boolean {
   const carries = (k: 'password' | 'sshPassphrase') => !!body && typeof body === 'object' && Object.hasOwn(body, k);
+  // A new Argus key changes `ssh.publicKey`, which the server sets after the body is sent: the
+  // renderer's copy can only see the request for one.
+  const newArgusKey = after.ssh?.keySource === 'argus' && !!body && typeof body === 'object' && body.regenerateSshKey === true;
   return before.engine !== after.engine || before.host !== after.host || before.port !== after.port
     || before.user !== after.user || (before.database ?? null) !== (after.database ?? null)
     || canonical(before.options) !== canonical(after.options) || canonical(before.ssh) !== canonical(after.ssh)
-    || before.readOnly !== after.readOnly || carries('password') || carries('sshPassphrase');
+    || before.readOnly !== after.readOnly || carries('password') || carries('sshPassphrase') || newArgusKey;
 }
 
 /** needsReconnect for the sheet: the saved source against the body it is about to send. */

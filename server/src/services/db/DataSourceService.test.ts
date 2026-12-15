@@ -233,4 +233,120 @@ describe('DataSourceService', () => {
     await svc.update('id-1', { ...base, name: 'Renamed' });
     assert.deepEqual(gets, []);
   });
+  describe('Argus key pair', () => {
+    const argus = { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'argus' as const };
+    const withSsh = (ssh: Record<string, unknown>, more: Partial<DataSourceInput> = {}) =>
+      ({ ...base, ssh, ...more }) as DataSourceInput;
+
+    it('argus key is generated on create', async () => {
+      const { svc, secrets, store } = await setup();
+      const r = await svc.create(withSsh(argus));
+      assert.ok(r.ok);
+      assert.match(r.dataSource.ssh?.publicKey ?? '', /^ssh-ed25519 \S+ /);
+      assert.ok(secrets.get('id-1:ssh-key')?.includes('BEGIN OPENSSH PRIVATE KEY'));
+      assert.equal(svc.readArgusKey('id-1'), secrets.get('id-1:ssh-key'));
+      assert.ok(!JSON.stringify(r.dataSource).includes('PRIVATE KEY'));
+      assert.ok(!JSON.stringify(svc.list()).includes('PRIVATE KEY'));
+      assert.ok(!JSON.stringify(await store.load()).includes('PRIVATE KEY'));
+      assert.equal((await store.load())[0].ssh?.publicKey, r.dataSource.ssh?.publicKey);
+    });
+
+    it('input publicKey is ignored', async () => {
+      const { svc } = await setup();
+      const forged = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIADWr9Y0RPmyLC864IOpizqawdHGoRqa+7Oo/Hqu28tv forged';
+      const r = await svc.create(withSsh({ ...argus, publicKey: forged }));
+      assert.ok(r.ok);
+      assert.notEqual(r.dataSource.ssh?.publicKey, forged);
+      const u = await svc.update('id-1', withSsh({ ...argus, publicKey: forged }));
+      assert.ok(u.ok);
+      assert.equal(u.dataSource.ssh?.publicKey, r.dataSource.ssh?.publicKey);
+      // A file-key source never carries one.
+      const f = await svc.create(withSsh({ ...argus, keySource: 'file', keyPath: '/k', publicKey: forged }));
+      assert.ok(f.ok);
+      assert.equal(f.dataSource.ssh?.publicKey, undefined);
+    });
+
+    it('update keeps the key unless regenerateSshKey', async () => {
+      const { svc, secrets } = await setup();
+      const r = await svc.create(withSsh(argus));
+      assert.ok(r.ok);
+      const key = secrets.get('id-1:ssh-key');
+      const same = await svc.update('id-1', withSsh(argus, { name: 'Renamed' }));
+      assert.ok(same.ok);
+      assert.equal(same.dataSource.ssh?.publicKey, r.dataSource.ssh?.publicKey);
+      assert.equal(secrets.get('id-1:ssh-key'), key);
+      const regen = await svc.update('id-1', withSsh(argus, { regenerateSshKey: true }));
+      assert.ok(regen.ok);
+      assert.notEqual(regen.dataSource.ssh?.publicKey, r.dataSource.ssh?.publicKey);
+      assert.notEqual(secrets.get('id-1:ssh-key'), key);
+      assert.ok(secrets.get('id-1:ssh-key')?.includes('BEGIN OPENSSH PRIVATE KEY'));
+      assert.ok(!('regenerateSshKey' in regen.dataSource));
+    });
+
+    it('a source switched to argus gets a key; regenerateSshKey on a file source does nothing', async () => {
+      const { svc, secrets } = await setup();
+      await svc.create(withSsh({ ...argus, keySource: 'file', keyPath: '/k' }, { regenerateSshKey: true }));
+      assert.equal(secrets.get('id-1:ssh-key'), null);
+      const r = await svc.update('id-1', withSsh(argus));
+      assert.ok(r.ok);
+      assert.ok(r.dataSource.ssh?.publicKey);
+      assert.ok(secrets.get('id-1:ssh-key'));
+    });
+
+    it('switching to file removes <id>:ssh-key', async () => {
+      const { svc, secrets } = await setup();
+      await svc.create(withSsh(argus));
+      const r = await svc.update('id-1', withSsh({ ...argus, keySource: 'file', keyPath: '/k' }));
+      assert.ok(r.ok);
+      assert.equal(r.dataSource.ssh?.publicKey, undefined);
+      assert.equal(secrets.get('id-1:ssh-key'), null);
+      await svc.create(withSsh(argus));
+      const off = await svc.update('id-2', { ...base });
+      assert.ok(off.ok);
+      assert.equal(secrets.get('id-2:ssh-key'), null, 'removing ssh clears it too');
+    });
+
+    it('delete removes <id>:ssh-key', async () => {
+      const { svc, secrets } = await setup();
+      await svc.create(withSsh(argus));
+      assert.ok(await svc.remove('id-1'));
+      assert.equal(secrets.get('id-1:ssh-key'), null);
+      assert.equal(svc.readArgusKey('id-1'), null);
+    });
+
+    it('Keychain unavailable + argus -> 503', async () => {
+      const { svc, store } = await setup(new UnavailableSecretStore());
+      const r = await svc.create(withSsh(argus));
+      assert.deepEqual(r.ok ? null : r.status, 503);
+      assert.deepEqual(await store.load(), []);
+      assert.ok((await svc.create(withSsh({ ...argus, keySource: 'file', keyPath: '/k' }))).ok);
+    });
+
+    it('a failed store save rolls back the generated key', async () => {
+      const { svc, store, secrets } = await setup();
+      const save = store.save.bind(store);
+      store.save = async () => { throw new Error('disk'); };
+      await assert.rejects(svc.create(withSsh(argus)), /disk/);
+      assert.equal(secrets.get('id-1:ssh-key'), null);
+      store.save = save;
+      const r = await svc.create(withSsh(argus));
+      assert.ok(r.ok);
+      const key = secrets.get('id-2:ssh-key');
+      store.save = async () => { throw new Error('disk'); };
+      await assert.rejects(svc.update('id-2', withSsh(argus, { regenerateSshKey: true })), /disk/);
+      assert.equal(secrets.get('id-2:ssh-key'), key, 'a failed regenerate keeps the old key');
+      assert.equal(svc.get('id-2')?.ssh?.publicKey, r.dataSource.ssh?.publicKey);
+      await assert.rejects(svc.update('id-2', withSsh({ ...argus, keySource: 'file', keyPath: '/k' })), /disk/);
+      assert.equal(secrets.get('id-2:ssh-key'), key, 'a failed switch to file keeps the key');
+    });
+
+    it('a key write that throws rolls back and returns 503', async () => {
+      const mem = new MemorySecretStore();
+      const { svc, store } = await setup(flaky(mem, (a) => a.endsWith(':ssh-key')));
+      const r = await svc.create(withSsh(argus, { password: 'pw' }));
+      assert.deepEqual(r.ok ? null : r.status, 503);
+      assert.equal(mem.get('id-1:password'), null);
+      assert.deepEqual(await store.load(), []);
+    });
+  });
 });

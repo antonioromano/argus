@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type { DataSource, DataSourceInput, DataSourceView } from '@argus/shared';
 import { DataSourceStore, validateDataSource } from '../../persistence/DataSourceStore.js';
 import type { SecretStore } from './vault.js';
+import { generateArgusKeyPair } from './ssh/sshIdentity.js';
 
 export type DataSourceResult =
   | { ok: true; dataSource: DataSourceView }
@@ -10,6 +11,8 @@ export type DataSourceResult =
 const KEYCHAIN_UNAVAILABLE = 'Keychain unavailable: passwords can’t be saved.';
 const pwAccount = (id: string) => `${id}:password`;
 const sshAccount = (id: string) => `${id}:ssh-passphrase`;
+/** The Argus key pair's private half (an OpenSSH PEM). Only ever read by the tunnel, never routed. */
+const keyAccount = (id: string) => `${id}:ssh-key`;
 
 /** CRUD for saved connections. Metadata goes to the store, secrets to the Keychain. */
 export class DataSourceService {
@@ -78,16 +81,43 @@ export class DataSourceService {
   }
 
   private async save(id: string, input: DataSourceInput, existing: DataSource | null): Promise<DataSourceResult> {
-    const { password, sshPassphrase, ...rest } = input;
+    const { password, sshPassphrase, regenerateSshKey, ...rest } = input;
     const meta = { ...rest, id } as DataSource;
+    // publicKey is the server's: a client-sent one never reaches validation or disk.
+    if (meta.ssh && typeof meta.ssh === 'object' && !Array.isArray(meta.ssh)) {
+      const { publicKey: _ignored, ...ssh } = meta.ssh;
+      meta.ssh = ssh;
+    }
     const invalid = validateDataSource(meta);
     if (invalid) return { ok: false, status: 400, error: invalid };
     for (const v of [password, sshPassphrase]) {
       if (v !== undefined && typeof v !== 'string') return { ok: false, status: 400, error: 'Secrets must be strings.' };
     }
+    if (regenerateSshKey !== undefined && typeof regenerateSshKey !== 'boolean') {
+      return { ok: false, status: 400, error: 'regenerateSshKey must be a boolean.' };
+    }
 
     const secrets = this.secrets();
-    const writes: [string, string | undefined][] = [[pwAccount(id), password], [sshAccount(id), sshPassphrase]];
+    // The Argus key pair: kept while the source stays on it, made new on first use or on
+    // request, cleared when the source leaves it. undefined = leave the Keychain alone.
+    const wasArgus = existing?.ssh?.keySource === 'argus';
+    let privateKey: string | undefined;
+    if (meta.ssh?.keySource === 'argus') {
+      const kept = wasArgus && !regenerateSshKey ? existing?.ssh?.publicKey : undefined;
+      if (kept) {
+        meta.ssh = { ...meta.ssh, publicKey: kept };
+      } else {
+        if (!secrets.available) return { ok: false, status: 503, error: KEYCHAIN_UNAVAILABLE };
+        const pair = generateArgusKeyPair(`argus-${id}`);
+        meta.ssh = { ...meta.ssh, publicKey: pair.publicKey };
+        privateKey = pair.privateKey;
+      }
+    } else if (wasArgus) {
+      privateKey = '';
+    }
+    const writes: [string, string | undefined][] = [
+      [pwAccount(id), password], [sshAccount(id), sshPassphrase], [keyAccount(id), privateKey],
+    ];
     // Setting a secret needs a usable Keychain; clearing one never does.
     if (!secrets.available && writes.some(([, v]) => v)) {
       return { ok: false, status: 503, error: KEYCHAIN_UNAVAILABLE };
@@ -135,7 +165,7 @@ export class DataSourceService {
       await this.store.save(next);
       this.items = next;
       const s = this.secrets();
-      for (const a of [pwAccount(id), sshAccount(id)]) {
+      for (const a of [pwAccount(id), sshAccount(id), keyAccount(id)]) {
         try { s.remove(a); } catch (err) { console.warn('[DataSourceService] secret cleanup failed:', err); }
       }
       return true;
@@ -146,5 +176,10 @@ export class DataSourceService {
   resolveSecrets(id: string): { password: string | null; sshPassphrase: string | null } {
     const s = this.secrets();
     return { password: s.get(pwAccount(id)), sshPassphrase: s.get(sshAccount(id)) };
+  }
+
+  /** Server-internal only: never routed. The Argus key pair's private key, or null. */
+  readArgusKey(id: string): string | null {
+    return this.secrets().get(keyAccount(id));
   }
 }

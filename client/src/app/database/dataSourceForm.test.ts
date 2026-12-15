@@ -129,4 +129,13 @@ describe('saveReconnects (the copy of the server’s needsReconnect)', () => {
     expect(saveReconnects(saved, { ...body, options: { tls: 'off' } })).toBe(true);
     expect(saveReconnects(saved, { ...body, password: '' })).toBe(true);
   });
+
+  it('an Argus key source: the carried publicKey is no change, regenerateSshKey is one', () => {
+    const ssh = { host: 'bastion', port: 22, user: 'u', keySource: 'argus' as const, publicKey: 'ssh-ed25519 AAAA argus-a' };
+    const argus = { ...saved, ssh };
+    const argusBody = toInput(formFromView(argus));
+    expect(argusBody.ssh).toEqual(ssh);
+    expect(saveReconnects(argus, argusBody)).toBe(false);
+    expect(saveReconnects(argus, { ...argusBody, regenerateSshKey: true })).toBe(true);
+  });
 });

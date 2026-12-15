@@ -1084,6 +1084,68 @@ test('needsReconnect compares options and ssh deeply', async () => {
   assert.equal(needsReconnect(ds, ds, input({ password: 'new' })), true);
 });
 
+test('needsReconnect: a server-kept publicKey is no change; regenerateSshKey on an Argus key is one', async () => {
+  const { needsReconnect } = await import('./databases.js');
+  const ssh = { host: 'b', port: 22, user: 'u', keySource: 'argus' as const, publicKey: 'ssh-ed25519 AAAA argus-a' };
+  const ds = { id: 'a', ...input({ ssh }) };
+  assert.equal(needsReconnect(ds, { ...ds, ssh: { ...ssh } }, input({ ssh })), false);
+  assert.equal(needsReconnect(ds, ds, input({ ssh, regenerateSshKey: false })), false);
+  assert.equal(needsReconnect(ds, ds, input({ ssh, regenerateSshKey: true })), true, 'predicted before the server sets the new key');
+  const file = { ...ds, ssh: { host: 'b', port: 22, user: 'u', keyPath: '/k' } };
+  assert.equal(needsReconnect(file, file, input({ ssh: file.ssh, regenerateSshKey: true })), false, 'nothing is generated for a file key');
+  assert.equal(needsReconnect(ds, { ...ds, ssh: { ...ssh, hostKeyFingerprint: 'SHA256:x' } }, input()), true, 'a trusted host key closes the pool');
+});
+
+// G3: the SSH key pairs on the hop; the DB password also needs the host key (or TLS verify).
+{
+  const FP = 'SHA256:bYkOTJkRhRan65rALE5R7JM8EHGwJtWKAs0DMVoP+BA';
+  const FP2 = 'SHA256:AYkOTJkRhRan65rALE5R7JM8EHGwJtWKAs0DMVoP+BA';
+  const ssh = { host: 'bastion', port: 22, user: 'u', keySource: 'file' as const, keyPath: '/k', hostKeyFingerprint: FP };
+  const ds = (over: Partial<DataSource> = {}): DataSource => ({ id: 'a', ...input({ database: 'app', options: { tls: 'encrypt' }, ssh }), ...over } as DataSource);
+  const sshChanges: Partial<DataSource>[] = [
+    { ssh: { ...ssh, host: 'evil' } }, { ssh: { ...ssh, port: 2222 } }, { ssh: { ...ssh, user: 'root' } },
+    { ssh: { ...ssh, keySource: 'argus', keyPath: undefined } }, { ssh: { ...ssh, keyPath: '/other' } }, { ssh: undefined },
+  ];
+  const dbChanges: Partial<DataSource>[] = [
+    { host: 'other' }, { port: 1 }, { user: 'x' }, { database: 'd' }, { database: undefined }, { options: { tls: 'off' } }, { options: { tls: 'verify' } },
+  ];
+
+  test('sameSshKeyTarget ignores the fingerprint', async () => {
+    const { sameSshKeyTarget } = await import('./databases.js');
+    assert.equal(sameSshKeyTarget(ds(), ds()), true);
+    assert.equal(sameSshKeyTarget(ds({ ssh: undefined }), ds({ ssh: undefined })), true);
+    for (const over of sshChanges) {
+      assert.equal(sameSshKeyTarget(ds(), ds(over)), false, JSON.stringify(over));
+      assert.equal(sameSshKeyTarget(ds(over), ds()), false, `reverse ${JSON.stringify(over)}`);
+    }
+    // A legacy source (no keySource) is a file key.
+    const { keySource: _k, ...legacy } = ssh;
+    assert.equal(sameSshKeyTarget(ds(), ds({ ssh: legacy })), true);
+    for (const over of [{ ssh: { ...ssh, hostKeyFingerprint: FP2 } }, { ssh: { ...ssh, hostKeyFingerprint: undefined } }, { ssh: { ...ssh, publicKey: 'ssh-ed25519 AAAA x' } }, ...dbChanges]) {
+      assert.equal(sameSshKeyTarget(ds(), ds(over)), true, JSON.stringify(over));
+    }
+  });
+
+  test('sameTarget needs the fingerprint unless TLS verifies', async () => {
+    const { sameTarget } = await import('./databases.js');
+    assert.equal(sameTarget(ds(), ds()), true);
+    for (const over of [...sshChanges, ...dbChanges]) {
+      assert.equal(sameTarget(ds(), ds(over)), false, JSON.stringify(over));
+    }
+    for (const fp of [FP2, undefined]) {
+      for (const tls of ['encrypt', 'off'] as const) {
+        const a = ds({ options: { tls } });
+        assert.equal(sameTarget(a, ds({ options: { tls }, ssh: { ...ssh, hostKeyFingerprint: fp } })), false, `${tls} ${fp}`);
+      }
+      assert.equal(sameTarget(ds({ options: { tls: 'verify' } }), ds({ options: { tls: 'verify' }, ssh: { ...ssh, hostKeyFingerprint: fp } })), true, `verify ${fp}`);
+    }
+    // First trust: saved without a fingerprint, tested with one.
+    const bare = { ...ssh, hostKeyFingerprint: undefined };
+    assert.equal(sameTarget(ds({ ssh: bare }), ds()), false);
+    assert.equal(sameTarget(ds({ ssh: { ...ssh, publicKey: 'ssh-ed25519 AAAA a' } }), ds({ ssh: { ...ssh, publicKey: 'ssh-ed25519 BBBB b' } })), true);
+  });
+}
+
 test('close paths stop consoles and exports before the pool closes (their KILL still finds it open)', async () => {
   saved();
   const settled = () => { const log = [...closeLog]; closeLog = []; return log; };
