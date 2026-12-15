@@ -980,6 +980,18 @@ test('Load more still serves a read followed by other reads, and a table tab aft
   assert.equal(rowsOf(tmore.events)[0].values[0], 501);
 });
 
+test('a describe that fails after a cancel refuses with the cancel message, not the describe error', async () => {
+  const gate = deferred<void>();
+  const h = setup({ describeGate: gate.promise, pkError: new Error('pool down') });
+  const first = h.svc.run(tq({}), sink());
+  await until(() => h.described.length === 1);
+  await h.svc.cancel('t1', 'r1');
+  gate.resolve();
+  assert.deepEqual(await first, { ok: false, error: MESSAGES.cancelled });
+  // Refused, so not busy.
+  assert.deepEqual(await h.svc.run(tq({}, 'r2'), sink()), { ok: false, error: 'pool down' });
+});
+
 test('a set operation marks its result not editable: console statements and table-tab filters', async () => {
   const h = setup();
   const s = sink();

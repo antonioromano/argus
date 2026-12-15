@@ -251,7 +251,8 @@ export class ConsoleService {
       const plan = await this.planTable(ds, tableRef, req.table?.orderBy);
       if ('error' in plan) {
         this.finish(active);
-        return { ok: false, error: plan.error };
+        // Stopped while describing (cancel, close): say so, not what the describe ran into.
+        return { ok: false, error: active.stop ? this.stopMessage(active.stop) : plan.error };
       }
       planned = [plan];
     }
