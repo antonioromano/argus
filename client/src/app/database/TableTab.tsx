@@ -9,6 +9,7 @@ import { toastError } from '../../errors/toastError.js';
 import { ResultsPanel, type ResultsEditing, type TableDetails } from './ResultsPanel.js';
 import type { EditStore } from './editStore.js';
 import type { RunStore } from './runStore.js';
+import { pendingInRun, useDiscardGuard } from './useDiscardGuard.js';
 
 /*
  * Databases beta: a table tab. A toolbar with Refresh, then the rows of the table in the
@@ -18,6 +19,7 @@ import type { RunStore } from './runStore.js';
  * show when its store holds no run yet; its results live in the window's DbRunRegistry, so
  * switching tabs and back shows them again without a new query. `paused` (the data source
  * shows Disconnected) holds that first run back: nothing reconnects behind the user's back.
+ * Refresh replaces the rows and drops their grid changes: with changes pending it asks first.
  */
 
 interface TableTabProps {
@@ -48,7 +50,8 @@ export function TableTab({ tab, dataSource, store, paused = false, tree, edits }
       else setRefused({ store, message: ack.error });
     });
   }, [store]);
-  const load = useCallback(() => { setRefused(null); start(); }, [start]);
+  const { guard, sheet: discardSheet } = useDiscardGuard(() => pendingInRun(store, edits));
+  const load = useCallback(() => guard(() => { setRefused(null); start(); }), [guard, start]);
 
   // First show: run once. A remount with results (or a run in flight) keeps them.
   useEffect(() => {
@@ -83,6 +86,7 @@ export function TableTab({ tab, dataSource, store, paused = false, tree, edits }
         <Spacer />
       </Row>
       <div className="argus-db-console-results">{body}</div>
+      {discardSheet}
     </div>
   );
 }

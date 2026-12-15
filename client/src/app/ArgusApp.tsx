@@ -305,6 +305,17 @@ function DesktopInner() {
   const databases = useDatabasesUi(isBetaEnabled(config, 'betaDatabase'), socket, {
     shortcut: formatCombo(shortcuts.resolved['toggle-database']),
   });
+  // Turning the Databases beta off (Settings, the palette, Reset all) drops its pending grid
+  // changes: it asks first. Cancel keeps the beta on and saves the rest of the patch.
+  const { confirmDiscardAll } = databases;
+  const configRef = useRef(config);
+  useEffect(() => { configRef.current = config; });
+  const saveConfig = useCallback(async (patch: Partial<AppConfig>): Promise<AppConfig> => {
+    if (patch.betaDatabase !== false || await confirmDiscardAll()) return updateConfig(patch);
+    const rest = { ...patch };
+    delete rest.betaDatabase;
+    return Object.keys(rest).length > 0 ? updateConfig(rest) : (configRef.current as AppConfig);
+  }, [confirmDiscardAll, updateConfig]);
   // Opening or selecting a session (and a notification click) brings Sessions back.
   const { showSessions, toggle: toggleDatabase } = databases.surface;
   const databaseShown = databases.surface.surface === 'database';
@@ -1220,7 +1231,7 @@ function DesktopInner() {
   const commandContext: Omit<CommandContext, 'menu' | 'beginRename'> = {
     closePalette: app.closeOverlay,
     config,
-    updateConfig: (patch) => { updateConfig(patch).catch(console.error); },
+    updateConfig: (patch) => { saveConfig(patch).catch(console.error); },
     shortcuts: shortcuts.resolved,
     openSettings: (pane, focusSetting) => app.openOverlay({ kind: 'settings', initialTab: pane, focusSetting }),
     toast: (message, tone = 'ok') => pushToast(message, tone),
@@ -1609,7 +1620,7 @@ function DesktopInner() {
             config={config as AppConfig}
             sessions={sessions}
             onClose={app.closeOverlay}
-            onSave={updateConfig}
+            onSave={saveConfig}
             onSaveFlag={handleSaveFlag}
             onDeleteFlag={handleDeleteFlag}
             ngrokStatus={ngrok.status}

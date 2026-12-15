@@ -23,6 +23,7 @@ import type { EditStore } from './editStore.js';
 import { DbRunRegistry } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
 import { useDbSurface } from './useDbSurface.js';
+import { BETA_OFF_MESSAGE, CLOSE_TAB_MESSAGE, DISCONNECT_MESSAGE, useDiscardGuard } from './useDiscardGuard.js';
 
 /** `opening` counts openings, so reopening the same source (Test Connection again) remounts the sheet. */
 type SheetState = { initial?: DataSourceView; autoTest?: boolean; opening: number };
@@ -41,6 +42,11 @@ export interface DatabasesUi {
   switcher: ReactNode | null;
   /** Beta on and a tab open: ⌘⇧D and its palette command can act. */
   available: boolean;
+  /**
+   * Before turning the beta off: true when no grid change is pending or the user chose to
+   * discard them, false on Cancel.
+   */
+  confirmDiscardAll(): Promise<boolean>;
 }
 
 const without = <T,>(r: Readonly<Record<string, T>>, id: string): Record<string, T> => {
@@ -81,6 +87,8 @@ const treeStoreFor = (id: string) => new SchemaTreeStore({
  * disposed when the beta goes off, on unmount and when the page goes away. A dropped store
  * cancels its run and ignores every late event. The registry also holds each result's pending
  * grid edits (dropped with the tab's runs); its `pendingTabs` puts a dot on those tabs.
+ * Closing a tab, Disconnect and turning the beta off ask first while those tabs hold changes;
+ * the delete confirmation says how many are lost.
  */
 export function useDatabasesUi(
   enabled: boolean,
@@ -241,9 +249,16 @@ export function useDatabasesUi(
     const r = registryRef.current;
     if (r) for (const id of tabIds) r.drop(id);
   }, []);
+  const sourceTabIds = useCallback(
+    (dataSourceId: string) => tabsRef.current.filter((t) => t.dataSourceId === dataSourceId).map((t) => t.id),
+    [],
+  );
   const dropSourceRuns = useCallback((dataSourceId: string) => {
-    dropRuns(tabsRef.current.filter((t) => t.dataSourceId === dataSourceId).map((t) => t.id));
-  }, [dropRuns]);
+    dropRuns(sourceTabIds(dataSourceId));
+  }, [dropRuns, sourceTabIds]);
+  /** The pending grid changes of these tabs (every tab when none are given). */
+  const pendingOf = useCallback((tabIds?: readonly string[]) => registryRef.current?.pendingCount(tabIds) ?? 0, []);
+  const { guard, sheet: discardSheet } = useDiscardGuard(() => 0);
   // A tab that left the list (closed in another window, its source deleted) drops its runs.
   const listedTabs = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
@@ -297,17 +312,16 @@ export function useDatabasesUi(
     await openAndShow({ dataSourceId: ds.id, kind: 'console' });
   }, [connectSource, openAndShow]);
 
-  const closeDbTab = useCallback(async (tab: DbTab) => {
+  const closeDbTab = useCallback((tab: DbTab) => guard(() => {
     // Moving off a closed active tab is useDbSurface's job (nextActiveTab).
-    try {
-      await closeTab(tab.id);
-      dropRuns([tab.id]);
-    } catch (err) {
-      toastError(err, 'Couldn’t close the tab');
-    }
-  }, [closeTab, dropRuns]);
+    closeTab(tab.id).then(() => dropRuns([tab.id]), (err: unknown) => toastError(err, 'Couldn’t close the tab'));
+  }, { count: pendingOf([tab.id]), message: CLOSE_TAB_MESSAGE }), [guard, pendingOf, closeTab, dropRuns]);
 
-  const disconnectSource = useCallback(async (ds: DataSourceView) => {
+  const confirmDiscardAll = useCallback((): Promise<boolean> => new Promise((resolve) => {
+    guard(() => resolve(true), { count: pendingOf(), message: BETA_OFF_MESSAGE, onCancel: () => resolve(false) });
+  }), [guard, pendingOf]);
+
+  const doDisconnect = useCallback(async (ds: DataSourceView) => {
     try {
       await disconnect(ds.id);
       setExpanded((p) => withSet(p, ds.id, false));
@@ -319,6 +333,10 @@ export function useDatabasesUi(
       toastError(err, 'Couldn’t disconnect');
     }
   }, [disconnect, dropStore, dropSourceRuns]);
+  const disconnectSource = useCallback((ds: DataSourceView) => guard(
+    () => { void doDisconnect(ds); },
+    { count: pendingOf(sourceTabIds(ds.id)), message: DISCONNECT_MESSAGE },
+  ), [guard, pendingOf, sourceTabIds, doDisconnect]);
 
   const updateSource = useCallback(async (id: string, input: DataSourceInput) => {
     const ds = await update(id, input);
@@ -414,7 +432,7 @@ export function useDatabasesUi(
   const orphaned = onDatabase && !activeDs && !listsLoading && (listsError === null || listsError === undefined);
   useEffect(() => { if (orphaned) showSessions(); }, [orphaned, showSessions]);
 
-  if (!enabled) return { section: null, overlays: null, surface, databaseView: null, switcher: null, available: false };
+  if (!enabled) return { section: null, overlays: null, surface, databaseView: null, switcher: null, available: false, confirmDiscardAll };
 
   const section = (
     <DatabasesSection
@@ -434,9 +452,9 @@ export function useDatabasesUi(
       onToggleExpand={toggleExpand}
       onRetryConnect={(ds) => { void connectSource(ds.id); }}
       onOpenTab={(t) => showDatabase(t.id)}
-      onCloseTab={(t) => { void closeDbTab(t); }}
+      onCloseTab={closeDbTab}
       onNewConsole={(ds) => { void newConsole(ds); }}
-      onDisconnect={(ds) => { void disconnectSource(ds); }}
+      onDisconnect={disconnectSource}
     />
   );
 
@@ -458,7 +476,7 @@ export function useDatabasesUi(
         owners={owners}
         windowId={windowId}
         onSelectTab={(t) => showDatabase(t.id)}
-        onCloseTab={(t) => { void closeDbTab(t); }}
+        onCloseTab={closeDbTab}
         onOpenTable={(schema, table) => { void openAndShow({ dataSourceId: activeDs.id, kind: 'table', schema, table }); }}
         onNewConsole={() => { void newConsole(activeDs); }}
         tree={idle.has(dsId) ? {
@@ -492,6 +510,12 @@ export function useDatabasesUi(
       shortcut={options.shortcut}
     />
   );
+
+  // The confirmation is modal: nothing changes the count while it is open.
+  const deleteLost = pendingDelete ? pendingOf(sourceTabIds(pendingDelete.id)) : 0;
+  const deleteMessage = deleteLost > 0
+    ? `Its saved password is removed from the Keychain, and ${deleteLost} unsaved ${deleteLost === 1 ? 'change' : 'changes'} in its tabs are lost too. This can’t be undone.`
+    : 'Its saved password is removed from the Keychain too. This can’t be undone.';
 
   const overlays = (
     <>
@@ -531,15 +555,16 @@ export function useDatabasesUi(
       <AlertSheet
         isOpen={!!pendingDelete}
         title={`Delete “${pendingDelete?.name ?? ''}”?`}
-        message="Its saved password is removed from the Keychain too. This can’t be undone."
+        message={deleteMessage}
         confirmLabel="Delete"
         confirmDestructive
         confirmLoading={deleting}
         onConfirm={() => { void confirmDelete(); }}
         onCancel={() => setPendingDelete(null)}
       />
+      {discardSheet}
     </>
   );
 
-  return { section, overlays, surface, databaseView, switcher, available: tabs.length > 0 };
+  return { section, overlays, surface, databaseView, switcher, available: tabs.length > 0, confirmDiscardAll };
 }

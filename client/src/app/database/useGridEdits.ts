@@ -95,6 +95,10 @@ function countsOf(changes: DbRowChange[], target: string): SubmitConfirm {
  */
 /** Said when an edit comes in while a Submit runs (the store refuses it). */
 export const SAVING_MESSAGE = 'The changes are being saved. Edit again once that finishes.';
+/** Said when Undo of a Revert all comes in while a Submit runs (the edits it would restore wait for its answer). */
+export const UNDO_WHILE_SAVING_MESSAGE = 'The revert wasn’t undone because changes are being saved.';
+/** Said when Undo of a Revert all comes after its result was replaced or closed. */
+export const UNDO_GONE_MESSAGE = 'The revert can’t be undone: these rows were replaced.';
 /** Said when the caller didn't reload the result after a Submit (a console's other results hold edits). */
 export const NOT_RELOADED_MESSAGE = 'Saved. Other results have unsaved changes, so this result wasn’t reloaded.';
 
@@ -279,7 +283,12 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
     store.reset();
     offerUndo({
       message: `Reverted ${changesLabel(n)}.`,
-      undo: () => store.update(() => before),
+      undo: () => {
+        // The store would refuse both silently.
+        if (store.isDisposed()) { pushToast(UNDO_GONE_MESSAGE, 'warn'); return; }
+        if (store.getSnapshot().submitting) { pushToast(UNDO_WHILE_SAVING_MESSAGE, 'warn'); return; }
+        store.update(() => before);
+      },
       durationMs: UNDO_WINDOW_LONG_MS,
     });
   }, [store]);

@@ -5,6 +5,7 @@ import type { DataSourceView, DbTab, DbWorkspace } from '@argus/shared';
 import { contributedCommands } from '../../commands/registry.js';
 import { useDatabasesUi } from './useDatabasesUi.js';
 import type { RunStore } from './runStore.js';
+import { addRow } from './editModel.js';
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(), remove: vi.fn(), test: vi.fn(), workspace: vi.fn(), open: vi.fn(), close: vi.fn(),
@@ -21,10 +22,11 @@ vi.mock('../../services/api.js', async (orig) => ({
 }));
 
 // The tab bodies: each records the run store it was handed, by tab id.
-const shown = vi.hoisted(() => new Map<string, { store: unknown; owner?: string; windowId?: string }>());
+type EditsOf = (runId: string, index: number) => import('./editStore.js').EditStore;
+const shown = vi.hoisted(() => new Map<string, { store: unknown; owner?: string; windowId?: string; edits?: EditsOf }>());
 vi.mock('./ConsoleTab.js', () => ({
-  ConsoleTab: (p: { tab: { id: string }; store: unknown; owner?: string; windowId: string }) => {
-    shown.set(p.tab.id, { store: p.store, owner: p.owner, windowId: p.windowId });
+  ConsoleTab: (p: { tab: { id: string }; store: unknown; owner?: string; windowId: string; edits?: EditsOf }) => {
+    shown.set(p.tab.id, { store: p.store, owner: p.owner, windowId: p.windowId, edits: p.edits });
     return <div data-testid="console-tab" />;
   },
 }));
@@ -496,5 +498,102 @@ describe('useDatabasesUi', () => {
     expect(socket.listeners('db:result')).toBe(1);
     act(() => root.render(<></>));
     expect(socket.listeners('db:result')).toBe(0);
+  });
+  describe('pending grid changes', () => {
+    const sheet = () => document.querySelector('[role="alertdialog"]');
+    const sheetButton = (label: string) => [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+    /** Shows the tab and gives result 0 of a run of it `n` added rows. */
+    const pend = async (tabId: string, n = 1) => {
+      act(() => ui().surface.showDatabase(tabId));
+      await flush();
+      const edits = shown.get(tabId)!.edits!('r1', 0);
+      act(() => { for (let i = 0; i < n; i++) edits.update((p) => addRow(p, `row${i}`)); });
+      await flush();
+      return edits;
+    };
+
+    it('switching DB tabs and back keeps pending changes', async () => {
+      mocks.list.mockResolvedValue([view('a')]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1'), tab('t2')], ['a']));
+      await mount();
+      const edits = await pend('t1');
+      act(() => ui().surface.showDatabase('t2'));
+      await flush();
+      act(() => ui().surface.showDatabase('t1'));
+      await flush();
+      expect(shown.get('t1')!.edits!('r1', 0)).toBe(edits);
+      expect(edits.getSnapshot().pending.added).toHaveLength(1);
+    });
+
+    it('closing a tab with pending changes asks first; Cancel keeps it open', async () => {
+      mocks.list.mockResolvedValue([view('a')]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1'), tab('t2')], ['a']));
+      await mount();
+      const edits = await pend('t1', 2);
+      await clickEl(container.querySelector('[role="tablist"] [aria-label="Close t1"]')!);
+      expect(mocks.close).not.toHaveBeenCalled();
+      expect(sheet()!.textContent).toContain('Discard 2 changes?');
+      expect(sheet()!.textContent).toContain('Closing the tab loses these changes.');
+      await clickEl(sheetButton('Cancel'));
+      expect(mocks.close).not.toHaveBeenCalled();
+      expect(edits.isDisposed()).toBe(false);
+      await clickEl(container.querySelector('[role="tablist"] [aria-label="Close t1"]')!);
+      await clickEl(sheetButton('Discard changes'));
+      expect(mocks.close).toHaveBeenCalledWith('t1');
+      expect(edits.isDisposed()).toBe(true);
+    });
+
+    it('closing a tab without pending changes closes it at once', async () => {
+      mocks.list.mockResolvedValue([view('a')]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1'), tab('t2')], ['a']));
+      await mount();
+      await pend('t1');
+      await clickEl(container.querySelector('[role="tablist"] [aria-label="Close t2"]')!);
+      expect(sheet()).toBeNull();
+      expect(mocks.close).toHaveBeenCalledWith('t2');
+    });
+
+    it('Disconnect with pending changes in its tabs asks first', async () => {
+      mocks.list.mockResolvedValue([view('a')]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+      await mount();
+      const edits = await pend('t1');
+      await menuItem('Disconnect');
+      expect(mocks.disconnect).not.toHaveBeenCalled();
+      expect(sheet()!.textContent).toContain('Discard 1 change?');
+      expect(sheet()!.textContent).toContain('Disconnecting loses these changes.');
+      await clickEl(sheetButton('Discard changes'));
+      expect(mocks.disconnect).toHaveBeenCalledWith('a');
+      expect(edits.isDisposed()).toBe(true);
+    });
+
+    it('deleting a data source with pending changes says they are lost too', async () => {
+      mocks.list.mockResolvedValue([view('a')]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+      await mount();
+      await pend('t1', 3);
+      act(() => { sourceRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 1, clientY: 1 })); });
+      await clickEl([...document.querySelectorAll('[role="menuitem"]')].find((e) => e.textContent?.trim() === 'Delete')!);
+      expect(sheet()!.textContent).toContain('3 unsaved changes in its tabs are lost too.');
+    });
+
+    it('turning the beta off asks first while changes are pending', async () => {
+      mocks.list.mockResolvedValue([view('a')]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+      await mount();
+      let answer: boolean | undefined;
+      await act(async () => { answer = await ui().confirmDiscardAll(); });
+      expect(answer).toBe(true);
+
+      await pend('t1');
+      let asked!: Promise<boolean>;
+      act(() => { asked = ui().confirmDiscardAll(); });
+      expect(sheet()!.textContent).toContain('Turning off the Databases beta loses these changes.');
+      await clickEl(sheetButton('Cancel'));
+      expect(await asked).toBe(false);
+      act(() => { asked = ui().confirmDiscardAll(); });
+      await clickEl(sheetButton('Discard changes'));
+      expect(await asked).toBe(true);
+    });
   });
 });

@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
 import { ConsoleTab } from './ConsoleTab.js';
-import { RunStore } from './runStore.js';
+import { DbRunRegistry, RunStore } from './runStore.js';
 import { EditStore } from './editStore.js';
 import { addRow } from './editModel.js';
 import { contributedCommands } from '../../commands/registry.js';
@@ -343,6 +343,13 @@ describe('ConsoleTab', () => {
       expect(reruns.map((r) => r.statements)).toEqual([['SELECT 1']]);
     });
 
+    it('a successful Submit re-runs only that statement, without asking', async () => {
+      await twoResults();
+      const reruns = await submitFirst();
+      expect(reruns.map((r) => r.statements)).toEqual([['SELECT 1']]);
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    });
+
     it('another result with unsaved changes skips the reload and says so', async () => {
       const { edits } = await twoResults();
       act(() => edits(1).update((p) => addRow(p, 'keep')));
@@ -350,6 +357,64 @@ describe('ConsoleTab', () => {
       expect(reruns).toEqual([]);
       expect(container.textContent).toContain('Saved. Other results have unsaved changes, so this result wasn’t reloaded.');
       expect(edits(1).getSnapshot().pending.added).toHaveLength(1);
+    });
+  });
+  describe('pending grid changes', () => {
+    const cols = [
+      { name: 'id', type: 'INT', primaryKey: true, numeric: true, schema: 's', table: 't', tableAlias: 't', orgName: 'id' },
+    ];
+    let registry: DbRunRegistry;
+    const editsOf = (runId: string, index: number) => registry.editsFor('t1', runId, index, 'ds1');
+    async function ranTwo() {
+      registry = new DbRunRegistry(socket as never, 'w1');
+      store = registry.storeFor('t1');
+      mocks.describe.mockReturnValue(new Promise(() => {}));
+      act(() => root.render(<ConsoleTab tab={tab} dataSource={{ ...ds, color: 'none' }} owner="w1" store={store} windowId="w1" edits={editsOf} />));
+      await settle();
+      act(() => editor().onRun('all', editor().value, null, 0));
+      ackLastRun({ ok: true });
+      const runId = store.getSnapshot().runId!;
+      act(() => {
+        for (const index of [0, 1]) {
+          store.apply({ runId, type: 'columns', index, sql: `SELECT ${index + 1}`, columns: cols });
+          store.apply({ runId, type: 'rows', index, offset: 0, rows: [[1]] });
+          store.apply({ runId, type: 'done', index, hasMore: false, elapsedMs: 1 } as never);
+        }
+        store.apply({ runId, type: 'end', cancelled: false });
+      });
+      await settle();
+      return runId;
+    }
+    const sheet = () => document.querySelector('[role="alertdialog"]');
+    const sheetButton = (label: string) => [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+
+    it('rerun with pending changes asks first: Cancel keeps them, Discard runs and drops the old edits', async () => {
+      const runId = await ranTwo();
+      const second = editsOf(runId, 1);
+      act(() => second.update((p) => addRow(p, 'a')));
+      act(() => editor().onRun('current', editor().value, null, 0));
+      expect(runCalls()).toHaveLength(1);
+      expect(sheet()!.textContent).toContain('Discard 1 change?');
+      expect(sheet()!.textContent).toContain('The rows will be replaced, so these changes will be lost.');
+      act(() => sheetButton('Cancel').click());
+      expect(sheet()).toBeNull();
+      expect(runCalls()).toHaveLength(1);
+      expect(store.getSnapshot().results).toHaveLength(2);
+      expect(second.getSnapshot().pending.added).toHaveLength(1);
+
+      act(() => contributedCommands().find((c) => c.id === 'database:run-all')!.run());
+      expect(runCalls()).toHaveLength(1);
+      act(() => sheetButton('Discard changes').click());
+      expect(runCalls()).toHaveLength(2);
+      expect(runCalls()[1].statements).toEqual(['SELECT 1', 'SELECT 2']);
+      expect(second.isDisposed()).toBe(true);
+    });
+
+    it('with no pending changes a rerun runs at once', async () => {
+      await ranTwo();
+      act(() => button('Run all')!.click());
+      expect(sheet()).toBeNull();
+      expect(runCalls()).toHaveLength(2);
     });
   });
 });

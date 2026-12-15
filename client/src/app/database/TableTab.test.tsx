@@ -3,12 +3,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
 import { TableTab } from './TableTab.js';
-import { RunStore } from './runStore.js';
+import { DbRunRegistry, RunStore } from './runStore.js';
+import { addRow } from './editModel.js';
 
 const mocks = vi.hoisted(() => ({ toastError: vi.fn() }));
 vi.mock('../../services/api.js', () => ({
   ApiError: class extends Error { status = 0; },
-  api: { fetchDbCell: vi.fn() },
+  api: { fetchDbCell: vi.fn(), describeDbTable: vi.fn(() => new Promise(() => {})) },
 }));
 vi.mock('../../errors/toastError.js', () => ({ toastError: mocks.toastError }));
 
@@ -140,5 +141,45 @@ describe('TableTab', () => {
     expect(container.textContent).toContain('Disconnected');
     render(false);
     expect(runCalls()).toHaveLength(1);
+  });
+  describe('pending grid changes', () => {
+    let registry: DbRunRegistry;
+    const editsOf = (runId: string, index: number) => registry.editsFor('t1', runId, index, 'ds1');
+    function withEdits() {
+      registry = new DbRunRegistry(socket as never, 'w1');
+      store = registry.storeFor('t1');
+      act(() => root.render(<TableTab tab={tab} dataSource={ds} store={store} edits={editsOf} />));
+      ack({ ok: true });
+      stream();
+      const edits = editsOf(store.getSnapshot().runId!, 0);
+      act(() => edits.update((p) => addRow(p, 'a')));
+      return edits;
+    }
+    const sheet = () => document.querySelector('[role="alertdialog"]');
+    const sheetButton = (label: string) => [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+
+    it('Refresh with pending changes asks first: Cancel keeps the rows, Discard reloads and drops them', () => {
+      const edits = withEdits();
+      act(() => button('Refresh')!.click());
+      expect(runCalls()).toHaveLength(1);
+      expect(sheet()!.textContent).toContain('Discard 1 change?');
+      act(() => sheetButton('Cancel').click());
+      expect(runCalls()).toHaveLength(1);
+      expect(container.textContent).toContain('more available');
+      expect(edits.getSnapshot().pending.added).toHaveLength(1);
+      act(() => button('Refresh')!.click());
+      act(() => sheetButton('Discard changes').click());
+      expect(runCalls()).toHaveLength(2);
+      expect(edits.isDisposed()).toBe(true);
+    });
+
+    it('load more keeps pending changes', () => {
+      const edits = withEdits();
+      act(() => { void store.fetchMore(0); });
+      expect(socket.emit.mock.calls.some((c) => c[0] === 'db:fetch-more')).toBe(true);
+      expect(sheet()).toBeNull();
+      expect(edits.isDisposed()).toBe(false);
+      expect(edits.getSnapshot().pending.added).toHaveLength(1);
+    });
   });
 });

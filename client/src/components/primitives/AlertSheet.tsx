@@ -11,6 +11,8 @@ interface AlertSheetProps {
   confirmDestructive?: boolean;
   /** Disables actions and shows the confirm button as busy (for async confirms). */
   confirmLoading?: boolean;
+  /** Focus starts on Cancel instead of the confirm button: the safe answer for a question about losing work. */
+  focusCancel?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   altAction?: { label: string; onClick: () => void };
@@ -25,20 +27,22 @@ export function AlertSheet({
   confirmLabel,
   confirmDestructive = false,
   confirmLoading = false,
+  focusCancel = false,
   onConfirm,
   onCancel,
   altAction,
   rememberChoice,
 }: AlertSheetProps) {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isOpen) {
-      const id = requestAnimationFrame(() => confirmRef.current?.focus());
+      const id = requestAnimationFrame(() => (focusCancel ? cancelRef : confirmRef).current?.focus());
       return () => cancelAnimationFrame(id);
     }
-  }, [isOpen]);
+  }, [isOpen, focusCancel]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -184,7 +188,7 @@ export function AlertSheet({
           </button>
         )}
         <div style={{ display: 'flex', gap: 'var(--s-2)', alignItems: 'center' }}>
-          <button onClick={onCancel} disabled={confirmLoading} style={{ ...ghostBtn, opacity: confirmLoading ? 0.5 : 1 }}>Cancel</button>
+          <button ref={cancelRef} onClick={onCancel} disabled={confirmLoading} style={{ ...ghostBtn, opacity: confirmLoading ? 0.5 : 1 }}>Cancel</button>
           {altAction && (
             <button onClick={() => { altAction.onClick(); onCancel(); }} disabled={confirmLoading} style={ghostBtn}>
               {altAction.label}

@@ -18,6 +18,7 @@ import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
 import { splitSql, statementAt } from './sqlStatements.js';
 import { useConsoleText } from './useConsoleText.js';
+import { pendingInRun, useDiscardGuard } from './useDiscardGuard.js';
 
 /*
  * Databases beta: a console tab. A toolbar (Run, Run all, Cancel while running, the timing), the
@@ -32,6 +33,10 @@ import { useConsoleText } from './useConsoleText.js';
  * true) and another window owns it. It never claims back because the owner changed while it is
  * on screen (two windows would trade it forever): it shows "Open in another window" with
  * Show here instead.
+ *
+ * A user Run (button, ⌘↵, ⌘⇧↵, palette) replaces the run's results and drops their grid
+ * changes: with changes pending it asks first (useDiscardGuard). The reload after a Submit
+ * isn't asked: it runs only when no other result holds changes.
  */
 
 const NO_COMMANDS: readonly Command[] = [];
@@ -112,9 +117,10 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   const textRef = useRef(text);
   useEffect(() => { textRef.current = text; }, [text]);
 
+  const { guard, sheet: discardSheet } = useDiscardGuard(() => pendingInRun(store, edits));
   const send = useCallback((statements: string[]) => {
-    void store.run(statements).then(reportAck);
-  }, [store]);
+    guard(() => { void store.run(statements).then(reportAck); });
+  }, [store, guard]);
 
   const run = useCallback((mode: SqlRunMode, all: string, selection: string | null, offset: number) => {
     if (busy) return;
@@ -240,6 +246,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         onConfirm={() => { void store.runConfirmed().then(reportAck); }}
         onCancel={() => store.dismissConfirm()}
       />
+      {discardSheet}
     </div>
   );
 }

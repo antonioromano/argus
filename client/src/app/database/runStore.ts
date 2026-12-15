@@ -426,6 +426,16 @@ export class DbRunRegistry {
     return store;
   }
 
+  /** The pending changes of the given tabs' current runs (every tab when none are given). */
+  pendingCount(tabIds?: readonly string[]): number {
+    let n = 0;
+    for (const [tabId, tab] of this.edits) {
+      if (tabIds && !tabIds.includes(tabId)) continue;
+      for (const { store } of tab.stores.values()) n += pendingCount(store.getSnapshot().pending);
+    }
+    return n;
+  }
+
   /** The tabs with at least one pending change; the same set object until that changes. */
   pendingTabs = (): ReadonlySet<string> => this.pending;
 

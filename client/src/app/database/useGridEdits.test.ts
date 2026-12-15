@@ -278,6 +278,31 @@ describe('useGridEdits', () => {
     expect(store.getSnapshot().pending).toBe(before);
   });
 
+  it('Undo of Revert all while a Submit runs says why it did nothing', async () => {
+    const store = new EditStore();
+    await mount({ store });
+    twoUpdates(store);
+    act(() => box.cur.revertAll());
+    const offer = mocks.offerUndo.mock.calls[0]![0] as { undo(): void };
+    act(() => store.update((p) => addRow(p, 'new')));
+    const during = store.getSnapshot().pending;
+    act(() => store.setSubmitting(true));
+    act(() => offer.undo());
+    expect(store.getSnapshot().pending).toBe(during);
+    expect(mocks.pushToast).toHaveBeenCalledWith('The revert wasn’t undone because changes are being saved.', 'warn');
+  });
+
+  it('Undo of Revert all after the result was replaced says so', async () => {
+    const store = new EditStore();
+    await mount({ store });
+    twoUpdates(store);
+    act(() => box.cur.revertAll());
+    const offer = mocks.offerUndo.mock.calls[0]![0] as { undo(): void };
+    store.dispose();
+    act(() => offer.undo());
+    expect(mocks.pushToast).toHaveBeenCalledWith('The revert can’t be undone: these rows were replaced.', 'warn');
+  });
+
   it('Preview asks the server for a dry run and returns its statements', async () => {
     const store = new EditStore();
     await mount({ store });
