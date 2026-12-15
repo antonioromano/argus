@@ -905,7 +905,7 @@ describe('closing a console with an open transaction', () => {
     await clickEl(closeX('t1'));
     await clickEl(sheetButton('Commit and close'));
     expect(ends()).toHaveLength(1);
-    expect(ends()[0][1]).toEqual({ tabId: 't1', windowId: 'main', action: 'commit', confirmed: true });
+    expect(ends()[0][1]).toEqual({ tabId: 't1', windowId: 'main', action: 'commit', confirmed: true, since: 1000 });
     expect(mocks.close).not.toHaveBeenCalled();
     await answer({ ok: true, state: closedTx(2) });
     expect(mocks.close).toHaveBeenCalledWith('t1');
@@ -917,7 +917,7 @@ describe('closing a console with an open transaction', () => {
     await clickEl(closeX('t1'));
     await clickEl(sheetButton('Roll back and close'));
     expect(ends()).toHaveLength(1);
-    expect(ends()[0][1]).toEqual({ tabId: 't1', windowId: 'main', action: 'rollback' });
+    expect(ends()[0][1]).toEqual({ tabId: 't1', windowId: 'main', action: 'rollback', since: 1000 });
     // Still asking while the answer is out.
     expect(sheet()).not.toBeNull();
     expect(mocks.close).not.toHaveBeenCalled();
@@ -971,6 +971,41 @@ describe('closing a console with an open transaction', () => {
     expect(sheet()).not.toBeNull();
     await answer({ ok: true, state: closedTx(2) });
     expect(mocks.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('while Roll back is in flight, Commit and close keeps its label; Roll back shows it is working', async () => {
+    await setup(openTx(), shop('prod'));
+    await clickEl(closeX('t1'));
+    await clickEl(sheetButton('Roll back and close'));
+    expect(sheetButton('Commit and close').disabled).toBe(true);
+    expect(sheetButton('Working…').getAttribute('aria-busy')).toBe('true');
+    expect(sheetButton('Cancel').disabled).toBe(true);
+    await answer({ ok: true, state: closedTx(2) });
+    expect(mocks.close).toHaveBeenCalledWith('t1');
+  });
+
+  it('a click that lands after the transaction changed (before the sheet could go) sends nothing', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    const commit = sheetButton('Commit and close');
+    // The new state and the click in one act: the click's handler runs before the re-render.
+    await act(async () => {
+      socket.fire('db:tx', { tabId: 't1', state: { ...openTx(4), since: 2000 } });
+      commit.click();
+    });
+    await flush();
+    expect(ends()).toHaveLength(0);
+    expect(sheet()).toBeNull();
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('the server’s “transaction changed” answer toasts and keeps the tab', async () => {
+    await setup();
+    await clickEl(closeX('t1'));
+    await clickEl(sheetButton('Commit and close'));
+    await answer({ ok: false, error: 'The transaction changed, so nothing was done.' });
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.pushToast.mock.calls.find(([m]) => String(m).includes('The transaction changed, so nothing was done.'))?.[1]).toBe('danger');
   });
 
   it('a transaction that ends some other way while asking (toolbar Commit, lost) closes the sheet and the tab', async () => {

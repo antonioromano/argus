@@ -678,16 +678,16 @@ describe('ConsoleTab', () => {
     it('Commit on a non-prod source ends the transaction at once', async () => {
       renderTx(devDs);
       await settle();
-      open(Date.now());
+      open(4242);
       act(() => button('Commit')!.click());
-      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'commit' }]);
+      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'commit', since: 4242 }]);
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     });
 
     it('Commit on prod asks first and sends confirmed only from the sheet', async () => {
       renderTx();
       await settle();
-      open(Date.now());
+      open(4242);
       act(() => button('Commit')!.click());
       expect(txCalls('db:tx-end')).toHaveLength(0);
       const sheet = document.querySelector('[role="alertdialog"]')!;
@@ -698,7 +698,7 @@ describe('ConsoleTab', () => {
       expect(txCalls('db:tx-end')).toHaveLength(0);
       act(() => button('Commit')!.click());
       act(() => sheetButton('Commit').click());
-      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'commit', confirmed: true }]);
+      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'commit', confirmed: true, since: 4242 }]);
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     });
 
@@ -713,6 +713,10 @@ describe('ConsoleTab', () => {
       expect(mocks.toastError).not.toHaveBeenCalled();
       act(() => sheetButton('Commit').click());
       expect(txCalls('db:tx-end').map((c) => (c[1] as { confirmed?: boolean }).confirmed)).toEqual([undefined, true]);
+      // Both answer about the transaction they were asked for.
+      const since = (txCalls('db:tx-end')[0][1] as { since?: number }).since;
+      expect(typeof since).toBe('number');
+      expect(txCalls('db:tx-end').map((c) => (c[1] as { since?: number }).since)).toEqual([since, since]);
     });
 
     it('a Commit question dies with its transaction and never comes back on the next one', async () => {
@@ -760,9 +764,9 @@ describe('ConsoleTab', () => {
     it('Roll back on prod never asks', async () => {
       renderTx();
       await settle();
-      open(Date.now());
+      open(77);
       act(() => button('Roll back')!.click());
-      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'rollback' }]);
+      expect(txCalls('db:tx-end').map((c) => c[1])).toEqual([{ tabId: 't1', windowId: 'w1', action: 'rollback', since: 77 }]);
       expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     });
 

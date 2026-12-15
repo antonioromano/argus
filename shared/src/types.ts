@@ -2269,7 +2269,11 @@ export interface DbWorkspace {
 /** A console tab's transaction as its session last reported it. `since`: when it opened (ms epoch), null when closed. `manual`: autocommit off. `seq` grows on every change; keep the highest. */
 export interface DbTxState { open: boolean; since: number | null; manual: boolean; seq: number }
 export interface DbTxModeRequest { tabId: string; windowId: string; manual: boolean }
-export interface DbTxEndRequest { tabId: string; windowId: string; action: 'commit' | 'rollback'; confirmed?: boolean }
+export interface DbTxEndRequest {
+  tabId: string; windowId: string; action: 'commit' | 'rollback'; confirmed?: boolean;
+  /** The `since` of the open transaction the user answered about. Given and not the tab's current open one: nothing runs. */
+  since?: number | null;
+}
 export type DbTxAck = { ok: true; state: DbTxState } | { ok: false; error: string } | { ok: false; confirm: { target: string } };
 export interface DbTxEvent { tabId: string; state: DbTxState }
 /** Rolled back because its connection closed. `windowId`: the console's owner, null when none. */

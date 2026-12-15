@@ -374,7 +374,8 @@ export function useDatabasesUi(
   // `since`): if that one ends some other way (the toolbar, a lost connection), the sheet goes
   // and the tab closes as if nothing had been open. Only an ok answer closes the tab.
   const [txClose, setTxClose] = useState<{ tab: DbTab; since: number | null } | null>(null);
-  const [txEnding, setTxEnding] = useState(false);
+  /** The end in flight, if any. */
+  const [txEnding, setTxEnding] = useState<'commit' | 'rollback' | null>(null);
   // Read by the sheet's handlers in the same click (the alt button calls onCancel right after).
   const txEndingRef = useRef(false);
   const txRegistryRef = useRef(txRegistry);
@@ -398,13 +399,16 @@ export function useDatabasesUi(
   const endAndClose = useCallback((action: 'commit' | 'rollback') => {
     const r = txRegistryRef.current;
     if (!txClose || !r || txEndingRef.current) return;
-    const { tab } = txClose;
+    const { tab, since } = txClose;
+    // The answer is about the transaction asked about: if it is no longer the open one, send nothing.
+    const cur = r.get(tab.id);
+    if (!cur.open || cur.since !== since) { setTxClose(null); return; }
     txEndingRef.current = true;
-    setTxEnding(true);
-    // The sheet is the prod confirmation: Commit goes out confirmed.
-    void r.end(tab.id, action, action === 'commit' ? true : undefined).then((a) => {
+    setTxEnding(action);
+    // The sheet is the prod confirmation: Commit goes out confirmed. The server checks `since` too.
+    void r.end(tab.id, action, { confirmed: action === 'commit' ? true : undefined, since }).then((a) => {
       txEndingRef.current = false;
-      setTxEnding(false);
+      setTxEnding(null);
       setTxClose(null);
       if (a.ok) closeNow(tab);
       else toastError(new Error('error' in a ? a.error : ''), action === 'commit' ? 'Couldn’t commit the transaction' : 'Couldn’t roll back the transaction');
@@ -693,7 +697,8 @@ export function useDatabasesUi(
         message={`A transaction on ${txCloseDs?.name ?? ''} is still open. Commit it or roll it back to close the console.`}
         confirmLabel="Commit and close"
         confirmDestructive={txCloseDs?.color === 'prod'}
-        confirmLoading={txEnding}
+        confirmLoading={txEnding === 'commit'}
+        altLoading={txEnding === 'rollback'}
         focusCancel
         onConfirm={() => endAndClose('commit')}
         altAction={{ label: 'Roll back and close', onClick: () => endAndClose('rollback') }}

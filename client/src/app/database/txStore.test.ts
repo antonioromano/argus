@@ -142,11 +142,19 @@ describe('DbTxRegistry', () => {
     await expect(p).resolves.toEqual({ ok: false, confirm: { target: 'Shop prod (h/shop)' } });
     expect(r.get('t1')).toEqual(st(2));
 
-    const p2 = r.end('t1', 'commit', true);
+    const p2 = r.end('t1', 'commit', { confirmed: true });
     expect(socket.emit).toHaveBeenLastCalledWith('db:tx-end', { tabId: 't1', windowId: 'w1', action: 'commit', confirmed: true }, expect.any(Function));
     lastAck()({ ok: true, state: st(3, false) });
     await p2;
     expect(r.get('t1')).toEqual(st(3, false));
+  });
+
+  it('end sends the since it answers about when given, null included', () => {
+    const r = make('w1');
+    void r.end('t1', 'rollback', { since: 1234 });
+    expect(socket.emit).toHaveBeenLastCalledWith('db:tx-end', { tabId: 't1', windowId: 'w1', action: 'rollback', since: 1234 }, expect.any(Function));
+    void r.end('t1', 'commit', { confirmed: true, since: null });
+    expect(socket.emit).toHaveBeenLastCalledWith('db:tx-end', { tabId: 't1', windowId: 'w1', action: 'commit', confirmed: true, since: null }, expect.any(Function));
   });
 
   it('answers { ok: false, error } at once while disconnected, and settles in-flight acks on disconnect', async () => {

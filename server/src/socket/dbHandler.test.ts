@@ -284,6 +284,12 @@ test('db: a valid db:tx-mode / db:tx-end reaches the service with a fresh object
   assert.notEqual(txCalls.end[0], end);
   await ackOf(s.trigger, 'db:tx-end', { ...okEnd, action: 'rollback' });
   assert.deepEqual(txCalls.end[1], { tabId: TAB, windowId: 'w_1', action: 'rollback', confirmed: false });
+  // since: passed through when given (a finite number or null), absent when not.
+  assert.equal('since' in txCalls.end[1], false);
+  await ackOf(s.trigger, 'db:tx-end', { ...okEnd, since: 1234 });
+  assert.equal(txCalls.end.at(-1)!.since, 1234);
+  await ackOf(s.trigger, 'db:tx-end', { ...okEnd, since: null });
+  assert.equal(txCalls.end.at(-1)!.since, null);
   // Only a literal true confirms.
   for (const confirmed of ['yes', 'true', 1, {}]) {
     await ackOf(s.trigger, 'db:tx-end', { ...okEnd, confirmed });
@@ -304,6 +310,7 @@ test('db: malformed db:tx-mode / db:tx-end payloads are refused and never reach 
     null, {}, { ...okEnd, tabId: 'a'.repeat(65) }, { ...okEnd, windowId: 5 },
     { ...okEnd, action: 'COMMIT' }, { ...okEnd, action: 'Rollback' }, { ...okEnd, action: 'end' }, { ...okEnd, action: '' },
     { ...okEnd, action: undefined }, { ...okEnd, action: ['commit'] }, { tabId: TAB, windowId: 'w_1' },
+    { ...okEnd, since: '1000' }, { ...okEnd, since: Number.NaN }, { ...okEnd, since: Infinity }, { ...okEnd, since: {} }, { ...okEnd, since: false },
   ];
   for (const p of badEnds) assert.deepEqual(await ackOf(s.trigger, 'db:tx-end', p), { ok: false, error: INVALID }, JSON.stringify(p));
   // No ack at all: no throw, still no call.

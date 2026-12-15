@@ -90,9 +90,18 @@ export class DbTxRegistry {
     return this.request(tabId, (done) => this.socket.emit('db:tx-mode', { tabId, windowId: this.windowId, manual }, done));
   }
 
-  /** Commit or roll back the console's open transaction. `confirmed`: the user answered the prod question. */
-  end(tabId: string, action: 'commit' | 'rollback', confirmed?: boolean): Promise<DbTxAck> {
-    const req = { tabId, windowId: this.windowId, action, ...(confirmed !== undefined ? { confirmed } : {}) };
+  /**
+   * Commit or roll back the console's open transaction. `confirmed`: the user answered the prod
+   * question. `since`: the open transaction the user answered about; the server ends nothing when
+   * the tab's open transaction is not that one.
+   */
+  end(tabId: string, action: 'commit' | 'rollback', opts: { confirmed?: boolean; since?: number | null } = {}): Promise<DbTxAck> {
+    const { confirmed, since } = opts;
+    const req = {
+      tabId, windowId: this.windowId, action,
+      ...(confirmed !== undefined ? { confirmed } : {}),
+      ...(since !== undefined ? { since } : {}),
+    };
     return this.request(tabId, (done) => this.socket.emit('db:tx-end', req, done));
   }
 

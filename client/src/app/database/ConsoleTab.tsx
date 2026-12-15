@@ -222,11 +222,11 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
     if (!transactions) return;
     void transactions.setMode(tab.id, mode === 'manual').then((a) => reportTxError(a, 'Couldn’t change the transaction mode'));
   }, [transactions, tab.id]);
-  const endTx = useCallback((action: 'commit' | 'rollback', confirmed?: boolean) => {
+  /** Ends the transaction the user saw: `since` defaults to the one rendered now. */
+  const endTx = useCallback((action: 'commit' | 'rollback', confirmed?: boolean, since: number | null = tx.since) => {
     if (!transactions) return;
-    const since = tx.since;
     setEnding(true);
-    void transactions.end(tab.id, action, confirmed).then((a) => {
+    void transactions.end(tab.id, action, { confirmed, since }).then((a) => {
       setEnding(false);
       if (!a.ok && 'confirm' in a) setCommitAsk({ target: a.confirm.target, since });
       else reportTxError(a, action === 'commit' ? 'Couldn’t commit the transaction' : 'Couldn’t roll back the transaction');
@@ -377,7 +377,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         message="The transaction’s changes become permanent. This can’t be undone."
         confirmLabel="Commit"
         confirmDestructive
-        onConfirm={() => { if (askLive) endTx('commit', true); setCommitAsk(null); }}
+        onConfirm={() => { if (askLive && commitAsk) endTx('commit', true, commitAsk.since); setCommitAsk(null); }}
         onCancel={() => setCommitAsk(null)}
       />
       {discardSheet}

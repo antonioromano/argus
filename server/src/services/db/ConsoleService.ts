@@ -33,6 +33,7 @@ export const MESSAGES = {
   tableNotFound: 'Table not found.',
   txReadOnly: 'This data source is read-only, so it has no transactions to manage.',
   txOpen: 'Commit or roll back the open transaction first.',
+  txChanged: 'The transaction changed, so nothing was done.',
 } as const;
 
 /** A table tab's sort column that the table doesn't have. */
@@ -436,12 +437,17 @@ export class ConsoleService {
     return { ok: true, state: this.txState(tab.id) };
   }
 
-  /** Commit or Roll back the console tab's open transaction. Commit on a prod source asks first. */
+  /**
+   * Commit or Roll back the console tab's open transaction. Commit on a prod source asks first.
+   * With `since`, only the open transaction that started then is ended; otherwise nothing runs.
+   */
   async endTx(req: DbTxEndRequest): Promise<DbTxAck> {
     const target = this.target(req.tabId, req.windowId, true);
     if ('error' in target) return { ok: false, error: target.error };
     const { tab, ds } = target;
     const entry = this.sessions.get(tab.id);
+    // An answer about one transaction never ends another (or answers for none).
+    if (req.since !== undefined && !(entry?.txOpen && entry.txSince === req.since)) return { ok: false, error: MESSAGES.txChanged };
     if (!entry?.txOpen || !entry.session) return { ok: true, state: this.txState(tab.id) };
     const rollback = req.action === 'rollback';
     if (!rollback && ds.color === 'prod' && req.confirmed !== true) return { ok: false, confirm: { target: ds.name } };

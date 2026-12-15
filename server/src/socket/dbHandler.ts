@@ -99,8 +99,14 @@ function parseTxMode(p: unknown): Parsed<DbTxModeRequest> {
 function parseTxEnd(p: unknown): Parsed<DbTxEndRequest> {
   if (!isRecord(p) || !isId(p.tabId) || !isWindowId(p.windowId)) return { ok: false, error: INVALID };
   if (p.action !== 'commit' && p.action !== 'rollback') return { ok: false, error: INVALID };
+  // `since`, when present: the open transaction answered about, a finite number or null.
+  const since = p.since;
+  if (since !== undefined && since !== null && !(typeof since === 'number' && Number.isFinite(since))) return { ok: false, error: INVALID };
   // Stateless prod confirmation, as for db:run: only a literal `true` on this very request confirms.
-  return { ok: true, value: { tabId: p.tabId, windowId: p.windowId, action: p.action, confirmed: p.confirmed === true } };
+  return {
+    ok: true,
+    value: { tabId: p.tabId, windowId: p.windowId, action: p.action, confirmed: p.confirmed === true, ...(since !== undefined ? { since } : {}) },
+  };
 }
 
 /** An ack that is always callable, answers at most once, and never throws into the socket. */

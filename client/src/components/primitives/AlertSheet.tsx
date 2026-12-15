@@ -16,6 +16,8 @@ interface AlertSheetProps {
   onConfirm: () => void;
   onCancel: () => void;
   altAction?: { label: string; onClick: () => void };
+  /** Like confirmLoading, but the alt action is the one in flight: it shows as busy, the confirm button keeps its label. */
+  altLoading?: boolean;
   /** Optional "don't ask again" checkbox shown above the action row. */
   rememberChoice?: { label: string; checked: boolean; onChange: (checked: boolean) => void };
 }
@@ -31,8 +33,11 @@ export function AlertSheet({
   onConfirm,
   onCancel,
   altAction,
+  altLoading = false,
   rememberChoice,
 }: AlertSheetProps) {
+  // Either action in flight: every button waits.
+  const busy = confirmLoading || altLoading;
   const confirmRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -151,7 +156,7 @@ export function AlertSheet({
           <button
             type="button"
             onClick={() => rememberChoice.onChange(!rememberChoice.checked)}
-            disabled={confirmLoading}
+            disabled={busy}
             aria-checked={rememberChoice.checked}
             role="checkbox"
             style={{
@@ -165,7 +170,7 @@ export function AlertSheet({
               color: 'var(--fg-1)',
               fontSize: 'var(--t-sm)',
               fontFamily: 'var(--font-sans)',
-              cursor: confirmLoading ? 'default' : 'pointer',
+              cursor: busy ? 'default' : 'pointer',
             }}
           >
             <span
@@ -188,17 +193,17 @@ export function AlertSheet({
           </button>
         )}
         <div style={{ display: 'flex', gap: 'var(--s-2)', alignItems: 'center' }}>
-          <button ref={cancelRef} onClick={onCancel} disabled={confirmLoading} style={{ ...ghostBtn, opacity: confirmLoading ? 0.5 : 1 }}>Cancel</button>
+          <button ref={cancelRef} onClick={onCancel} disabled={busy} style={{ ...ghostBtn, opacity: busy ? 0.5 : 1 }}>Cancel</button>
           {altAction && (
-            <button onClick={() => { altAction.onClick(); onCancel(); }} disabled={confirmLoading} style={ghostBtn}>
-              {altAction.label}
+            <button onClick={() => { altAction.onClick(); onCancel(); }} disabled={busy} aria-busy={altLoading || undefined} style={ghostBtn}>
+              {altLoading ? 'Working…' : altAction.label}
             </button>
           )}
           {confirmDestructive && <div style={{ width: 'var(--s-3)' }} aria-hidden="true" />}
           <button
             ref={confirmRef}
             onClick={onConfirm}
-            disabled={confirmLoading}
+            disabled={busy}
             aria-busy={confirmLoading}
             style={{
               flex: 1,
@@ -210,8 +215,8 @@ export function AlertSheet({
               fontSize: 'var(--t-sm)',
               fontWeight: 600,
               fontFamily: 'var(--font-sans)',
-              cursor: confirmLoading ? 'default' : 'pointer',
-              opacity: confirmLoading ? 0.7 : 1,
+              cursor: busy ? 'default' : 'pointer',
+              opacity: busy ? 0.7 : 1,
             }}
           >
             {confirmLoading ? 'Working…' : confirmLabel}

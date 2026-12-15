@@ -1309,6 +1309,38 @@ test('endTx: Commit on prod asks first, then runs COMMIT; Roll back runs at once
   assert.deepEqual(h.lost, []);
 });
 
+test('endTx with since: only the transaction answered about ends; a mismatch runs nothing', async () => {
+  const h = setup();
+  const runs = () => h.sessions[0].runs.map((r) => r.sql);
+  await runOn(h, ['BEGIN']);
+  const since = h.svc.txState('c1').since;
+  assert.equal(typeof since, 'number');
+  // Another transaction's since, or null: nothing runs, the transaction stays.
+  for (const other of [since! - 1, null]) {
+    assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit', since: other }), { ok: false, error: MESSAGES.txChanged });
+    assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'rollback', since: other }), { ok: false, error: MESSAGES.txChanged });
+  }
+  assert.deepEqual(runs(), ['BEGIN']);
+  assert.equal(h.svc.txState('c1').open, true);
+  // The matching one commits.
+  const ack = await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit', since });
+  assert.ok(ack.ok && !ack.state.open);
+  assert.deepEqual(runs(), ['BEGIN', 'COMMIT']);
+  // Nothing open any more: an answer about it is a mismatch too; without since, ok as before.
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'rollback', since }), { ok: false, error: MESSAGES.txChanged });
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'rollback' }), { ok: true, state: h.svc.txState('c1') });
+  assert.deepEqual(runs(), ['BEGIN', 'COMMIT']);
+});
+
+test('endTx with since on prod: a mismatch answers the error, not the question', async () => {
+  const h = setup();
+  h.sources.get('ds1')!.color = 'prod';
+  await runOn(h, ['BEGIN'], { confirmed: true });
+  const since = h.svc.txState('c1').since!;
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit', since: since + 1 }), { ok: false, error: MESSAGES.txChanged });
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit', since }), { ok: false, confirm: { target: 'Dev' } });
+});
+
 test('endTx: a server error answers its redacted text; the session stays', async () => {
   const h = setup();
   await runOn(h, ['BEGIN']);
