@@ -1,16 +1,21 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUp, Rows3 } from 'lucide-react';
-import type { DbCell, DbResultColumn } from '@argus/shared';
+import Papa from 'papaparse';
+import type { DbCell, DbEditValue, DbResultColumn } from '@argus/shared';
 import { Button } from '../../components/primitives/Button.js';
 import { ContextMenu, type ContextMenuEntry } from '../../components/primitives/ContextMenu.js';
 import { Icon } from '../../components/primitives/Icon.js';
 import { EmptyState } from '../../components/primitives/States.js';
 import { Row, Spacer, Text } from '../../components/primitives/Layout.js';
 import { Tooltip } from '../../components/primitives/Tooltip.js';
+import { pushToast } from '../../components/primitives/Toast.js';
 import { useDensity } from '../../context/density-context.js';
+import { CellEditor, type EditMove } from './CellEditor.js';
+import { isBinaryType, type Editability } from './editability.js';
+import { changesetConflict, editRefusal, pasteTargets, type AddedRow, type PendingEdits } from './editModel.js';
 import { selectedBlock, type GridSelection } from './gridSelection.js';
 import { cellText, sortOrder, type SortDir } from './gridSort.js';
 
@@ -34,7 +39,38 @@ import { cellText, sortOrder, type SortDir } from './gridSort.js';
  * command on the focused element. So while the grid has focus it takes the document's
  * `beforecopy` (cancelling it is what enables Copy with no text selected), `copy`, and a
  * `selectstart` / `selectionchange` not caused by a mouse press, which becomes Select All.
+ *
+ * Editing (Plan 4) comes with the optional `edit` prop; without it the grid is read-only exactly
+ * as before. Added rows render after the loaded rows (gutter `+`) and are known by id; pending
+ * edits are keyed by data row, so a sort or a Load more never moves them. Enter, F2 or a
+ * double-click edits an editable cell (a read-only one opens the cell viewer as before): inline
+ * in a CellEditor, or in the cell viewer for long, multi-line and JSON values; a truncated cell
+ * is loaded in full first. Paste arrives as the DOM `paste` event (the Edit menu's `paste` role
+ * owns ⌘V, ruling G7), ⌫ / Delete delete rows, ⌥⌘N adds one, ⌘S submits. Every refused edit
+ * says why. While the cell editor has focus, the grid's clipboard and Select All handlers stand
+ * aside so the input behaves natively.
  */
+
+export interface GridEditProps {
+  editability: Extract<Editability, { editable: true }>;
+  pending: PendingEdits;
+  /** Highlight for the failed change's row. */
+  failed: { kind: 'row'; row: number } | { kind: 'added'; id: string } | null;
+  /** Data row indexes. */
+  onEdit(edits: { row: number; col: number; value: DbEditValue }[]): void;
+  onEditAdded(id: string, col: number, value: DbEditValue): void;
+  onAddRow(): void;
+  onDelete(rows: number[], addedIds: string[]): void;
+  onRevert(rows: number[], addedIds: string[]): void;
+  /** Full text of a truncated cell before editing; rejects when it can't be fetched. */
+  loadFull(row: number, col: number): Promise<string>;
+  /** Opens the cell viewer in edit mode (long / multi-line / JSON values). */
+  onEditLong(target: { row: number; col: number } | { id: string; col: number }, value: DbEditValue): void;
+  /** ⌘S. */
+  onSubmit(): void;
+  /** Cells a paste or Set to NULL skipped because they can't be edited (called only when > 0). */
+  onPasteSkipped(count: number): void;
+}
 
 interface ResultGridProps {
   columns: DbResultColumn[];
@@ -64,12 +100,28 @@ interface ResultGridProps {
   onExport?(): void;
   /** Shown in the footer after the row count: an export's progress and its Cancel. */
   footerStatus?: ReactNode;
+  /** Editing; absent → a read-only grid. */
+  edit?: GridEditProps;
 }
 
 interface Sort { columns: DbResultColumn[]; col: number; dir: SortDir }
 /** The active cell, on a data row (index into `rows`, so it follows its record through a sort
- *  or a Load more) or on the header (`data: -1`). */
-interface Active { columns: DbResultColumn[]; data: number; col: number }
+ *  or a Load more), on the header (`data: -1`) or on an added row (`added`, its id). */
+interface Active { columns: DbResultColumn[]; data: number; col: number; added?: string }
+
+/** A cell being edited: a loaded row by data index, or an added row by id. */
+type EditTarget = { kind: 'row'; data: number; col: number } | { kind: 'added'; id: string; col: number };
+interface Editing { columns: DbResultColumn[]; target: EditTarget; state: 'loading' | 'open'; initial: string | null; seq: number }
+/** A view row resolved: a loaded row (data index) or an added row. */
+type RowRef = { kind: 'row'; data: number } | { kind: 'added'; id: string };
+
+/** Values from here on edit in the cell viewer instead of inline. */
+const LONG_EDIT = 1000;
+const NO_ADDED: readonly AddedRow[] = [];
+const LOAD_FULL_FAILED = 'This value can’t be edited because it can’t be loaded in full.';
+const isJsonType = (c: DbResultColumn | undefined) => !!c && /^json\b/i.test(c.type);
+/** The editor's accessible name. */
+const editLabel = (c: DbResultColumn | undefined) => `Edit ${c?.name ?? 'value'}`;
 
 /** Longest text a cell renders; the CSS ellipsis hides the rest anyway. */
 const CELL_TEXT_MAX = 1000;
@@ -91,7 +143,8 @@ function columnWidths(columns: DbResultColumn[], rows: DbCell[][]): number[] {
   });
 }
 
-function renderCell(c: DbCell): ReactNode {
+function renderCell(c: DbCell | undefined): ReactNode {
+  if (c === undefined) return '';
   if (c === null) return <span className="argus-db-null">NULL</span>;
   if (typeof c === 'number') return String(c);
   if (typeof c === 'string') return c.length > CELL_TEXT_MAX ? c.slice(0, CELL_TEXT_MAX) : c;
@@ -102,6 +155,8 @@ function renderCell(c: DbCell): ReactNode {
     </>
   );
 }
+
+const NO_CELLS: DbCell[] = [];
 
 const cellId = (prefix: string, row: number, col: number) => `${prefix}-r${row}-c${col}`;
 
@@ -139,9 +194,19 @@ interface GridRowProps {
   /** The whole row is selected (gutter or Select All). */
   rowSelected: boolean;
   idPrefix: string;
+  /** Pending values of this row's cells (an added row's values), by column. */
+  edits?: ReadonlyMap<number, DbEditValue>;
+  /** The row's pending state; `failed` wins over the others. */
+  rowEdit?: 'added' | 'deleted' | 'failed';
+  /** An added row: its unset cells are left empty (the database fills them). */
+  added?: boolean;
+  /** Rendered in place of one cell's value: the cell editor, or Loading…. */
+  overlay?: { col: number; node: ReactNode };
 }
 
-const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, numeric, activeCol, selFrom, selTo, rowSelected, idPrefix }: GridRowProps) {
+const GridRow = memo(function GridRow({
+  row, viewIndex, top, height, template, numeric, activeCol, selFrom, selTo, rowSelected, idPrefix, edits, rowEdit, added, overlay,
+}: GridRowProps) {
   return (
     <div
       role="row"
@@ -150,31 +215,40 @@ const GridRow = memo(function GridRow({ row, viewIndex, top, height, template, n
       data-view={viewIndex}
       data-active={activeCol >= 0 || undefined}
       data-selected={rowSelected || undefined}
+      data-edit={rowEdit}
       style={{ top, height, gridTemplateColumns: template }}
     >
-      <div role="rowheader" aria-colindex={1} className="argus-db-grid-gutter">{viewIndex + 1}</div>
-      {numeric.map((num, c) => (
-        <div
-          key={c}
-          id={cellId(idPrefix, viewIndex, c)}
-          role="gridcell"
-          aria-colindex={c + 2}
-          aria-selected={c === activeCol || undefined}
-          className="argus-db-grid-cell"
-          data-col={c}
-          data-numeric={num || undefined}
-          data-selected={(c >= selFrom && c <= selTo) || undefined}
-        >
-          {renderCell(row[c] ?? null)}
-        </div>
-      ))}
+      <div role="rowheader" aria-colindex={1} className="argus-db-grid-gutter" aria-label={added ? 'New row' : undefined}>
+        {added ? '+' : viewIndex + 1}
+      </div>
+      {numeric.map((num, c) => {
+        const edited = edits?.has(c) ?? false;
+        const cellEdit = added ? 'added' : rowEdit === 'deleted' ? 'deleted' : edited ? 'modified' : undefined;
+        return (
+          <div
+            key={c}
+            id={cellId(idPrefix, viewIndex, c)}
+            role="gridcell"
+            aria-colindex={c + 2}
+            aria-selected={c === activeCol || undefined}
+            className="argus-db-grid-cell"
+            data-col={c}
+            data-numeric={num || undefined}
+            data-selected={(c >= selFrom && c <= selTo) || undefined}
+            data-edit={cellEdit}
+            data-editing={overlay?.col === c || undefined}
+          >
+            {overlay?.col === c ? overlay.node : renderCell(edited ? edits!.get(c) : added ? undefined : row[c] ?? null)}
+          </div>
+        );
+      })}
     </div>
   );
 });
 
 export function ResultGrid({
   columns, rows, hasMore, loadingMore, onLoadMore, onOpenCell, onSortChange, footerNote,
-  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false, onExport, footerStatus,
+  selection, onSelectionChange, onCopy, onCopyColumnNames, copying = false, onExport, footerStatus, edit,
 }: ResultGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
@@ -183,8 +257,14 @@ export function ResultGrid({
   // Sort and active cell belong to the result they were set on: a new result starts fresh.
   const [sortFor, setSort] = useState<Sort | null>(null);
   const sort = sortFor?.columns === columns ? sortFor : null;
+  const added = edit?.pending.added ?? NO_ADDED;
+  const loadedCount = rows.length;
+  /** View rows: the loaded rows, then the added ones. */
+  const total = loadedCount + added.length;
+  const addedIndex = (id: string) => added.findIndex((r) => r.id === id);
   const [activeFor, setActive] = useState<Active | null>(null);
-  const active = activeFor?.columns === columns && activeFor.data < rows.length && activeFor.col < columns.length
+  const active = activeFor?.columns === columns && activeFor.col < columns.length
+    && (activeFor.added !== undefined ? addedIndex(activeFor.added) >= 0 : activeFor.data < rows.length)
     ? activeFor : null;
 
   const order = useMemo(
@@ -198,8 +278,18 @@ export function ResultGrid({
     order.forEach((d, v) => { inv[d] = v; });
     return inv;
   }, [order]);
+  const viewOfData = (data: number) => (viewOf ? viewOf[data] ?? data : data);
   /** The active cell's view row: -1 on the header, null when nothing is active. */
-  const activeRow = active ? (active.data < 0 ? -1 : viewOf ? viewOf[active.data] ?? active.data : active.data) : null;
+  const activeRow = active
+    ? active.added !== undefined ? loadedCount + addedIndex(active.added) : active.data < 0 ? -1 : viewOfData(active.data)
+    : null;
+  /** The loaded or added row at a view position, or null past the end. */
+  const rowAt = (view: number): RowRef | null => {
+    if (view < 0) return null;
+    if (view < loadedCount) return { kind: 'row', data: dataIndex(view) };
+    const a = added[view - loadedCount];
+    return a ? { kind: 'added', id: a.id } : null;
+  };
 
   const reported = useRef<readonly number[] | null>(null);
   const onSortChangeRef = useRef(onSortChange);
@@ -218,7 +308,7 @@ export function ResultGrid({
   }, [order]);
 
   const widths = useMemo(() => columnWidths(columns, rows), [columns, rows]);
-  const gutterCh = Math.max(4, String(rows.length).length + 1);
+  const gutterCh = Math.max(4, String(total).length + 1);
   const gutter = `calc(${gutterCh}ch + var(--s-3))`;
   const template = useMemo(
     () => [gutter, ...widths.map((w) => `calc(${w}ch + var(--s-4))`)].join(' '),
@@ -226,12 +316,31 @@ export function ResultGrid({
   );
   const numeric = useMemo(() => columns.map((c) => c.numeric), [columns]);
 
+  // The row being edited stays rendered while it is scrolled away, so its input keeps its text.
+  const [editingFor, setEditing] = useState<Editing | null>(null);
+  const editing = edit && editingFor?.columns === columns ? editingFor : null;
+  const editingView = (() => {
+    if (!editing) return null;
+    const t = editing.target;
+    if (t.kind === 'row') return t.data < rows.length ? viewOfData(t.data) : null;
+    const i = addedIndex(t.id);
+    return i < 0 ? null : loadedCount + i;
+  })();
+  const keepIndex = useRef<number | null>(null);
+  keepIndex.current = editingView;
+
   // eslint-disable-next-line react-hooks/incompatible-library -- @tanstack/react-virtual is not React-Compiler-compatible
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: total,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeight,
     overscan: 10,
+    rangeExtractor: (range) => {
+      const out = defaultRangeExtractor(range);
+      const keep = keepIndex.current;
+      if (keep === null || keep >= range.count || out.includes(keep)) return out;
+      return [...out, keep].sort((a, b) => a - b);
+    },
     // The sticky header takes the first row's height above the body.
     paddingStart: rowHeight,
     scrollPaddingStart: rowHeight,
@@ -252,7 +361,8 @@ export function ResultGrid({
     el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [moves, virtualizer, idPrefix]);
   const activate = (row: number, col: number) => {
-    setActive({ columns, data: row < 0 ? -1 : dataIndex(row), col });
+    const ref = rowAt(row);
+    setActive(ref?.kind === 'added' ? { columns, data: -2, col, added: ref.id } : { columns, data: row < 0 ? -1 : dataIndex(row), col });
     setMoves((m) => m + 1);
   };
   /** Where a shift-extended range starts: the range's anchor, else the active cell. */
@@ -306,19 +416,222 @@ export function ResultGrid({
   };
   const onDoubleClick = (e: MouseEvent) => {
     const at = cellAt(e.target);
-    if (at) onOpenCell(dataIndex(at.row), at.col);
+    if (!at || startEdit(at.row, at.col)) return;
+    if (at.row < loadedCount) onOpenCell(dataIndex(at.row), at.col);
   };
 
-  const selectAll = () => { if (rows.length > 0) onSelectionChange({ kind: 'all' }); };
+  const selectAll = () => { if (total > 0) onSelectionChange({ kind: 'all' }); };
+
+  // ---- Editing ----------------------------------------------------------------------------
+
+  const warn = (reason: string | null) => { if (reason) pushToast(reason, 'warn'); };
+  const loadedCell = (data: number, col: number): DbCell => rows[data]?.[col] ?? null;
+  const focusGrid = () => scrollRef.current?.focus({ preventScroll: true });
+  const editSeq = useRef(0);
+  const latestEditing = useRef<Editing | null>(null);
+  useEffect(() => { latestEditing.current = editing; });
+
+  /** Opens the editor on `value` (inline, or in the cell viewer when it is long). */
+  const openEditor = (target: EditTarget, value: string | null, seq: number) => {
+    if (!edit) return;
+    const long = isJsonType(columns[target.col]) || (value !== null && (value.includes('\n') || value.length > LONG_EDIT));
+    if (long) {
+      setEditing(null);
+      edit.onEditLong(target.kind === 'row' ? { row: target.data, col: target.col } : { id: target.id, col: target.col }, value);
+      return;
+    }
+    setEditing({ columns, target, state: 'open', initial: value, seq });
+  };
+
+  /**
+   * Starts editing the cell at a view position. False when the grid doesn't edit it (no `edit`,
+   * or a read-only cell of a loaded row: the caller opens the cell viewer as before); true when
+   * it was handled, including a refusal said in a toast.
+   */
+  const startEdit = (view: number, col: number): boolean => {
+    if (!edit) return false;
+    const e = edit.editability;
+    const p = edit.pending;
+    const ref = rowAt(view);
+    if (!ref || col < 0 || col >= columns.length) return false;
+    if (!e.cellEditable[col]) {
+      if (ref.kind === 'row') return false;
+      warn(e.cellReason[col] ?? 'This column can’t be edited.');
+      return true;
+    }
+    const seq = ++editSeq.current;
+    if (ref.kind === 'added') {
+      const values = added.find((r) => r.id === ref.id)?.values;
+      openEditor({ kind: 'added', id: ref.id, col }, values?.get(col) ?? null, seq);
+      return true;
+    }
+    const target: EditTarget = { kind: 'row', data: ref.data, col };
+    const loaded = loadedCell(ref.data, col);
+    if (p.deleted.has(ref.data) || (loaded !== null && typeof loaded === 'object' && loaded.kind === 'binary')) {
+      warn(editRefusal(p, ref.data, col, '', loaded, e));
+      return true;
+    }
+    const cols = p.updates.get(ref.data);
+    if (cols?.has(col)) { openEditor(target, cols.get(col) ?? null, seq); return true; }
+    if (loaded === null || typeof loaded !== 'object') {
+      openEditor(target, loaded === null ? null : String(loaded), seq);
+      return true;
+    }
+    const full = p.full.get(`${ref.data}:${col}`);
+    if (full !== undefined) { openEditor(target, full, seq); return true; }
+    // A long text cell edits only once its full value is known (it is the change's original).
+    setEditing({ columns, target, state: 'loading', initial: null, seq });
+    edit.loadFull(ref.data, col).then(
+      (text) => { if (latestEditing.current?.seq === seq) openEditor(target, text, seq); },
+      () => {
+        if (latestEditing.current?.seq !== seq) return;
+        setEditing(null);
+        pushToast(LOAD_FULL_FAILED, 'danger');
+      },
+    );
+    return true;
+  };
+
+  /**
+   * Sends values to cells (view positions): loaded rows in one onEdit, added rows one by one.
+   * Returns the refusals, one reason per refused cell.
+   */
+  const applyValues = (cells: { view: number; col: number; value: DbEditValue }[]): string[] => {
+    if (!edit) return [];
+    const e = edit.editability;
+    const p = edit.pending;
+    const loaded: { row: number; col: number; value: DbEditValue }[] = [];
+    const toAdded: { id: string; col: number; value: DbEditValue }[] = [];
+    const refused: string[] = [];
+    for (const c of cells) {
+      const ref = rowAt(c.view);
+      if (!ref || c.col >= columns.length) continue;
+      const reason = ref.kind === 'row'
+        ? editRefusal(p, ref.data, c.col, c.value, loadedCell(ref.data, c.col), e)
+        : editRefusal(p, null, c.col, c.value, null, e);
+      if (reason) refused.push(reason);
+      else if (ref.kind === 'row') loaded.push({ row: ref.data, col: c.col, value: c.value });
+      else toAdded.push({ id: ref.id, col: c.col, value: c.value });
+    }
+    if (loaded.length > 0) edit.onEdit(loaded);
+    for (const a of toAdded) edit.onEditAdded(a.id, a.col, a.value);
+    return refused;
+  };
+
+  const commitEdit = (value: DbEditValue, move: EditMove) => {
+    const cur = editing;
+    if (!cur || cur.state !== 'open') return;
+    // A key in the editor (not a blur elsewhere) brings the focus back to the grid.
+    const fromKey = (document.activeElement as HTMLElement | null)?.classList.contains('argus-db-cell-editor') ?? false;
+    const view = editingView;
+    setEditing(null);
+    if (fromKey) focusGrid();
+    if (value !== cur.initial && view !== null) warn(applyValues([{ view, col: cur.target.col, value }])[0] ?? null);
+    if (view === null) return;
+    if (move === 'down') moveTo(Math.min(total - 1, view + 1), cur.target.col);
+    else if (move === 'right') moveTo(view, Math.min(columns.length - 1, cur.target.col + 1));
+  };
+  const cancelEdit = () => {
+    const fromKey = (document.activeElement as HTMLElement | null)?.classList.contains('argus-db-cell-editor') ?? false;
+    setEditing(null);
+    if (fromKey) focusGrid();
+  };
+
+  /** The rows an action takes: the selection's, else the active cell's. */
+  const targetRows = (views?: number[]): { rows: number[]; addedIds: string[] } => {
+    const picked = views
+      ?? (selection ? selectedBlock(selection, total, columns.length).rows : activeRow !== null && activeRow >= 0 ? [activeRow] : []);
+    const out = { rows: [] as number[], addedIds: [] as string[] };
+    for (const v of picked) {
+      const ref = rowAt(v);
+      if (ref?.kind === 'row') out.rows.push(ref.data);
+      else if (ref) out.addedIds.push(ref.id);
+    }
+    return out;
+  };
+  const deleteTargets = (views?: number[]) => {
+    if (!edit) return;
+    const t = targetRows(views);
+    if (t.rows.length > 0 || t.addedIds.length > 0) edit.onDelete(t.rows, t.addedIds);
+  };
+
+  // ⌥⌘N: the new row becomes active once the parent has added it.
+  const wantNewRow = useRef<{ count: number; col: number } | null>(null);
+  const addRowHere = () => {
+    if (!edit) return;
+    wantNewRow.current = { count: added.length, col: active?.col ?? 0 };
+    edit.onAddRow();
+  };
+  useEffect(() => {
+    const want = wantNewRow.current;
+    if (!want || added.length <= want.count) return;
+    wantNewRow.current = null;
+    const view = loadedCount + added.length - 1;
+    moveTo(view, Math.min(want.col, columns.length - 1));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the added rows change
+  }, [added]);
+
+  /** A paste: TSV from the clipboard over the selection (or the active cell), editable cells only. */
+  const pasteText = (text: string) => {
+    if (!edit) return;
+    const body = text.replace(/\r?\n$/, '');
+    if (body === '') return;
+    const matrix = Papa.parse<string[]>(body, { delimiter: '\t' }).data;
+    const block = selection
+      ? selectedBlock(selection, total, columns.length)
+      : active && activeRow !== null && activeRow >= 0 ? { rows: [activeRow], cols: [active.col] } : null;
+    if (!block) return;
+    const cells = pasteTargets(matrix, block)
+      .filter((t) => t.row < total && t.col < columns.length)
+      .map((t) => ({ view: t.row, col: t.col, value: t.value }));
+    const refused = applyValues(cells).length;
+    if (refused > 0) edit.onPasteSkipped(refused);
+  };
+
+  // Two touched rows naming one table row can't be submitted: say so before Submit does.
+  const conflict = useMemo(
+    () => (edit ? changesetConflict(edit.pending, rows, edit.editability) : null),
+    [edit, rows],
+  );
+  const conflictNote = conflict
+    ? (() => {
+      const [a, b] = [viewOfData(conflict.other) + 1, viewOfData(conflict.row) + 1].sort((x, y) => x - y);
+      return `Rows ${a} and ${b} have the same primary key, so they can’t both be changed.`;
+    })()
+    : null;
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
       e.preventDefault();
       selectAll();
       return;
     }
-    if (rows.length === 0 || columns.length === 0) return;
-    const lastRow = rows.length - 1;
+    if (edit) {
+      // ⌥ turns the key into a symbol on macOS: the physical key decides.
+      if (mod && e.altKey && !e.shiftKey && (e.code === 'KeyN' || e.key.toLowerCase() === 'n')) {
+        e.preventDefault();
+        addRowHere();
+        return;
+      }
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        edit.onSubmit();
+        return;
+      }
+      if (!mod && !e.altKey && (e.key === 'Backspace' || e.key === 'Delete')) {
+        e.preventDefault();
+        deleteTargets();
+        return;
+      }
+      if (e.key === 'F2' && active && activeRow !== null && activeRow >= 0) {
+        e.preventDefault();
+        startEdit(activeRow, active.col);
+        return;
+      }
+    }
+    if (total === 0 || columns.length === 0) return;
+    const lastRow = total - 1;
     const lastCol = columns.length - 1;
     const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / rowHeight) - 1);
     const cur = active && activeRow !== null ? { row: activeRow, col: active.col } : { row: 0, col: 0 };
@@ -344,7 +657,8 @@ export function ResultGrid({
           cycleSort(cur.col);
         } else if (e.key === 'Enter') {
           e.preventDefault();
-          onOpenCell(active.data, cur.col);
+          if (startEdit(cur.row, cur.col)) return;
+          if (active.added === undefined) onOpenCell(active.data, cur.col);
         }
         return;
       default:
@@ -357,14 +671,24 @@ export function ResultGrid({
   // Copy and Select All come from the Edit menu as DOM events on the focused element (G7). The
   // listeners sit on the document (a menu's editor command may target the body) and act only
   // while this grid has focus; they read the latest props through a ref.
-  const latestProps = useRef({ selection, active, activeRow, onCopy, selectAll });
-  useEffect(() => { latestProps.current = { selection, active, activeRow, onCopy, selectAll }; });
+  const latestProps = useRef({ selection, active, activeRow, onCopy, selectAll, pasteText, editable: !!edit });
+  useEffect(() => { latestProps.current = { selection, active, activeRow, onCopy, selectAll, pasteText, editable: !!edit }; });
   useEffect(() => {
+    // The grid itself has focus, not a text field inside it (the cell editor keeps native behaviour).
     const focused = () => {
       const g = scrollRef.current;
-      return !!g && g.contains(document.activeElement);
+      const el = document.activeElement as HTMLElement | null;
+      return !!g && !!el && g.contains(el) && !el.matches('input, textarea, [contenteditable="true"]');
     };
     const onBeforeCopy = (e: Event) => { if (focused()) e.preventDefault(); };
+    // Cancelling beforepaste is what enables the Edit menu's Paste with no text field focused.
+    const onBeforePaste = (e: Event) => { if (focused() && latestProps.current.editable) e.preventDefault(); };
+    const onPaste = (e: Event) => {
+      if (!focused() || e.defaultPrevented || !latestProps.current.editable) return;
+      e.preventDefault();
+      const text = (e as ClipboardEvent).clipboardData?.getData('text/plain') ?? '';
+      latestProps.current.pasteText(text);
+    };
     const onCopyEvent = (e: Event) => {
       if (!focused() || e.defaultPrevented) return;
       const p = latestProps.current;
@@ -393,12 +717,16 @@ export function ResultGrid({
     const onMouseUp = () => { pointerDown.current = false; };
     document.addEventListener('beforecopy', onBeforeCopy);
     document.addEventListener('copy', onCopyEvent);
+    document.addEventListener('beforepaste', onBeforePaste);
+    document.addEventListener('paste', onPaste);
     document.addEventListener('selectstart', onSelectStart);
     document.addEventListener('selectionchange', onSelectionChangeEvent);
     document.addEventListener('mouseup', onMouseUp, true);
     return () => {
       document.removeEventListener('beforecopy', onBeforeCopy);
       document.removeEventListener('copy', onCopyEvent);
+      document.removeEventListener('beforepaste', onBeforePaste);
+      document.removeEventListener('paste', onPaste);
       document.removeEventListener('selectstart', onSelectStart);
       document.removeEventListener('selectionchange', onSelectionChangeEvent);
       document.removeEventListener('mouseup', onMouseUp, true);
@@ -425,10 +753,88 @@ export function ResultGrid({
     ];
   };
 
-  const bounds = boundsOf(selection, rows.length, columns.length);
+  // The cell context menu (editable grids only): Edit, Set to NULL, Add / Delete / Revert rows.
+  const [cellMenu, setCellMenu] = useState<{ x: number; y: number; view: number; col: number } | null>(null);
+  const onContextMenu = (e: MouseEvent) => {
+    if (!edit) return;
+    const at = cellAt(e.target);
+    if (!at) return;
+    e.preventDefault();
+    const inSelection = selection
+      ? (() => { const b = selectedBlock(selection, total, columns.length); return b.rows.includes(at.row) && b.cols.includes(at.col); })()
+      : false;
+    if (!inSelection) moveTo(at.row, at.col);
+    setCellMenu({ x: e.clientX, y: e.clientY, view: at.row, col: at.col });
+  };
+  const cellMenuItems = (m: { view: number; col: number }): ContextMenuEntry[] => {
+    if (!edit) return [];
+    const e = edit.editability;
+    const p = edit.pending;
+    const inSelection = selection
+      ? (() => { const b = selectedBlock(selection, total, columns.length); return b.rows.includes(m.view) && b.cols.includes(m.col); })()
+      : false;
+    const block = inSelection && selection ? selectedBlock(selection, total, columns.length) : { rows: [m.view], cols: [m.col] };
+    const refs = block.rows.map(rowAt).filter((r): r is RowRef => r !== null);
+    const live = (r: RowRef) => r.kind === 'added' || !p.deleted.has(r.data);
+    const touched = (r: RowRef) => r.kind === 'added' || p.deleted.has(r.data) || p.updates.has(r.data);
+    const nullable = (col: number) => e.detail.columns.find((c) => c.name === e.target[col])?.nullable ?? false;
+    const ref = rowAt(m.view);
+    const here = ref?.kind === 'row' ? loadedCell(ref.data, m.col) : null;
+    const column = columns[m.col];
+    const info = column && column.table !== '' ? e.detail.columns.find((c) => c.name === column.orgName) : undefined;
+    const binary = (here !== null && typeof here === 'object' && here.kind === 'binary') || (!!info && isBinaryType(info.type));
+    const canEdit = !!ref && e.cellEditable[m.col]! && live(ref);
+    const canNull = block.rows.some((v) => { const r = rowAt(v); return !!r && live(r); })
+      && block.cols.some((c) => e.cellEditable[c] && nullable(c));
+    const many = refs.length > 1;
+    const t = targetRows(block.rows);
+    return [
+      ...(binary ? [] : [
+        { id: 'edit', label: 'Edit', disabled: !canEdit, onClick: () => { startEdit(m.view, m.col); } },
+        {
+          id: 'set-null', label: 'Set to NULL', disabled: !canNull,
+          onClick: () => {
+            const cells = block.rows.flatMap((view) => block.cols.map((col) => ({ view, col, value: null })));
+            const usable = cells.filter((c) => nullable(c.col));
+            const refused = applyValues(usable).length + (cells.length - usable.length);
+            if (refused > 0) edit.onPasteSkipped(refused);
+          },
+        },
+        { separator: true } as const,
+      ]),
+      { id: 'add-row', label: 'Add Row', onClick: addRowHere },
+      {
+        id: 'delete-rows', label: many ? 'Delete Rows' : 'Delete Row', disabled: !refs.some(live),
+        onClick: () => deleteTargets(block.rows),
+      },
+      {
+        id: 'revert-rows', label: many ? 'Revert Rows' : 'Revert Row', disabled: !refs.some(touched),
+        onClick: () => edit.onRevert(t.rows, t.addedIds),
+      },
+    ];
+  };
 
-  const empty = rows.length === 0;
-  const count = `${rows.length.toLocaleString()} ${rows.length === 1 ? 'row' : 'rows'}`;
+  const bounds = boundsOf(selection, total, columns.length);
+  const failedRow = edit?.failed ?? null;
+  const rowEditOf = (ref: RowRef): GridRowProps['rowEdit'] => {
+    if (!edit) return undefined;
+    if (ref.kind === 'added') return failedRow?.kind === 'added' && failedRow.id === ref.id ? 'failed' : 'added';
+    if ((failedRow?.kind === 'row' && failedRow.row === ref.data) || conflict?.row === ref.data || conflict?.other === ref.data) return 'failed';
+    return edit.pending.deleted.has(ref.data) ? 'deleted' : undefined;
+  };
+  const overlayFor = (view: number): GridRowProps['overlay'] => {
+    if (!editing || editingView !== view) return undefined;
+    const col = editing.target.col;
+    if (editing.state === 'loading') return { col, node: <span className="argus-db-cell-loading">Loading…</span> };
+    return {
+      col,
+      node: <CellEditor initial={editing.initial} label={editLabel(columns[col])} onCommit={commitEdit} onCancel={cancelEdit} />,
+    };
+  };
+
+  const empty = total === 0;
+  const count = `${rows.length.toLocaleString()} ${rows.length === 1 ? 'row' : 'rows'}`
+    + (added.length > 0 ? ` + ${added.length.toLocaleString()} new` : '');
 
   return (
     <div className="argus-db-grid-wrap">
@@ -436,9 +842,9 @@ export function ResultGrid({
         ref={scrollRef}
         role="grid"
         tabIndex={0}
-        aria-readonly
+        aria-readonly={edit ? undefined : true}
         // -1: the total is unknown while more rows can load (ARIA grid practice).
-        aria-rowcount={hasMore ? -1 : rows.length + 1}
+        aria-rowcount={hasMore ? -1 : total + 1}
         aria-colcount={columns.length + 1}
         aria-activedescendant={active && activeRow !== null ? cellId(idPrefix, activeRow, active.col) : undefined}
         className="argus-db-grid argus-scroll"
@@ -447,6 +853,7 @@ export function ResultGrid({
         onKeyDown={onKeyDown}
         onMouseDown={onMouseDown}
         onDoubleClick={onDoubleClick}
+        onContextMenu={onContextMenu}
       >
         <div className="argus-db-grid-canvas" style={{ height: virtualizer.getTotalSize() }}>
           <div role="row" aria-rowindex={1} className="argus-db-grid-header" style={{ height: rowHeight, gridTemplateColumns: template }}>
@@ -477,10 +884,17 @@ export function ResultGrid({
               );
             })}
           </div>
-          {virtualizer.getVirtualItems().map((v) => (
+          {virtualizer.getVirtualItems().map((v) => {
+            const ref = rowAt(v.index);
+            const addedRow = ref?.kind === 'added' ? added[v.index - loadedCount] : undefined;
+            return (
             <GridRow
               key={v.key}
-              row={rows[dataIndex(v.index)] ?? []}
+              row={ref?.kind === 'row' ? rows[ref.data] ?? [] : NO_CELLS}
+              edits={addedRow ? addedRow.values : ref?.kind === 'row' ? edit?.pending.updates.get(ref.data) : undefined}
+              rowEdit={ref ? rowEditOf(ref) : undefined}
+              added={!!addedRow}
+              overlay={overlayFor(v.index)}
               viewIndex={v.index}
               top={v.start}
               height={rowHeight}
@@ -492,7 +906,8 @@ export function ResultGrid({
               rowSelected={!!bounds?.wholeRows && v.index >= bounds.r0 && v.index <= bounds.r1}
               idPrefix={idPrefix}
             />
-          ))}
+            );
+          })}
         </div>
       </div>
       {empty && !hasMore && <EmptyState icon={Rows3} title="No rows" />}
@@ -502,6 +917,7 @@ export function ResultGrid({
           {copying && <Text size="caption" tone="muted" role="status">Copying…</Text>}
           {footerStatus}
           <Spacer />
+          {conflictNote && <Text size="caption" tone="danger" truncate role="status">{conflictNote}</Text>}
           {footerNote && <Text size="caption" tone="danger" truncate role="status">{footerNote}</Text>}
           {hasMore && (
             <Button size="sm" variant="outline" disabled={loadingMore} loading={loadingMore} onClick={onLoadMore}>
@@ -509,6 +925,10 @@ export function ResultGrid({
             </Button>
           )}
         </Row>
+      )}
+      {cellMenu && createPortal(
+        <ContextMenu x={cellMenu.x} y={cellMenu.y} items={cellMenuItems(cellMenu)} onClose={() => setCellMenu(null)} />,
+        document.body,
       )}
       {headMenu && createPortal(
         <ContextMenu x={headMenu.x} y={headMenu.y} items={headMenuItems(headMenu)} onClose={() => setHeadMenu(null)} />,

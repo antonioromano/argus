@@ -19,11 +19,15 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); globalThis.IS_REACT_ACT_ENVIRONMENT = undefined; });
 
-function render(cell: DbCell, opts: { column?: DbResultColumn; canFetchFull?: boolean; onFetchFull?: () => Promise<DbCellValue>; onClose?: () => void } = {}) {
+function render(cell: DbCell, opts: {
+  column?: DbResultColumn; canFetchFull?: boolean; onFetchFull?: () => Promise<DbCellValue>; onClose?: () => void;
+  editing?: { onApply(v: string | null): void; onCancel(): void };
+} = {}) {
   act(() => root.render(
     <CellViewer
       column={opts.column ?? colDef()} cell={cell} canFetchFull={opts.canFetchFull ?? false}
       onFetchFull={opts.onFetchFull ?? (() => Promise.reject(new Error('no')))} onClose={opts.onClose ?? (() => {})}
+      editing={opts.editing}
     />,
   ));
 }
@@ -115,5 +119,50 @@ describe('CellViewer', () => {
     render('x', { onClose });
     act(() => (container.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
     expect(onClose).toHaveBeenCalled();
+  });
+
+  describe('edit mode', () => {
+    const area = () => container.querySelector<HTMLTextAreaElement>('textarea')!;
+    function type(text: string) {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      act(() => { set.call(area(), text); area().dispatchEvent(new Event('input', { bubbles: true })); });
+    }
+
+    it('edits the value in a textarea; Apply sends the text as typed', () => {
+      const editing = { onApply: vi.fn(), onCancel: vi.fn() };
+      render('line 1\nline 2', { editing });
+      expect(area().value).toBe('line 1\nline 2');
+      expect(area().getAttribute('aria-label')).toBe('Value of doc');
+      expect(document.activeElement).toBe(area());
+      type('line 1\nline 2\nline 3');
+      act(() => button('Apply')!.click());
+      expect(editing.onApply).toHaveBeenCalledWith('line 1\nline 2\nline 3');
+    });
+
+    it('JSON is edited as it was loaded, not re-indented (an untouched Apply changes nothing)', () => {
+      const editing = { onApply: vi.fn(), onCancel: vi.fn() };
+      render('{"a":1}', { column: colDef({ type: 'JSON' }), editing });
+      expect(area().value).toBe('{"a":1}');
+    });
+
+    it('Set to NULL applies NULL; a NULL value opens empty', () => {
+      const editing = { onApply: vi.fn(), onCancel: vi.fn() };
+      render(null, { editing });
+      expect(area().value).toBe('');
+      act(() => button('Set to NULL')!.click());
+      expect(editing.onApply).toHaveBeenCalledWith(null);
+    });
+
+    it('Cancel and Escape cancel without applying', () => {
+      const editing = { onApply: vi.fn(), onCancel: vi.fn() };
+      const onClose = vi.fn();
+      render('x', { editing, onClose });
+      act(() => button('Cancel')!.click());
+      expect(editing.onCancel).toHaveBeenCalledTimes(1);
+      act(() => { area().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(editing.onCancel).toHaveBeenCalledTimes(2);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(editing.onApply).not.toHaveBeenCalled();
+    });
   });
 });

@@ -3848,6 +3848,31 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-db-grid-cell { display: block; align-content: center; text-overflow: ellipsis; }
 .argus-db-grid-cell[data-numeric],
 .argus-db-grid-head[data-numeric] { text-align: right; justify-content: flex-end; }
+/* Pending grid changes (Plan 4): background and decoration only, never size. A selected cell's
+   tint covers its change tint; the failed row's danger tint covers the rest. */
+.argus-db-grid-cell[data-edit="modified"] { background: var(--info-bg); }
+.argus-db-grid-cell[data-edit="added"] { background: var(--diff-add); }
+.argus-db-grid-cell[data-edit="deleted"] { color: var(--fg-3); text-decoration: line-through; }
+.argus-db-grid-row[data-edit="failed"] .argus-db-grid-cell { background: var(--danger-bg); }
+.argus-db-grid-row[data-edit="added"] .argus-db-grid-gutter { color: var(--fg-1); }
+.argus-db-grid-cell[data-editing] { position: relative; overflow: visible; }
+.argus-db-cell-editor {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  margin: 0;
+  padding: 0 var(--s-2);
+  box-sizing: border-box;
+  border: none;
+  background: var(--bg-0);
+  color: var(--fg-0);
+  font: inherit;
+  text-align: inherit;
+  user-select: text;
+}
+.argus-db-cell-editor:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-cell-loading { color: var(--fg-3); }
 /* The selection: a tint only (background, never size), under the active cell's outline. */
 .argus-db-grid-cell[data-selected],
 .argus-db-grid-head[data-selected] { background: color-mix(in srgb, var(--accent) 10%, transparent); }
@@ -3888,6 +3913,8 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
   user-select: text;
 }
 .argus-db-cellviewer-hex { word-break: break-all; }
+.argus-db-cellviewer-edit { resize: none; border: none; background: var(--bg-0); }
+.argus-db-cellviewer-edit:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
 .argus-db-cellviewer-foot { flex-shrink: 0; padding: var(--s-2) var(--s-3); border-top: var(--hairline) solid var(--line-2); }
 /* Console tab: toolbar, editor on top (40 % of the tab body), results below. */
 .argus-db-console {

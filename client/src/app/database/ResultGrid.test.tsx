@@ -2,9 +2,17 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { DbCell, DbResultColumn } from '@argus/shared';
-import { ResultGrid } from './ResultGrid.js';
-import type { GridSelection } from './gridSelection.js';
+import type { DbCell, DbColumnInfo, DbResultColumn, DbTableDetail } from '@argus/shared';
+import { ResultGrid, type GridEditProps } from './ResultGrid.js';
+import { selectedBlock, type GridSelection } from './gridSelection.js';
+import { resultEditability } from './editability.js';
+import { NO_EDITS, addRow, deleteRows, rememberFull, revertRows, setAddedCell, setCell, type PendingEdits } from './editModel.js';
+
+const toast = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock('../../components/primitives/Toast.js', async (orig) => ({
+  ...(await orig<typeof import('../../components/primitives/Toast.js')>()),
+  pushToast: toast.push,
+}));
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -415,6 +423,400 @@ describe('ResultGrid', () => {
     it('shows Copying… in the footer while full values load', () => {
       render({ columns: cols3(), rows: rows3, copying: true });
       expect(container.querySelector('.argus-db-grid-foot')?.textContent).toContain('Copying…');
+    });
+  });
+
+  describe('editing', () => {
+    const info = (name: string, type: string, over: Partial<DbColumnInfo> = {}): DbColumnInfo => ({
+      name, type, nullable: true, primaryKey: false, defaultValue: null, generated: false, autoIncrement: false, ...over,
+    });
+    const detail: DbTableDetail = {
+      columns: [
+        info('id', 'int', { primaryKey: true, nullable: false, autoIncrement: true }),
+        info('name', 'varchar(20)'),
+        info('gen', 'int', { generated: true }),
+        info('data', 'blob'),
+        info('doc', 'json'),
+      ],
+      indexes: [], foreignKeys: [], engine: 'InnoDB',
+    };
+    const columns = [
+      colDef('id', { type: 'INT', numeric: true, primaryKey: true }), colDef('name'), colDef('gen', { type: 'INT', numeric: true }),
+      colDef('data', { type: 'BLOB' }), colDef('doc', { type: 'JSON' }),
+      colDef('calc', { table: '', schema: '', tableAlias: '', orgName: '' }),
+    ];
+    const editability = ((e) => {
+      if (!e.editable) throw new Error(e.reason);
+      return e;
+    })(resultEditability(columns, detail, { readOnly: false }, { schema: 's', table: 't' }));
+    const bin: DbCell = { kind: 'binary', preview: '0x01', bytes: 1, truncated: false };
+    const base: DbCell[][] = [
+      [1, 'b', 10, bin, '{"a":1}', 'x'],
+      [2, 'a', 20, bin, null, 'y'],
+      [3, 'c', 30, bin, '[]', 'z'],
+    ];
+
+    const spies = () => ({
+      onEdit: vi.fn(), onEditAdded: vi.fn(), onAddRow: vi.fn(), onDelete: vi.fn(), onRevert: vi.fn(),
+      onEditLong: vi.fn(), onSubmit: vi.fn(), onPasteSkipped: vi.fn(), onOpenCell: vi.fn(), onCopy: vi.fn<(sel: GridSelection) => string | null>(() => null),
+    });
+    type Spies = ReturnType<typeof spies>;
+    interface EditProps { rows?: DbCell[][]; pending?: PendingEdits; failed?: GridEditProps['failed']; loadFull?: GridEditProps['loadFull']; s: Spies; readOnly?: boolean }
+    /** Holds the selection and the pending edits as the store would, through the real edit model. */
+    function EditHarness({ rows = base, pending: initial = NO_EDITS, failed = null, loadFull, s, readOnly }: EditProps) {
+      const [selection, setSelection] = useState<GridSelection | null>(null);
+      const [pending, setPending] = useState(initial);
+      let n = pending.added.length;
+      const edit: GridEditProps = {
+        editability, pending, failed,
+        onEdit: (edits) => { s.onEdit(edits); setPending((p) => edits.reduce((acc, x) => setCell(acc, x.row, x.col, x.value, rows[x.row]![x.col] ?? null, editability), p)); },
+        onEditAdded: (id, col, value) => { s.onEditAdded(id, col, value); setPending((p) => setAddedCell(p, id, col, value, editability)); },
+        onAddRow: () => { s.onAddRow(); setPending((p) => addRow(p, `new${++n}`)); },
+        onDelete: (r, ids) => { s.onDelete(r, ids); setPending((p) => deleteRows(p, r, ids)); },
+        onRevert: (r, ids) => { s.onRevert(r, ids); setPending((p) => revertRows(p, r, ids)); },
+        loadFull: async (row, col) => {
+          const text = await (loadFull ?? (() => Promise.reject(new Error('no')))) (row, col);
+          setPending((p) => rememberFull(p, row, col, text));
+          return text;
+        },
+        onEditLong: s.onEditLong, onSubmit: s.onSubmit, onPasteSkipped: s.onPasteSkipped,
+      };
+      return (
+        <ResultGrid
+          columns={columns} rows={rows} hasMore={false} loadingMore={false} onLoadMore={() => {}}
+          onOpenCell={s.onOpenCell} selection={selection} onSelectionChange={setSelection}
+          onCopy={s.onCopy} onCopyColumnNames={() => {}} edit={readOnly ? undefined : edit}
+        />
+      );
+    }
+    const renderEdit = (p: Omit<EditProps, 's'> = {}) => {
+      const s = spies();
+      act(() => root.render(<EditHarness {...p} s={s} />));
+      return s;
+    };
+    const cell = (view: number, col: number) => cellsOf(bodyRows()[view]!)[col]!;
+    const dbl = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    const down = (el: Element, over: MouseEventInit = {}) => act(() => {
+      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, ...over }));
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0, ...over }));
+    });
+    const editor = () => container.querySelector<HTMLInputElement>('input.argus-db-cell-editor');
+    const keyOn = (el: Element, k: string, over: KeyboardEventInit = {}) => {
+      const ev = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...over });
+      act(() => { el.dispatchEvent(ev); });
+      return ev;
+    };
+    function type(text: string) {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      act(() => { set.call(editor()!, text); editor()!.dispatchEvent(new Event('input', { bubbles: true })); });
+    }
+    /** jsdom has no ClipboardEvent: a cancelable `paste` event carrying a clipboardData double. */
+    function pasteEvent(text: string) {
+      const ev = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', { value: { getData: (t: string) => (t === 'text/plain' ? text : '') } });
+      return ev;
+    }
+    const menuItems = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')];
+    const menuLabels = () => menuItems().map((b) => `${b.textContent}${b.disabled || b.getAttribute('aria-disabled') === 'true' ? ' (off)' : ''}`);
+    const rightClick = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 5, clientY: 5 })); });
+    beforeEach(() => { toast.push.mockClear(); });
+
+    it('double-click edits a cell; Enter sends the data row under a sort and moves down', () => {
+      const s = renderEdit();
+      act(() => heads()[1]!.click()); // name ascending: view rows are data rows 1, 0, 2
+      dbl(cell(0, 1));
+      expect(editor()!.value).toBe('a');
+      expect(document.activeElement).toBe(editor());
+      type('q');
+      keyOn(editor()!, 'Enter');
+      expect(s.onEdit).toHaveBeenCalledWith([{ row: 1, col: 1, value: 'q' }]);
+      expect(editor()).toBeNull();
+      expect(document.activeElement).toBe(grid());
+      expect(cell(0, 1).textContent).toBe('q');
+      expect(cell(0, 1).getAttribute('data-edit')).toBe('modified');
+      expect(container.querySelector('[role="gridcell"][aria-selected="true"]')).toBe(cell(1, 1));
+    });
+
+    it('Escape cancels; Enter and F2 open the editor from the keyboard; Tab moves right', () => {
+      const s = renderEdit();
+      act(() => grid().focus());
+      key('ArrowDown'); key('ArrowRight'); // view 0, name
+      key('F2');
+      expect(editor()!.value).toBe('b');
+      keyOn(editor()!, 'Escape');
+      expect(editor()).toBeNull();
+      expect(s.onEdit).not.toHaveBeenCalled();
+      key('Enter');
+      type('bb');
+      keyOn(editor()!, 'Tab');
+      expect(s.onEdit).toHaveBeenCalledWith([{ row: 0, col: 1, value: 'bb' }]);
+      expect(container.querySelector('[role="gridcell"][aria-selected="true"]')).toBe(cell(0, 2));
+    });
+
+    it('an unchanged value sends nothing; a NULL cell opens empty and committing sends the empty string', () => {
+      const s = renderEdit({ rows: [[1, null, 1, bin, '{}', 'x']] });
+      dbl(cell(0, 1));
+      expect(editor()!.value).toBe('');
+      keyOn(editor()!, 'Enter');
+      expect(s.onEdit).toHaveBeenCalledWith([{ row: 0, col: 1, value: '' }]);
+      s.onEdit.mockClear();
+      dbl(cell(0, 0));
+      expect(editor()!.value).toBe('1'); // an INT read as a number edits as its digits
+      keyOn(editor()!, 'Enter');
+      expect(s.onEdit).not.toHaveBeenCalled();
+    });
+
+    it('multi-line, long and JSON values go to the cell viewer', () => {
+      const long = 'x'.repeat(1001);
+      const s = renderEdit({ rows: [[1, 'two\nlines', 1, bin, '{"a":1}', 'x'], [2, long, 1, bin, null, 'y']] });
+      dbl(cell(0, 1));
+      expect(s.onEditLong).toHaveBeenLastCalledWith({ row: 0, col: 1 }, 'two\nlines');
+      dbl(cell(1, 1));
+      expect(s.onEditLong).toHaveBeenLastCalledWith({ row: 1, col: 1 }, long);
+      dbl(cell(0, 4));
+      expect(s.onEditLong).toHaveBeenLastCalledWith({ row: 0, col: 4 }, '{"a":1}');
+      dbl(cell(1, 4));
+      expect(s.onEditLong).toHaveBeenLastCalledWith({ row: 1, col: 4 }, null);
+      expect(editor()).toBeNull();
+    });
+
+    it('a truncated cell is loaded in full first (Loading… meanwhile), then edits the full text', async () => {
+      let resolve!: (t: string) => void;
+      const loadFull = vi.fn(() => new Promise<string>((r) => { resolve = r; }));
+      const s = renderEdit({ rows: [[1, { kind: 'text', preview: 'par', bytes: 70000, truncated: true }, 1, bin, null, 'x']], loadFull });
+      dbl(cell(0, 1));
+      expect(loadFull).toHaveBeenCalledWith(0, 1);
+      expect(cell(0, 1).textContent).toBe('Loading…');
+      expect(editor()).toBeNull();
+      await act(async () => { resolve('partial, now whole'); });
+      expect(editor()!.value).toBe('partial, now whole');
+      type('edited');
+      keyOn(editor()!, 'Enter');
+      expect(s.onEdit).toHaveBeenCalledWith([{ row: 0, col: 1, value: 'edited' }]);
+      expect(toast.push).not.toHaveBeenCalled();
+    });
+
+    it('a truncated cell that can’t be loaded toasts and opens nothing', async () => {
+      const loadFull = vi.fn(() => Promise.reject(new Error('gone')));
+      const s = renderEdit({ rows: [[1, { kind: 'text', preview: 'par', bytes: 70000, truncated: true }, 1, bin, null, 'x']], loadFull });
+      await act(async () => { dbl(cell(0, 1)); });
+      expect(toast.push).toHaveBeenCalledWith('This value can’t be edited because it can’t be loaded in full.', 'danger');
+      expect(editor()).toBeNull();
+      expect(s.onEditLong).not.toHaveBeenCalled();
+      expect(cell(0, 1).textContent).toBe('par…');
+    });
+
+    it('generated, binary and computed cells don’t edit: they open the cell viewer as before', () => {
+      const s = renderEdit();
+      for (const col of [2, 3, 5]) {
+        dbl(cell(0, col));
+        expect(editor()).toBeNull();
+        expect(s.onOpenCell).toHaveBeenLastCalledWith(0, col);
+      }
+      act(() => grid().focus());
+      key('ArrowDown'); key('ArrowRight'); key('ArrowRight'); // gen
+      key('Enter');
+      expect(s.onOpenCell).toHaveBeenLastCalledWith(0, 2);
+      expect(s.onEditLong).not.toHaveBeenCalled();
+    });
+
+    it('a refused edit is said, never silent: a deleted row, a broken character', () => {
+      const s = renderEdit({ pending: deleteRows(NO_EDITS, [1], []) });
+      dbl(cell(1, 1));
+      expect(editor()).toBeNull();
+      expect(toast.push).toHaveBeenLastCalledWith('This row will be deleted when you submit. Revert it to edit it.', 'warn');
+      dbl(cell(0, 1));
+      type('bad \ud800');
+      keyOn(editor()!, 'Enter');
+      expect(s.onEdit).not.toHaveBeenCalled();
+      expect(toast.push).toHaveBeenLastCalledWith('This value holds a broken character, so it can’t be saved. Retype or paste it again.', 'warn');
+    });
+
+    it('marks modified cells, deleted and added rows and the failed row; added rows count in aria-rowcount', () => {
+      let pending = setCell(NO_EDITS, 0, 1, 'changed', 'b', editability);
+      pending = deleteRows(pending, [1], []);
+      pending = setAddedCell(addRow(pending, 'n1'), 'n1', 1, 'fresh', editability);
+      renderEdit({ pending, failed: { kind: 'row', row: 2 } });
+      expect(grid().getAttribute('aria-rowcount')).toBe('5');
+      expect(cell(0, 1).getAttribute('data-edit')).toBe('modified');
+      expect(cell(0, 1).textContent).toBe('changed');
+      expect(cell(0, 2).getAttribute('data-edit')).toBeNull();
+      expect(bodyRows()[1]!.getAttribute('data-edit')).toBe('deleted');
+      expect(cell(1, 1).getAttribute('data-edit')).toBe('deleted');
+      expect(bodyRows()[2]!.getAttribute('data-edit')).toBe('failed');
+      expect(bodyRows()[3]!.getAttribute('data-edit')).toBe('added');
+      expect(bodyRows()[3]!.querySelector('.argus-db-grid-gutter')!.textContent).toBe('+');
+      expect(cell(3, 1).textContent).toBe('fresh');
+      expect(cell(3, 0).textContent).toBe(''); // left for the database to fill
+      expect(cell(3, 0).querySelector('.argus-db-null')).toBeNull();
+      renderEdit({ pending, failed: { kind: 'added', id: 'n1' } });
+      expect(bodyRows()[3]!.getAttribute('data-edit')).toBe('failed');
+    });
+
+    it('edits an added row’s cell through onEditAdded', () => {
+      const s = renderEdit({ pending: addRow(NO_EDITS, 'n1') });
+      dbl(cell(3, 1));
+      expect(editor()!.value).toBe('');
+      type('new name');
+      keyOn(editor()!, 'Enter');
+      expect(s.onEditAdded).toHaveBeenCalledWith('n1', 1, 'new name');
+      expect(s.onEdit).not.toHaveBeenCalled();
+      expect(cell(3, 1).textContent).toBe('new name');
+    });
+
+    it('⌥⌘N adds a row and moves the active cell to it', () => {
+      const s = renderEdit();
+      act(() => grid().focus());
+      key('ArrowDown'); key('ArrowRight');
+      const ev = keyOn(grid(), '˜', { code: 'KeyN', metaKey: true, altKey: true });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(s.onAddRow).toHaveBeenCalledTimes(1);
+      expect(bodyRows()).toHaveLength(4);
+      expect(container.querySelector('[role="gridcell"][aria-selected="true"]')).toBe(cell(3, 1));
+    });
+
+    it('⌥⌘N works on an empty result', () => {
+      const s = renderEdit({ rows: [] });
+      act(() => grid().focus());
+      keyOn(grid(), 'n', { code: 'KeyN', ctrlKey: true, altKey: true });
+      expect(s.onAddRow).toHaveBeenCalledTimes(1);
+      expect(bodyRows()).toHaveLength(1);
+      expect(container.textContent).not.toContain('No rows');
+    });
+
+    it('⌫ and Delete delete the selected rows: data rows under a sort, added rows by id', () => {
+      const s = renderEdit({ pending: addRow(NO_EDITS, 'n1') });
+      act(() => heads()[1]!.click()); // view: data 1, 0, 2, then the added row
+      const gutters = () => [...container.querySelectorAll<HTMLElement>('.argus-db-grid-gutter')];
+      down(gutters()[0]!);
+      down(gutters()[1]!, { shiftKey: true });
+      act(() => grid().focus());
+      key('Backspace');
+      expect(s.onDelete).toHaveBeenLastCalledWith([1, 0], []);
+      down(gutters()[2]!);
+      down(gutters()[3]!, { shiftKey: true });
+      act(() => grid().focus());
+      key('Delete');
+      expect(s.onDelete).toHaveBeenLastCalledWith([2], ['n1']);
+    });
+
+    it('⌘S submits', () => {
+      const s = renderEdit();
+      act(() => grid().focus());
+      const ev = keyOn(grid(), 's', { metaKey: true });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(s.onSubmit).toHaveBeenCalledTimes(1);
+    });
+
+    it('paste uses the DOM paste event: editable cells fill, read-only ones are counted, the event is taken', () => {
+      const s = renderEdit();
+      down(cell(0, 1));
+      down(cell(1, 2), { shiftKey: true }); // name and gen (generated: read-only), rows 0–1
+      act(() => grid().focus());
+      const before = new Event('beforepaste', { bubbles: true, cancelable: true });
+      act(() => { grid().dispatchEvent(before); });
+      expect(before.defaultPrevented).toBe(true); // enables the Edit menu’s Paste
+      const ev = pasteEvent('a\tb\nc\td\n');
+      act(() => { grid().dispatchEvent(ev); });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(s.onEdit).toHaveBeenCalledWith([{ row: 0, col: 1, value: 'a' }, { row: 1, col: 1, value: 'c' }]);
+      expect(s.onPasteSkipped).toHaveBeenCalledWith(2);
+    });
+
+    it('one pasted value fills the selection; the text NULL is pasted as text', () => {
+      const s = renderEdit();
+      down(cell(0, 1));
+      down(cell(2, 1), { shiftKey: true });
+      act(() => grid().focus());
+      act(() => { grid().dispatchEvent(pasteEvent('NULL')); });
+      expect(s.onEdit).toHaveBeenCalledWith([0, 1, 2].map((row) => ({ row, col: 1, value: 'NULL' })));
+      expect(s.onPasteSkipped).not.toHaveBeenCalled();
+    });
+
+    it('a read-only grid leaves paste alone, and so does the grid while its cell editor has focus', () => {
+      const ro = renderEdit({ readOnly: true });
+      down(cell(0, 1));
+      act(() => grid().focus());
+      const roEv = pasteEvent('a');
+      act(() => { grid().dispatchEvent(roEv); });
+      expect(roEv.defaultPrevented).toBe(false);
+      expect(ro.onEdit).not.toHaveBeenCalled();
+      const s = renderEdit();
+      dbl(cell(0, 1));
+      const ev = pasteEvent('a');
+      act(() => { editor()!.dispatchEvent(ev); });
+      expect(ev.defaultPrevented).toBe(false);
+      expect(s.onEdit).not.toHaveBeenCalled();
+      const copy = new Event('copy', { bubbles: true, cancelable: true });
+      act(() => { editor()!.dispatchEvent(copy); });
+      expect(copy.defaultPrevented).toBe(false);
+      expect(s.onCopy).not.toHaveBeenCalled();
+      const sel = new Event('selectstart', { bubbles: true, cancelable: true });
+      act(() => { editor()!.dispatchEvent(sel); });
+      expect(sel.defaultPrevented).toBe(false);
+    });
+
+    it('copying a selection over two loaded rows and an added row copies the two loaded rows (G14)', () => {
+      const s = renderEdit({ pending: addRow(NO_EDITS, 'n1') });
+      const gutters = () => [...container.querySelectorAll<HTMLElement>('.argus-db-grid-gutter')];
+      down(gutters()[1]!);
+      down(gutters()[3]!, { shiftKey: true });
+      act(() => grid().focus());
+      const ev = new Event('copy', { bubbles: true, cancelable: true });
+      act(() => { grid().dispatchEvent(ev); });
+      const sel = s.onCopy.mock.calls[0]![0];
+      expect(selectedBlock(sel, base.length, columns.length).rows).toEqual([1, 2]);
+    });
+
+    it('marks two touched rows that name one table row, before anything is submitted', () => {
+      const rows: DbCell[][] = [[7, 'a', 1, bin, null, 'x'], [7, 'b', 1, bin, null, 'y']];
+      renderEdit({ rows, pending: setCell(deleteRows(NO_EDITS, [0], []), 1, 1, 'c', 'b', editability) });
+      expect(container.querySelector('.argus-db-grid-foot')!.textContent)
+        .toContain('Rows 1 and 2 have the same primary key, so they can’t both be changed.');
+      expect(bodyRows()[1]!.getAttribute('data-edit')).toBe('failed');
+    });
+
+    describe('cell context menu', () => {
+      it('offers the edit items, disabled where they don’t apply', () => {
+        renderEdit();
+        rightClick(cell(0, 1));
+        expect(menuLabels()).toEqual(['Edit', 'Set to NULL', 'Add Row', 'Delete Row', 'Revert Row (off)']);
+        act(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+        rightClick(cell(0, 0)); // the key can't be NULL
+        expect(menuLabels()).toEqual(['Edit', 'Set to NULL (off)', 'Add Row', 'Delete Row', 'Revert Row (off)']);
+        rightClick(cell(0, 2)); // generated
+        expect(menuLabels()).toEqual(['Edit (off)', 'Set to NULL (off)', 'Add Row', 'Delete Row', 'Revert Row (off)']);
+        rightClick(cell(0, 3)); // binary: no edit items at all
+        expect(menuLabels()).toEqual(['Add Row', 'Delete Row', 'Revert Row (off)']);
+      });
+
+      it('Set to NULL, Delete Rows and Revert Rows act on the selection', () => {
+        const s = renderEdit();
+        down(cell(0, 1));
+        down(cell(1, 1), { shiftKey: true });
+        rightClick(cell(1, 1));
+        expect(menuLabels()).toEqual(['Edit', 'Set to NULL', 'Add Row', 'Delete Rows', 'Revert Rows (off)']);
+        act(() => menuItems()[1]!.click());
+        expect(s.onEdit).toHaveBeenLastCalledWith([{ row: 0, col: 1, value: null }, { row: 1, col: 1, value: null }]);
+        expect(cell(0, 1).querySelector('.argus-db-null')?.textContent).toBe('NULL');
+        rightClick(cell(1, 1));
+        act(() => menuItems().find((b) => b.textContent === 'Delete Rows')!.click());
+        expect(s.onDelete).toHaveBeenLastCalledWith([0, 1], []);
+        rightClick(cell(1, 1));
+        expect(menuLabels()).toEqual(['Edit (off)', 'Set to NULL (off)', 'Add Row', 'Delete Rows (off)', 'Revert Rows']);
+        act(() => menuItems().find((b) => b.textContent === 'Revert Rows')!.click());
+        expect(s.onRevert).toHaveBeenLastCalledWith([0, 1], []);
+      });
+
+      it('Add Row adds one; a read-only grid has no cell menu', () => {
+        const s = renderEdit();
+        rightClick(cell(2, 1));
+        act(() => menuItems().find((b) => b.textContent === 'Add Row')!.click());
+        expect(s.onAddRow).toHaveBeenCalledTimes(1);
+        renderEdit({ readOnly: true });
+        rightClick(cell(0, 1));
+        expect(menuItems()).toHaveLength(0);
+      });
     });
   });
 });
