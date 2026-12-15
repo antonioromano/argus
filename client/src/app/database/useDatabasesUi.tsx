@@ -26,6 +26,7 @@ import { DbTxRegistry, txLostMessage, useTx } from './txStore.js';
 import { useDbSurface } from './useDbSurface.js';
 import { BETA_OFF_MESSAGE, CLOSE_TAB_MESSAGE, DISCONNECT_MESSAGE, RECONNECT_MESSAGE, useDiscardGuard } from './useDiscardGuard.js';
 import { saveReconnects } from './dataSourceForm.js';
+import { SAVING_MESSAGE } from './useGridEdits.js';
 
 /** `opening` counts openings, so reopening the same source (Test Connection again) remounts the sheet. */
 type SheetState = { initial?: DataSourceView; autoTest?: boolean; opening: number };
@@ -381,7 +382,8 @@ export function useDatabasesUi(
   // pending-changes question). The question belongs to the transaction it was asked about (its
   // `since`): if that one ends some other way (the toolbar, a lost connection), the sheet goes
   // and the tab closes as if nothing had been open. Only an ok answer closes the tab.
-  const [txClose, setTxClose] = useState<{ tab: DbTab; since: number | null } | null>(null);
+  // `elsewhere`: the console belongs to another window, so only that window can end its transaction (Minor 3).
+  const [txClose, setTxClose] = useState<{ tab: DbTab; since: number | null; elsewhere?: boolean } | null>(null);
   /** The end in flight, if any. */
   const [txEnding, setTxEnding] = useState<'commit' | 'rollback' | null>(null);
   // Read by the sheet's handlers in the same click (the alt button calls onCancel right after).
@@ -398,11 +400,14 @@ export function useDatabasesUi(
     if (!askedTx.open) closeNow(txClose.tab);
   }, [txClose, txEnding, txRegistry, tabs, askedTx, closeNow]);
 
+  const ownersRef = useRef(owners);
+  useEffect(() => { ownersRef.current = owners; });
   const closeDbTab = useCallback((tab: DbTab) => guard(() => {
     const tx = txRegistryRef.current?.get(tab.id);
-    if (tab.kind === 'console' && tx?.open) setTxClose({ tab, since: tx.since });
+    const owner = ownersRef.current[tab.id];
+    if (tab.kind === 'console' && tx?.open) setTxClose({ tab, since: tx.since, ...(owner !== undefined && owner !== windowId ? { elsewhere: true } : {}) });
     else closeNow(tab);
-  }, { ...scopeOf(() => [tab.id]), message: CLOSE_TAB_MESSAGE }), [guard, scopeOf, closeNow]);
+  }, { ...scopeOf(() => [tab.id]), message: CLOSE_TAB_MESSAGE }), [guard, scopeOf, closeNow, windowId]);
 
   const endAndClose = useCallback((action: 'commit' | 'rollback') => {
     const r = txRegistryRef.current;
@@ -424,9 +429,36 @@ export function useDatabasesUi(
   }, [txClose, closeNow]);
   const cancelTxClose = useCallback(() => { if (!txEndingRef.current) setTxClose(null); }, []);
 
+  // Turning the beta off rolls back every open console transaction (I3): asked in one sheet with
+  // the pending grid changes, if any. A Submit in flight still refuses (the guard says why).
+  const [betaOffAsk, setBetaOffAsk] = useState<{ tx: number; changes: number } | null>(null);
+  /** The pending answer of the open beta-off question; settled once. */
+  const betaOffResolve = useRef<((ok: boolean) => void) | null>(null);
+  const settleBetaOff = useCallback((ok: boolean) => {
+    const resolve = betaOffResolve.current;
+    betaOffResolve.current = null;
+    setBetaOffAsk(null);
+    resolve?.(ok);
+  }, []);
   const confirmDiscardAll = useCallback((): Promise<boolean> => new Promise((resolve) => {
-    guard(() => resolve(true), { ...scopeOf(() => undefined), message: BETA_OFF_MESSAGE, onCancel: () => resolve(false) });
-  }), [guard, scopeOf]);
+    const scope = scopeOf(() => undefined);
+    const tx = txRegistryRef.current?.openCount() ?? 0;
+    if (tx === 0 || scope.submitting()) {
+      guard(() => resolve(true), { ...scope, message: BETA_OFF_MESSAGE, onCancel: () => resolve(false) });
+      return;
+    }
+    // One question at a time: an earlier one still open counts as cancelled.
+    settleBetaOff(false);
+    betaOffResolve.current = resolve;
+    setBetaOffAsk({ tx, changes: scope.count() });
+  }), [guard, scopeOf, settleBetaOff]);
+  // The beta went off some other way (another window): the question is moot.
+  useEffect(() => { if (!enabled) settleBetaOff(false); }, [enabled, settleBetaOff]);
+  const answerBetaOff = useCallback((ok: boolean) => {
+    // A Submit that started while asking: its answer decides what is left.
+    if (ok && submittingOf(undefined)) { pushToast(SAVING_MESSAGE, 'warn'); settleBetaOff(false); return; }
+    settleBetaOff(ok);
+  }, [submittingOf, settleBetaOff]);
 
   const doDisconnect = useCallback(async (ds: DataSourceView) => {
     try {
@@ -700,9 +732,22 @@ export function useDatabasesUi(
       />
       {discardSheet}
       <AlertSheet
+        isOpen={!!betaOffAsk}
+        title="Turn off the Databases beta?"
+        message={betaOffAsk ? betaOffMessage(betaOffAsk.tx, betaOffAsk.changes) : ''}
+        confirmLabel="Roll back and turn off"
+        confirmDestructive
+        focusCancel
+        onConfirm={() => answerBetaOff(true)}
+        onCancel={() => answerBetaOff(false)}
+      />
+      <AlertSheet
         isOpen={!!txClose}
         title={`Close “${txClose?.tab.title ?? ''}”?`}
-        message={`A transaction on ${txCloseDs?.name ?? ''} is still open. Commit it or roll it back to close the console.`}
+        message={txClose?.elsewhere
+          ? `A transaction on ${txCloseDs?.name ?? ''} is still open. Commit or roll back from the window that has this console.`
+          : `A transaction on ${txCloseDs?.name ?? ''} is still open. Commit it or roll it back to close the console.`}
+        acknowledgeOnly={txClose?.elsewhere === true}
         confirmLabel="Commit and close"
         confirmDestructive={txCloseDs?.color === 'prod'}
         confirmLoading={txEnding === 'commit'}
@@ -716,6 +761,13 @@ export function useDatabasesUi(
   );
 
   return { section, overlays, surface, databaseView, switcher, available: tabs.length > 0, confirmDiscardAll, txRegistry };
+}
+
+/** The beta-off question when console transactions are open (I3), with the grid changes lost too, if any. */
+export function betaOffMessage(tx: number, changes: number): string {
+  const txs = tx === 1 ? '1 open transaction' : `${tx} open transactions`;
+  const lost = changes > 0 ? ` and loses ${changes === 1 ? '1 unsaved change' : `${changes} unsaved changes`}` : '';
+  return `Turning off the Databases beta rolls back ${txs}${lost}.`;
 }
 
 /** The toast for a `db:agent-activity` event. DDL and the like report 0 rows: say it ran. */

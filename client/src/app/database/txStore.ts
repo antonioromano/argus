@@ -84,6 +84,13 @@ export class DbTxRegistry {
     return this.states.get(tabId) ?? NO_TX;
   }
 
+  /** How many console transactions are open (every window's: the server reports them all). */
+  openCount(): number {
+    let n = 0;
+    for (const st of this.states.values()) if (st.open) n++;
+    return n;
+  }
+
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
     return () => { this.listeners.delete(fn); };

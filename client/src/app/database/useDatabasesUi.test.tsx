@@ -1068,3 +1068,73 @@ describe('closing a console with an open transaction', () => {
     expect(mocks.close).toHaveBeenCalledWith('t1');
   });
 });
+
+describe('I3: turning the beta off with open transactions', () => {
+  const openTx = (seq = 1) => ({ open: true, since: 1000, manual: true, seq });
+  const sheet = () => document.querySelector('[role="alertdialog"]');
+  const sheetButton = (label: string) =>
+    [...document.querySelectorAll('[role="alertdialog"] button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+
+  it('asks how many open transactions are rolled back; Cancel keeps the beta on', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue({ ...ws([tab('t1'), tab('t2'), tab('t3')], ['a']), transactions: { t1: openTx(), t2: openTx(), t3: { ...openTx(), open: false, since: null } } });
+    await mount();
+    let asked!: Promise<boolean>;
+    act(() => { asked = ui().confirmDiscardAll(); });
+    expect(sheet()!.textContent).toContain('Turning off the Databases beta rolls back 2 open transactions.');
+    expect(sheetButton('Roll back and turn off').style.background).toBe('var(--danger)');
+    await clickEl(sheetButton('Cancel'));
+    expect(await asked).toBe(false);
+    act(() => { asked = ui().confirmDiscardAll(); });
+    await clickEl(sheetButton('Roll back and turn off'));
+    expect(await asked).toBe(true);
+  });
+
+  it('one sheet for both: open transactions and pending grid changes', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue({ ...ws([tab('t1')], ['a']), transactions: { t1: openTx() } });
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+    const edits = shown.get('t1')!.edits!('r1', 0);
+    act(() => { edits.update((p) => addRow(p, 'row0')); edits.update((p) => addRow(p, 'row1')); });
+    await flush();
+    let asked!: Promise<boolean>;
+    act(() => { asked = ui().confirmDiscardAll(); });
+    expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1);
+    expect(sheet()!.textContent).toContain('Turning off the Databases beta rolls back 1 open transaction and loses 2 unsaved changes.');
+    await clickEl(sheetButton('Roll back and turn off'));
+    expect(await asked).toBe(true);
+  });
+
+  it('nothing open and nothing pending: no question', async () => {
+    mocks.list.mockResolvedValue([view('a')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+    await mount();
+    let answer: boolean | undefined;
+    await act(async () => { answer = await ui().confirmDiscardAll(); });
+    expect(answer).toBe(true);
+    expect(sheet()).toBeNull();
+  });
+});
+
+describe('Minor 3: closing a console with an open transaction from a window that does not own it', () => {
+  const openTx = { open: true, since: 1000, manual: true, seq: 1 };
+  const sheet = () => document.querySelector('[role="alertdialog"]');
+  const sheetButtons = () => [...document.querySelectorAll('[role="alertdialog"] button')].map((b) => b.textContent?.trim());
+
+  it('says to commit or roll back from the owning window; only OK, nothing is sent', async () => {
+    mocks.list.mockResolvedValue([{ ...view('a'), name: 'Shop' }]);
+    mocks.workspace.mockResolvedValue({ ...ws([tab('t1'), tab('t2')], ['a']), owners: { t1: 'w2' }, transactions: { t1: openTx } });
+    await mount();
+    act(() => ui().surface.showDatabase('t1'));
+    await flush();
+    await clickEl(container.querySelector('[role="tablist"] [aria-label="Close t1"]')!);
+    expect(sheet()!.textContent).toContain('Commit or roll back from the window that has this console.');
+    expect(sheetButtons()).toEqual(['OK']);
+    await clickEl([...document.querySelectorAll('[role="alertdialog"] button')][0]);
+    expect(sheet()).toBeNull();
+    expect(socket.emit.mock.calls.filter(([ev]) => ev === 'db:tx-end')).toHaveLength(0);
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+});
