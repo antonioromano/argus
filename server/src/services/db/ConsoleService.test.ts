@@ -979,3 +979,25 @@ test('Load more still serves a read followed by other reads, and a table tab aft
   await until(doneAt(tmore, 1));
   assert.equal(rowsOf(tmore.events)[0].values[0], 501);
 });
+
+test('a set operation marks its result not editable: console statements and table-tab filters', async () => {
+  const h = setup();
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r1', statements: ['SELECT n FROM a UNION ALL SELECT n FROM b', 'SELECT n', "SELECT 'union'"] }, s);
+  await until(ended(s));
+  const cols = s.events.filter((e) => e.type === 'columns');
+  assert.deepEqual(cols.map((e) => e.type === 'columns' && e.notEditable), ['set-operation', undefined, undefined]);
+
+  const t = sink();
+  await h.svc.run(tq({ filter: '1) UNION ALL (SELECT * FROM other' }, 'r2'), t);
+  await until(ended(t));
+  const tc = t.events.find((e) => e.type === 'columns');
+  assert.equal(tc?.type === 'columns' && tc.notEditable, 'set-operation');
+
+  // A set operation in a subquery only filters the table's rows.
+  const u = sink();
+  await h.svc.run(tq({ filter: 'id IN (SELECT id FROM a UNION SELECT id FROM b)' }, 'r3'), u);
+  await until(ended(u));
+  const uc = u.events.find((e) => e.type === 'columns');
+  assert.ok(uc?.type === 'columns' && !('notEditable' in uc));
+});

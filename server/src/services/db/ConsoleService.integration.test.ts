@@ -111,6 +111,28 @@ test('console integration: 501 cap + Load more, cancel, timeout, read-only, 1 MB
     assert.ok(syntax?.type === 'error' && /syntax/i.test(syntax.message), JSON.stringify(two.events));
     assert.equal(await count(), 5000);
 
+    // A set operation is marked not editable, in a console and in a filter that closes its own
+    // parenthesis. MySQL 8.4 names no table for a UNION's columns; the mark doesn't rely on that.
+    await side.query(`CREATE TABLE \`${schema}\`.other (n INT PRIMARY KEY)`);
+    await side.query(`INSERT INTO \`${schema}\`.other VALUES (-1)`);
+    const un = sink();
+    await svc.run({ tabId: 'c', windowId: 'w', runId: 'ru', statements: ['SELECT n FROM t WHERE n = 1 UNION ALL SELECT n FROM other', "SELECT n FROM t WHERE 'union' <> '' AND n = 1"] }, un);
+    await until(ended(un), 10000);
+    const ucols = un.events.filter((e) => e.type === 'columns');
+    assert.deepEqual(ucols.map((e) => e.type === 'columns' && e.notEditable), ['set-operation', undefined]);
+    assert.deepEqual(values(un.events), [1, -1, 1]);
+    const tu = sink();
+    await svc.run({ tabId: 't', windowId: 'w', runId: 'rtu', table: { filter: 'n = 1) UNION ALL (SELECT n FROM other' } }, tu);
+    await until(ended(tu), 10000);
+    const tucols = tu.events.find((e) => e.type === 'columns');
+    assert.ok(tucols?.type === 'columns' && tucols.notEditable === 'set-operation', JSON.stringify(tucols));
+    assert.deepEqual(values(tu.events).sort(), [-1, 1]);
+    const ti = sink();
+    await svc.run({ tabId: 't', windowId: 'w', runId: 'rti', table: { filter: 'n IN (SELECT 1 UNION SELECT 2)' } }, ti);
+    await until(ended(ti), 10000);
+    const ticols = ti.events.find((e) => e.type === 'columns');
+    assert.ok(ticols?.type === 'columns' && !('notEditable' in ticols) && ticols.columns[0].table === 't', JSON.stringify(ticols));
+
     // Cancel of SELECT SLEEP(30) lands fast; the session stays usable.
     const sl = sink();
     await svc.run({ tabId: 'c', windowId: 'w', runId: 'r3', statements: ['SELECT SLEEP(30)', 'SELECT 1'] }, sl);

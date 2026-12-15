@@ -2268,8 +2268,14 @@ export type DbRunAck =
   | { ok: false; confirm: { target: string; statements: string[] } };
 export interface DbFetchMoreRequest { tabId: string; runId: string; index: number }
 export type DbSimpleAck = { ok: true } | { ok: false; error: string };
+/** Why the server marks a result not editable (DbResultEvent `columns`). */
+export type DbNotEditable = 'set-operation';
 export type DbResultEvent =
-  | { runId: string; index: number; type: 'columns'; sql: string; columns: DbResultColumn[] }
+  /**
+   * `notEditable`: the server knows the rows can't be edited whatever the column metadata says
+   * ('set-operation': a top-level UNION / INTERSECT / EXCEPT may mix rows of other tables).
+   */
+  | { runId: string; index: number; type: 'columns'; sql: string; columns: DbResultColumn[]; notEditable?: DbNotEditable }
   | { runId: string; index: number; type: 'rows'; offset: number; rows: DbCell[][] }
   | { runId: string; index: number; type: 'done'; rowCount: number; hasMore: boolean; elapsedMs: number }
   | { runId: string; index: number; type: 'ok'; affectedRows: number; info: string; elapsedMs: number }

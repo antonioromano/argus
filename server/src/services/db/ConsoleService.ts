@@ -2,7 +2,7 @@ import type {
   DataSource, DbFetchMoreRequest, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTab, DbTableDetail, DbTableQuery,
 } from '@argus/shared';
 import type { DbConnectOptions, DbDriver, DbRowSink, DbRunOutcome, DbSession } from './drivers/types.js';
-import { classifyStatement, quoteIdent } from './classify.js';
+import { classifyStatement, hasSetOperation, quoteIdent } from './classify.js';
 import { describeDbError } from './connectOptions.js';
 import { withDeadline } from './deadline.js';
 import { ChunkBuffer, encodeCell } from './resultEncoding.js';
@@ -525,8 +525,12 @@ export class ConsoleService {
     const chunks = new ChunkBuffer((rows, offset) => this.emit(active, { runId, index, type: 'rows', offset, rows }), loaded, CHUNK_CAP_BYTES);
     const sink: DbRowSink = {
       columns: (columns) => {
+        if (paging) return;
         // A table tab shows its unpaged SELECT, the same text export gets (statementOf).
-        if (!paging) this.emit(active, { runId, index, type: 'columns', sql: p.table ? p.table.base : p.sql, columns });
+        const sql = p.table ? p.table.base : p.sql;
+        // A top-level set operation may mix in rows of other tables (a filter can close its own
+        // parenthesis), whatever table the column metadata names: never editable.
+        this.emit(active, { runId, index, type: 'columns', sql, columns, ...(hasSetOperation(sql) ? { notEditable: 'set-operation' as const } : {}) });
       },
       row: (values) => {
         if (seen < skip) {

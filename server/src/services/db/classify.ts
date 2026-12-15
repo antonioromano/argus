@@ -236,6 +236,41 @@ export function classifyStatement(sql: string): StatementKind {
   return lexed > 0 ? 'read' : 'write';
 }
 
+const SET_OPERATORS = new Set(['UNION', 'INTERSECT', 'EXCEPT']);
+
+/** A UNION, INTERSECT or EXCEPT outside every parenthesis of `tokens`. */
+function topLevelSetOperation(tokens: Token[]): boolean {
+  let depth = 0;
+  for (const t of tokens) {
+    if (t.kind === 'punct' && t.text === '(') depth++;
+    else if (t.kind === 'punct' && t.text === ')') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && t.kind === 'word' && wordForms(t.text).some((f) => SET_OPERATORS.has(f))) return true;
+  }
+  return false;
+}
+
+/**
+ * Does `sql` combine rows with a top-level set operation (UNION, INTERSECT, EXCEPT)? Its rows
+ * may then come from other tables than the one its column metadata names, so the grid must not
+ * edit them. Strings, comments and quoted identifiers hide the words, as in classifyStatement;
+ * a set operation inside parentheses (a subquery in WHERE … IN) only filters the rows, so it
+ * doesn't count. Every doubt (a reading that names one, a statement that can't be lexed) is yes.
+ */
+export function hasSetOperation(sql: string): boolean {
+  if (/[\u0000\u007f-\u009f]/.test(sql)) return true;
+  let lexed = 0;
+  for (const reading of READINGS) {
+    for (let mask = 0; mask < 1 << MAX_EXEC_COMMENTS; mask++) {
+      const tokens = lex(sql, reading, mask);
+      if (tokens === 'reject') return true;
+      if (tokens === 'unterminated') continue;
+      lexed++;
+      if (topLevelSetOperation(tokens)) return true;
+    }
+  }
+  return lexed === 0;
+}
+
 /** Most characters in a MySQL identifier (the renderer's copy in copyFormats.ts is pinned by scripts/check-dep-sync.mjs). */
 export const MAX_IDENT_CHARS = 64;
 

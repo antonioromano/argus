@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyStatement, quoteIdent } from './classify.js';
+import { classifyStatement, hasSetOperation, quoteIdent } from './classify.js';
 
 type Case = [sql: string, expected: 'read' | 'write'];
 
@@ -265,4 +265,45 @@ test('DEL and C1 control characters fail closed', () => {
     ["SELECT '\x7f' FROM t", 'write'],
     ['SELECT 1\x9f', 'write'],
   ]);
+});
+
+test('hasSetOperation: a top-level UNION, INTERSECT or EXCEPT', () => {
+  const yes = [
+    'SELECT * FROM a UNION ALL SELECT * FROM b',
+    'select 1 union select 2',
+    '(SELECT 1) UNION (SELECT 2)',
+    'SELECT * FROM a INTERSECT SELECT * FROM b',
+    'SELECT * FROM a EXCEPT SELECT * FROM b',
+    'TABLE a UNION TABLE b',
+    'WITH c AS (SELECT 1) SELECT * FROM c UNION SELECT 2',
+    // A table tab's filter that closes its own parenthesis.
+    'SELECT * FROM `s`.`t` WHERE (\n1) UNION ALL (SELECT * FROM other\n) ORDER BY `id`',
+    // Glued to a number, or read as code from an executable comment.
+    'SELECT 1.5UNION SELECT 2',
+    'SELECT 1 /*!50000 UNION SELECT 2 */',
+  ];
+  for (const sql of yes) assert.equal(hasSetOperation(sql), true, sql);
+});
+
+test('hasSetOperation: not in a string, a comment, a quoted identifier or parentheses', () => {
+  const no = [
+    'SELECT * FROM t',
+    "SELECT * FROM t WHERE name = 'union'",
+    'SELECT * FROM t WHERE name = "a UNION b"',
+    'SELECT * FROM t /* union */',
+    'SELECT * FROM t -- union\n',
+    'SELECT * FROM t # except\n',
+    'SELECT `union`, `except` FROM t',
+    // A set operation inside a subquery filters this table's rows; it doesn't add other rows.
+    'SELECT * FROM t WHERE id IN (SELECT id FROM a UNION SELECT id FROM b)',
+    'SELECT * FROM `s`.`t` WHERE (\nid IN (SELECT id FROM a UNION SELECT id FROM b)\n) ORDER BY `id`',
+    'SELECT unionized FROM t',
+  ];
+  for (const sql of no) assert.equal(hasSetOperation(sql), false, sql);
+});
+
+test('hasSetOperation: fails closed when the statement can’t be read', () => {
+  assert.equal(hasSetOperation("SELECT 'open"), true);
+  assert.equal(hasSetOperation('SELECT 1 /*! UNION'), true);
+  assert.equal(hasSetOperation('SELECT 1\u0000'), true);
 });
