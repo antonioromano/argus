@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { DelimiterProblem } from './sqlStatements.js';
 
 /*
  * Monaco's `addCommand` registers a keybinding for every editor on the page and can't be
@@ -15,6 +16,8 @@ const fake = vi.hoisted(() => ({
   addCommand: vi.fn(),
   keys: new Map<string, { set: ReturnType<typeof vi.fn> }>(),
   collections: [] as { set: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }[],
+  markers: vi.fn(),
+  selection: null as { text: string; start: number } | null,
 }));
 
 const KeyMod = { CtrlCmd: 2048, Shift: 1024 };
@@ -22,7 +25,12 @@ const KeyCode = { Enter: 3, Escape: 9 };
 
 function fakeEditor() {
   const listen = () => { const dispose = vi.fn(); fake.listeners.push(dispose); return { dispose }; };
-  const model = { getValue: () => 'SELECT 1;\nSELECT 2;', getValueInRange: () => '', getOffsetAt: () => 12, getPositionAt: () => ({ lineNumber: 1, column: 1 }) };
+  const model = {
+    getValue: () => 'SELECT 1;\nSELECT 2;',
+    getValueInRange: () => fake.selection?.text ?? '',
+    getOffsetAt: (p: { lineNumber: number; column: number }) => (p.lineNumber === 0 ? fake.selection?.start ?? 0 : 12),
+    getPositionAt: (o: number) => ({ lineNumber: 1 + Math.floor(o / 10), column: 1 + (o % 10) }),
+  };
   return {
     addAction: (action: Action) => { const dispose = vi.fn(); fake.actions.push({ action, dispose }); return { dispose }; },
     addCommand: fake.addCommand,
@@ -31,7 +39,7 @@ function fakeEditor() {
     onDidFocusEditorText: listen,
     onDidBlurEditorText: listen,
     getModel: () => model,
-    getSelection: () => ({ isEmpty: () => true }),
+    getSelection: () => ({ isEmpty: () => fake.selection === null, getStartPosition: () => ({ lineNumber: 0, column: 0 }) }),
     getPosition: () => ({ lineNumber: 2, column: 3 }),
     updateOptions: vi.fn(),
     createDecorationsCollection: () => { const c = { set: vi.fn(), clear: vi.fn() }; fake.collections.push(c); return c; },
@@ -46,7 +54,7 @@ vi.mock('@monaco-editor/react', async () => {
   const { useEffect } = await import('react');
   function MockEditor({ onMount }: { onMount(e: unknown, m: unknown): void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    useEffect(() => { onMount(fakeEditor(), { KeyMod, KeyCode, Range: class {}, editor: { TrackedRangeStickiness: { NeverGrowsWhenTypingAtEdges: 1 } } }); }, []);
+    useEffect(() => { onMount(fakeEditor(), { KeyMod, KeyCode, Range: class {}, MarkerSeverity: { Error: 8 }, editor: { TrackedRangeStickiness: { NeverGrowsWhenTypingAtEdges: 1 }, setModelMarkers: fake.markers } }); }, []);
     return null;
   }
   return { loader: { config: vi.fn() }, default: MockEditor };
@@ -59,14 +67,14 @@ declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 let container: HTMLDivElement; let root: Root;
 const onRun = vi.fn();
 const onCancel = vi.fn();
-function render(running = false, runningRange?: { start: number; end: number } | null) {
-  act(() => root.render(<SqlEditor value="" onChange={() => {}} onRun={onRun} onCancel={onCancel} running={running} runningRange={runningRange} />));
+function render(running = false, runningRange?: { start: number; end: number } | null, problem?: DelimiterProblem | null) {
+  act(() => root.render(<SqlEditor value="" onChange={() => {}} onRun={onRun} onCancel={onCancel} running={running} runningRange={runningRange} problem={problem} />));
 }
 const action = (keybinding: number) => fake.actions.find((a) => a.action.keybindings?.includes(keybinding))!;
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  fake.actions = []; fake.listeners = []; fake.collections = []; fake.keys.clear(); fake.addCommand.mockReset();
+  fake.actions = []; fake.listeners = []; fake.collections = []; fake.keys.clear(); fake.addCommand.mockReset(); fake.markers.mockReset(); fake.selection = null;
   onRun.mockReset(); onCancel.mockReset();
   container = document.createElement('div'); document.body.appendChild(container);
   act(() => { root = createRoot(container); });
@@ -85,6 +93,23 @@ describe('SqlEditor', () => {
     expect(onRun).toHaveBeenLastCalledWith('current', 'SELECT 1;\nSELECT 2;', null, 12);
     action(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.Enter).action.run();
     expect(onRun).toHaveBeenLastCalledWith('all', 'SELECT 1;\nSELECT 2;', null, 12);
+  });
+
+  it('hands onRun a selection as { text, start }', () => {
+    render();
+    fake.selection = { text: 'SELECT 2', start: 10 };
+    action(KeyMod.CtrlCmd | KeyCode.Enter).action.run();
+    expect(onRun).toHaveBeenLastCalledWith('current', 'SELECT 1;\nSELECT 2;', { text: 'SELECT 2', start: 10 }, 12);
+  });
+
+  it('a delimiter problem sets one Error marker over its line, and null clears it', () => {
+    const problem = { start: 10, end: 18, line: 2, message: 'Line 2: nope' };
+    render(false, null, problem);
+    expect(fake.markers).toHaveBeenLastCalledWith(expect.anything(), 'argus-db-delimiter', [{
+      severity: 8, message: 'Line 2: nope', startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 9,
+    }]);
+    render(false, null, null);
+    expect(fake.markers).toHaveBeenLastCalledWith(expect.anything(), 'argus-db-delimiter', []);
   });
 
   it('⎋ cancels only while running and leaves the suggest and find widgets their Escape', () => {

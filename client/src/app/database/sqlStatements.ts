@@ -13,12 +13,12 @@
  * - `/* … *\/` is skipped (to the end of the text when unterminated). An executable or hint
  *   comment (`/*!`, `/*M!`, `/*+`) is skipped for `;` but counts as code, so a statement made
  *   only of one is kept.
- * Statements that hold nothing but whitespace and comments are dropped.
  * - A `DELIMITER x` line (case-insensitive) changes the terminator from there on, like the mysql
  *   client. It is a command only where a statement may start and alone on its line (spaces / tabs
  *   before it, nothing but the word after); it is never a statement and never sent. The delimiter
  *   is checked before comments (`DELIMITER #` wins over `#`). A malformed one is refused:
  *   `parseScript` reports it as `problem` and drops everything after it.
+ * Statements that hold nothing but whitespace and comments are dropped.
  */
 
 /** Same values as server/src/services/db/limits.ts (scripts/check-dep-sync.mjs keeps them in sync). */
@@ -64,7 +64,7 @@ const KEYWORD = 'delimiter';
  */
 function delimiterCommand(
   text: string, i: number,
-): { lineEnd: number; next: number; delimiter?: string; problem?: string } | null {
+): { lineEnd: number; next: number; delimiter?: string; problem?: keyof typeof PROBLEM_COPY } | null {
   if (text.slice(i, i + KEYWORD.length).toLowerCase() !== KEYWORD) return null;
   const after = text[i + KEYWORD.length];
   if (after !== undefined && after > ' ') return null;
@@ -95,6 +95,7 @@ const PROBLEM_COPY = {
 } as const;
 
 function scan(text: string, backslash: boolean, initialDelimiter: string): Scan {
+  if (initialDelimiter === '') initialDelimiter = ';'; // '' would match at every offset and never advance
   const spans: SqlSpan[] = [];
   const changes: Scan['changes'] = [];
   const n = text.length;
@@ -129,7 +130,7 @@ function scan(text: string, backslash: boolean, initialDelimiter: string): Scan 
           for (let k = text.indexOf('\n'); k >= 0 && k < i; k = text.indexOf('\n', k + 1)) line++;
           problem = {
             start, end: cmd.lineEnd, line,
-            message: `Line ${line}: ${PROBLEM_COPY[cmd.problem as keyof typeof PROBLEM_COPY]}`,
+            message: `Line ${line}: ${PROBLEM_COPY[cmd.problem!]}`,
           };
           break;
         }

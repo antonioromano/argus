@@ -222,6 +222,17 @@ describe('DELIMITER', () => {
     expect(problem?.line).toBe(2);
   });
 
+  it('refuses a bare DELIMITER at the very end of the text', () => {
+    const { spans, problem } = parseScript('SELECT 1;\nDELIMITER');
+    expect(spans.map((x) => x.sql)).toEqual(['SELECT 1']);
+    expect(problem).toEqual({ start: 10, end: 19, line: 2, message: 'Line 2: DELIMITER needs a delimiter after it, such as $$.' });
+  });
+
+  it('an empty delimiter falls back to ; instead of looping forever', () => {
+    expect(splitSql('SELECT 1; SELECT 2', '').map((x) => x.sql)).toEqual(['SELECT 1', 'SELECT 2']);
+    expect(parseScript('SELECT 1', '').spans.map((x) => x.sql)).toEqual(['SELECT 1']);
+  });
+
   it('has no problem for a clean script', () => {
     expect(parseScript('SELECT 1; SELECT 2').problem).toBeNull();
   });
@@ -254,6 +265,9 @@ describe('DELIMITER', () => {
     expect(delimiterAt(text, 0)).toBe(';');
     expect(delimiterAt(text, text.indexOf('SELECT 2'))).toBe('$$');
     expect(delimiterAt(text, text.indexOf('CALL'))).toBe(';');
+    // on the DELIMITER line itself the old terminator still applies; the new one starts after it
+    expect(delimiterAt(text, text.indexOf('DELIMITER $$') + 3)).toBe(';');
+    expect(delimiterAt(text, text.indexOf('DELIMITER ;') + 3)).toBe('$$');
     const bad = 'SELECT 1;\nDELIMITER "x"\nSELECT 2;';
     expect(delimiterAt(bad, 2)).toBe(';');
     expect(delimiterAt(bad, bad.length)).toBeNull();

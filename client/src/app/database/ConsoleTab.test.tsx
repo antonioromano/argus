@@ -13,9 +13,10 @@ import { contributedCommands } from '../../commands/registry.js';
 interface EditorProps {
   value: string;
   onChange(v: string): void;
-  onRun(mode: 'current' | 'all', text: string, selection: string | null, offset: number): void;
+  onRun(mode: 'current' | 'all', text: string, selection: { text: string; start: number } | null, offset: number): void;
   onCancel(): void;
   running: boolean;
+  problem?: { message: string; line: number } | null;
   runningRange?: { start: number; end: number } | null;
 }
 const mocks = vi.hoisted(() => ({
@@ -98,14 +99,18 @@ describe('ConsoleTab', () => {
     expect(editor().runningRange ?? null).toBeNull();
   });
 
-  it('Run all and a selection run hand the editor no span', async () => {
+  it('Run all and a selection run hand the editor no span; Run all resets a span a ⌘↵ run set', async () => {
     render();
     await settle();
-    act(() => editor().onRun('all', editor().value, null, 0));
+    const text = editor().value;
+    // A prod ⌘↵ keeps its span while the sheet waits; Run all instead of confirming drops it.
+    act(() => editor().onRun('current', text, null, 2));
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: ['SELECT 1'] } } as never);
+    act(() => editor().onRun('all', text, null, 0));
     ackLastRun({ ok: true });
     expect(editor().runningRange ?? null).toBeNull();
-    endRun();
-    act(() => editor().onRun('current', editor().value, 'SELECT 1', 0));
+    act(() => store.apply({ runId: (runCalls().at(-1) as unknown as { runId: string }).runId, type: 'end', cancelled: false }));
+    act(() => editor().onRun('current', text, { text: 'SELECT 1', start: 0 }, 0));
     expect(editor().runningRange ?? null).toBeNull();
   });
 
@@ -126,6 +131,58 @@ describe('ConsoleTab', () => {
     act(() => sheetButton('Cancel').click());
     act(() => editor().onRun('all', text, null, 0));
     expect(editor().runningRange ?? null).toBeNull();
+  });
+
+  describe('DELIMITER', () => {
+    const PROC = 'CREATE PROCEDURE p() BEGIN SELECT 1; END';
+    const SCRIPT = `DELIMITER $$\n${PROC}$$\nDELIMITER ;\nCALL p();`;
+    const load = async (text: string) => {
+      mocks.get.mockResolvedValue({ text, owner: 'w1' });
+      render();
+      await settle();
+    };
+
+    it('Run all of a procedure script sends the statements without DELIMITER lines or $$', async () => {
+      await load(SCRIPT);
+      act(() => editor().onRun('all', editor().value, null, 0));
+      expect(runCalls()[0].statements).toEqual([PROC, 'CALL p()']);
+    });
+
+    it('a selection of the procedure under DELIMITER $$ runs as one statement', async () => {
+      await load(SCRIPT);
+      const text = editor().value;
+      const start = text.indexOf('CREATE');
+      act(() => editor().onRun('current', text, { text: `${PROC}$$`, start }, start));
+      expect(runCalls()[0].statements).toEqual([PROC]);
+    });
+
+    it('a refused line shows its caption and marks the editor; Run all runs nothing and does not toast', async () => {
+      await load('SELECT 1;\nSELECT 2;\nDELIMITER "x"\nSELECT 3;');
+      expect(container.querySelector('[role="status"]')?.textContent).toBe('Line 3: a delimiter can’t contain a quote, backtick or backslash.');
+      expect(editor().problem?.line).toBe(3);
+      act(() => editor().onRun('all', editor().value, null, 0));
+      expect(runCalls()).toHaveLength(0);
+      expect(mocks.pushToast).not.toHaveBeenCalled();
+      act(() => editor().onRun('current', editor().value, null, 2));
+      expect(runCalls()[0].statements).toEqual(['SELECT 1']);
+    });
+
+    it('⌘↵ at or after the refused line, and a selection holding it, run nothing and do not toast', async () => {
+      await load('SELECT 1;\nDELIMITER "x"\nSELECT 3;');
+      const text = editor().value;
+      act(() => editor().onRun('current', text, null, text.indexOf('DELIMITER') + 2));
+      act(() => editor().onRun('current', text, null, text.length));
+      act(() => editor().onRun('current', text, { text: 'SELECT 1;\nDELIMITER "x"', start: 0 }, 0));
+      act(() => editor().onRun('current', text, { text: 'SELECT 3;', start: text.indexOf('SELECT 3') }, 0));
+      expect(runCalls()).toHaveLength(0);
+      expect(mocks.pushToast).not.toHaveBeenCalled();
+    });
+
+    it('a clean script has no caption', async () => {
+      await load(SCRIPT);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(editor().problem ?? null).toBeNull();
+    });
   });
 
   it('hands its data source to the results (G8): a prod whole export names it', async () => {
@@ -158,7 +215,7 @@ describe('ConsoleTab', () => {
   it('⌘↵ with a selection runs the statements in the selection', async () => {
     render();
     await settle();
-    act(() => editor().onRun('current', editor().value, 'SELECT 1; SELECT 3', 0));
+    act(() => editor().onRun('current', editor().value, { text: 'SELECT 1; SELECT 3', start: 0 }, 0));
     expect(runCalls()[0].statements).toEqual(['SELECT 1', 'SELECT 3']);
   });
 

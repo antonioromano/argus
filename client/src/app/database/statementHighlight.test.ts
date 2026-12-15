@@ -46,7 +46,7 @@ function fakeEditor(initial: string) {
     onDidChangeCursorSelection: subscribe(handlers.cursor),
     onDidChangeModel: subscribe(handlers.model),
   };
-  return { editor, state, handlers, current: collections[0], running: collections[1], collections };
+  return { editor, state, handlers, collections };
 }
 class FakeRange {
   startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number;

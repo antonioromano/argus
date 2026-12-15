@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppWindow, Play, Square, SquareTerminal } from 'lucide-react';
 import type { DataSourceView, DbRunAck, DbTab } from '@argus/shared';
 import { AlertSheet } from '../../components/primitives/AlertSheet.js';
@@ -14,9 +14,9 @@ import { formatCombo } from '../../keyboard/combo.js';
 import { ResultsPanel, type ResultsEditing, type TableDetails } from './ResultsPanel.js';
 import type { EditStore } from './editStore.js';
 import { pendingCount } from './editModel.js';
-import { SqlEditor, type SqlRunMode } from './SqlEditor.js';
+import { SqlEditor, type SqlRunMode, type SqlSelection } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
-import { rerunsSafely, splitSql, statementAt } from './sqlStatements.js';
+import { delimiterAt, parseScript, rerunsSafely, statementAt } from './sqlStatements.js';
 import type { TextRange } from './statementHighlight.js';
 import { NOT_RERUN_MESSAGE } from './useGridEdits.js';
 import { useConsoleText } from './useConsoleText.js';
@@ -117,7 +117,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
     if (visible && ownerRef.current !== windowId) void claim();
   }, [visible, windowId, claim]);
 
-  const cursor = useRef<{ selection: string | null; offset: number }>({ selection: null, offset: 0 });
+  const cursor = useRef<{ selection: SqlSelection | null; offset: number }>({ selection: null, offset: 0 });
   const textRef = useRef(text);
   useEffect(() => { textRef.current = text; }, [text]);
 
@@ -137,22 +137,35 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   }, [store, guard]);
   if (sentSpan && !state.running && !state.pendingConfirm) setSentSpan(null);
 
-  const run = useCallback((mode: SqlRunMode, all: string, selection: string | null, offset: number) => {
+  // A refused DELIMITER line: inline only (a marker in the editor and a caption), never a toast.
+  const deferredText = useDeferredValue(text);
+  const problem = useMemo(() => parseScript(deferredText).problem, [deferredText]);
+
+  const run = useCallback((mode: SqlRunMode, all: string, selection: SqlSelection | null, offset: number) => {
     if (busy) return;
     if (mode === 'all') {
-      const spans = splitSql(all);
-      if (spans.length === 0) { pushToast('There’s nothing to run.', 'warn'); return; }
-      send(spans.map((s) => s.sql));
+      const script = parseScript(all);
+      if (script.problem) return;
+      if (script.spans.length === 0) { pushToast('There’s nothing to run.', 'warn'); return; }
+      send(script.spans.map((s) => s.sql));
       return;
     }
-    if (selection !== null && selection.trim() !== '') {
-      const spans = splitSql(selection);
-      if (spans.length === 0) { pushToast('There’s nothing to run in the selection.', 'warn'); return; }
-      send(spans.map((s) => s.sql));
+    if (selection !== null && selection.text.trim() !== '') {
+      // The selection splits with the terminator in effect where it starts; a refused line ahead of
+      // it or inside it runs nothing.
+      const delimiter = delimiterAt(all, selection.start);
+      if (delimiter === null) return;
+      const script = parseScript(selection.text, delimiter);
+      if (script.problem) return;
+      if (script.spans.length === 0) { pushToast('There’s nothing to run in the selection.', 'warn'); return; }
+      send(script.spans.map((s) => s.sql));
       return;
     }
     const span = statementAt(all, offset);
-    if (!span) { pushToast('Put the cursor in a statement to run it.', 'warn'); return; }
+    if (!span) {
+      if (!parseScript(all).problem) pushToast('Put the cursor in a statement to run it.', 'warn');
+      return;
+    }
     send([span.sql], { start: span.start, end: span.end });
   }, [busy, send]);
 
@@ -223,6 +236,7 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         running={busy}
         runningRange={state.running ? sentSpan : null}
         onCursor={(selection, offset) => { cursor.current = { selection, offset }; }}
+        problem={problem}
         onBlur={() => { void flush(); }}
         path={`argus-db-console:/${tab.id}.sql`}
       />
@@ -242,6 +256,9 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
           <Tooltip content="Cancel" shortcut="⎋" position="bottom">
             <Button size="sm" variant="ghost" icon={Square} onClick={cancel}>Cancel</Button>
           </Tooltip>
+        )}
+        {problem && (
+          <Text size="caption" tone="warn" role="status">{problem.message}</Text>
         )}
         {saved.tooLong && (
           <Text size="caption" tone="warn" role="status">This console is too long to save.</Text>

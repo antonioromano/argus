@@ -1,10 +1,11 @@
 import Editor, { loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useFontSettings } from '../../context/font-settings-context.js';
 import { useTheme } from '../../context/theme-context.js';
 import { attachShikiToMonaco, monacoThemeName } from '../../syntax/monacoShiki.js';
 import { noteEditorBlurred, noteEditorFocused } from '../../utils/editorFocusReporting.js';
+import type { DelimiterProblem } from './sqlStatements.js';
 import { attachStatementHighlight, type StatementHighlight, type TextRange } from './statementHighlight.js';
 
 // Same setup as MonacoPane (both idempotent): the bundled Monaco, the Argus themes and Shiki grammars.
@@ -12,22 +13,28 @@ loader.config({ monaco });
 attachShikiToMonaco(monaco);
 
 export type SqlRunMode = 'current' | 'all';
+/** The selected text and the offset where it starts (the DELIMITER in effect there decides how it splits). */
+export interface SqlSelection { text: string; start: number }
+
+const MARKER_OWNER = 'argus-db-delimiter';
 
 interface SqlEditorProps {
   value: string;
   onChange(next: string): void;
   /**
-   * ⌘↵ (`current`) or ⌘⇧↵ (`all`): the whole text, the selected text (null when the selection is
-   * empty) and the cursor's offset. The caller picks the statements.
+   * ⌘↵ (`current`) or ⌘⇧↵ (`all`): the whole text, the selection (null when it is empty) and the
+   * cursor's offset. The caller picks the statements.
    */
-  onRun(mode: SqlRunMode, text: string, selection: string | null, offset: number): void;
+  onRun(mode: SqlRunMode, text: string, selection: SqlSelection | null, offset: number): void;
   /** ⎋ while `running`. */
   onCancel(): void;
   running: boolean;
   /** The span of the statement a ⌘↵ run is executing: tinted stronger, and it follows edits. */
   runningRange?: TextRange | null;
   /** The selection and cursor, as they move (for the toolbar and palette runs). */
-  onCursor?(selection: string | null, offset: number): void;
+  onCursor?(selection: SqlSelection | null, offset: number): void;
+  /** A refused DELIMITER line: an error marker over it, cleared when null. */
+  problem?: DelimiterProblem | null;
   onBlur?(): void;
   /** Model URI, one per console, so undo history never crosses tabs. */
   path?: string;
@@ -40,7 +47,7 @@ interface SqlEditorProps {
  * but only while one is running and neither the suggest nor the find widget is open, so those
  * still close on ⎋. Focus is reported like MonacoPane does (menu accelerator gating).
  */
-export function SqlEditor({ value, onChange, onRun, onCancel, running, runningRange, onCursor, onBlur, path }: SqlEditorProps) {
+export function SqlEditor({ value, onChange, onRun, onCancel, running, runningRange, onCursor, problem, onBlur, path }: SqlEditorProps) {
   const { theme, palette } = useTheme();
   const { codeFontSize } = useFontSettings();
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -48,6 +55,8 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, runningRa
   const focusReported = useRef(false);
   const highlight = useRef<StatementHighlight | null>(null);
   const runningRangeRef = useRef(runningRange ?? null);
+  const monacoRef = useRef<typeof monaco | null>(null);
+  const problemRef = useRef(problem ?? null);
   // Monaco commands are bound once at mount: they read the latest props through this.
   const latest = useRef({ onRun, onCancel, onCursor, onBlur });
   useEffect(() => { latest.current = { onRun, onCancel, onCursor, onBlur }; });
@@ -57,6 +66,23 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, runningRa
     runningRangeRef.current = runningRange ?? null;
     highlight.current?.setRunning(runningRangeRef.current);
   }, [runningRange]);
+  const applyProblem = useCallback(() => {
+    const m = monacoRef.current;
+    const model = editorRef.current?.getModel();
+    if (!m || !model) return;
+    const p = problemRef.current;
+    if (!p) { m.editor.setModelMarkers(model, MARKER_OWNER, []); return; }
+    const a = model.getPositionAt(p.start);
+    const b = model.getPositionAt(p.end);
+    m.editor.setModelMarkers(model, MARKER_OWNER, [{
+      severity: m.MarkerSeverity.Error, message: p.message,
+      startLineNumber: a.lineNumber, startColumn: a.column, endLineNumber: b.lineNumber, endColumn: b.column,
+    }]);
+  }, []);
+  useEffect(() => {
+    problemRef.current = problem ?? null;
+    applyProblem();
+  }, [problem, applyProblem]);
   useEffect(() => { editorRef.current?.updateOptions({ fontSize: codeFontSize }); }, [codeFontSize]);
   const disposables = useRef<monaco.IDisposable[]>([]);
   useEffect(() => () => {
@@ -74,7 +100,9 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, runningRa
     const pos = editor.getPosition();
     return {
       text: model.getValue(),
-      selection: sel && !sel.isEmpty() ? model.getValueInRange(sel) : null,
+      selection: sel && !sel.isEmpty()
+        ? { text: model.getValueInRange(sel), start: model.getOffsetAt(sel.getStartPosition()) }
+        : null,
       offset: pos ? model.getOffsetAt(pos) : 0,
     };
   };
@@ -88,6 +116,8 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, runningRa
       onChange={(v) => onChange(v ?? '')}
       onMount={(editor, m) => {
         editorRef.current = editor;
+        monacoRef.current = m;
+        applyProblem();
         runningKey.current = editor.createContextKey('argusDbRunning', running);
         const fire = (mode: SqlRunMode) => {
           const c = cursorOf(editor);
