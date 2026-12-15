@@ -16,7 +16,32 @@ export const CHANGESET_MESSAGES = {
   dropped: 'The connection dropped while saving. Reload to see what was saved.',
   closed: 'The connection was closed, so nothing was saved.',
   busy: 'A save is already running for this table.',
+  txRolledBack: 'The server rolled back the open transaction.',
 } as const;
+
+type PlannedCounts = { updates: number; inserts: number; deletes: number };
+
+/**
+ * Runs the planned statements in order; each must affect exactly one row. Null when all did,
+ * else the failing change and its message (an error redacted). A rejected statement is reported
+ * like any failure: a caller with a stop path checks its stop after this returns.
+ */
+export async function applyPlanned(
+  exec: (sql: string, params: unknown[]) => Promise<DbRunOutcome>, statements: PlannedChange[], redact: (err: unknown) => string,
+): Promise<{ change: number; error: string } | null> {
+  for (const st of statements) {
+    let out: DbRunOutcome;
+    try {
+      out = await exec(st.sql, st.params);
+    } catch (err) {
+      return { change: st.change, error: redact(err) };
+    }
+    if (out.kind !== 'ok' || out.affectedRows !== 1) {
+      return { change: st.change, error: st.op === 'insert' ? CHANGESET_MESSAGES.notInserted : CHANGESET_MESSAGES.changed };
+    }
+  }
+  return null;
+}
 
 export type ChangesetOutcome = { status: 200; body: DbChangesetResponse } | { status: 400 | 404 | 409; error: string };
 
@@ -30,6 +55,12 @@ export interface ChangesetServiceDeps {
   /** KILL QUERY on the side connection, only on a pool that is already open (useIfOpen): a stop never opens one. */
   kill?: (dataSourceId: string, threadId: number) => Promise<void>;
   timeoutMs?: number;
+  /**
+   * A Submit that names a console tab (`tabId`): when that tab has an open transaction on this
+   * data source, the changes go into it (ConsoleService.applyInTransaction). Null: no open
+   * transaction there, so the Submit runs its own.
+   */
+  intoTransaction?: (tabId: string, dataSourceId: string, plan: { statements: PlannedChange[]; counts: PlannedCounts }) => Promise<DbChangesetResponse | null>;
 }
 
 /** Why a submit was stopped from outside: its deadline, or a close path (Disconnect, edit, delete, beta off, quit). */
@@ -60,7 +91,9 @@ const isFatal = (err: unknown): boolean => (err as { fatal?: unknown } | null)?.
  * Applies a grid's changes (Plan 4): planned by `planChangeset`, run on a fresh writable session
  * (never the metadata pool or a console's) inside one transaction, each statement affecting exactly
  * one row, else everything rolls back. Only the planned `sql` with its `params` is executed; the
- * preview text (`displaySql`) never is. One save per table at a time.
+ * preview text (`displaySql`) never is. One save per table at a time. The exception: a Submit from
+ * a console result whose tab has an open transaction runs inside it, on that console's session,
+ * between a savepoint and its release (`intoTransaction`); it is committed only with the console's.
  *
  * Time zone: the values a grid sends were read in its reading session's `time_zone`; this session
  * uses the server's. They match unless a console ran `SET time_zone` (ruling G16). Then a TIMESTAMP
@@ -109,6 +142,11 @@ export class ChangesetService {
       if (this.saving.has(table)) return { status: 409, error: CHANGESET_MESSAGES.busy };
       this.saving.add(table);
       held = table;
+      if (req.tabId && this.deps.intoTransaction) {
+        const answer = await this.deps.intoTransaction(req.tabId, dataSourceId, { statements: plan.statements, counts: plan.counts });
+        if (answer) return { status: 200, body: answer };
+        if (run.stop) return { status: 200, body: failed(null, CHANGESET_MESSAGES.closed) };
+      }
       let opts: DbConnectOptions | null;
       try {
         opts = this.deps.resolve(dataSourceId);
@@ -178,19 +216,12 @@ export class ChangesetService {
           await exec(`SET SESSION ${v} = ${LOCK_WAIT_TIMEOUT_S}`).catch((err) => { if (run.stop) throw err; });
         }
         await exec('START TRANSACTION');
-        for (const st of statements) {
-          let out: DbRunOutcome;
-          try {
-            out = await exec(st.sql, st.params);
-          } catch (err) {
-            if (run.stop) throw err;
-            await rollback();
-            return failed(st.change, redact(err));
-          }
-          if (out.kind !== 'ok' || out.affectedRows !== 1) {
-            await rollback();
-            return failed(st.change, st.op === 'insert' ? CHANGESET_MESSAGES.notInserted : CHANGESET_MESSAGES.changed);
-          }
+        const bad = await applyPlanned(exec, statements, redact);
+        // A stopped statement rejects too: the stop's message, and the session is already destroyed.
+        if (run.stop) return failed(null, this.stopMessage(run));
+        if (bad) {
+          await rollback();
+          return failed(bad.change, bad.error);
         }
         run.commitSent = true;
         await exec('COMMIT');

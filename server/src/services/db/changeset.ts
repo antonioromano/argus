@@ -61,7 +61,9 @@ function record<T>(raw: unknown, isValue: (v: unknown) => v is T, max: number): 
 
 /** Every own key is one of `keys` (strict bodies: an unknown field is a 400, never ignored). */
 const onlyKeys = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
-const BODY_KEYS = ['schema', 'table', 'changes', 'dryRun', 'confirmed'] as const;
+const BODY_KEYS = ['schema', 'table', 'changes', 'dryRun', 'confirmed', 'tabId'] as const;
+/** A console tab id (a Submit from a console result). */
+const TAB_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const CHANGE_KEYS = { insert: ['op', 'values'], update: ['op', 'key', 'set', 'original'], delete: ['op', 'key'] } as const;
 
 function parseChange(raw: unknown): DbRowChange | null {
@@ -89,6 +91,7 @@ export function parseChangeset(body: unknown): DbChangesetRequest | null {
   if (!isName(b.schema) || !isName(b.table) || !Array.isArray(b.changes)) return null;
   if (b.dryRun !== undefined && typeof b.dryRun !== 'boolean') return null;
   if (b.confirmed !== undefined && typeof b.confirmed !== 'boolean') return null;
+  if (b.tabId !== undefined && (typeof b.tabId !== 'string' || !TAB_ID_RE.test(b.tabId))) return null;
   const changes: DbRowChange[] = [];
   for (const raw of b.changes) {
     const c = parseChange(raw);
@@ -98,6 +101,7 @@ export function parseChangeset(body: unknown): DbChangesetRequest | null {
   const out: DbChangesetRequest = { schema: b.schema, table: b.table, changes };
   if (b.dryRun !== undefined) out.dryRun = b.dryRun;
   if (b.confirmed !== undefined) out.confirmed = b.confirmed;
+  if (b.tabId !== undefined) out.tabId = b.tabId;
   return out;
 }
 

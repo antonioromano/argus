@@ -74,7 +74,7 @@ export function createDbWiring(deps: DbWiringDeps): {
   consoleText: ConsoleTextService;
   consoles: ConsoleService;
   exports: ExportService;
-  /** Grid edits (`POST /:id/changes`), one transaction per Submit. */
+  /** Grid edits (`POST /:id/changes`), one transaction per Submit, or into a console's open one. */
   changes: ChangesetService;
   /** Agent statement history, per data source (redacted, capped). */
   history: DbHistoryService;
@@ -190,13 +190,15 @@ export function createDbWiring(deps: DbWiringDeps): {
     rename: deps.renameExport,
   });
   // Grid edits: a fresh writable session per Submit, with the consoles' describe. Its KILL (on
-  // timeout or a close path) only ever runs on a pool that is already open.
+  // timeout or a close path) only ever runs on a pool that is already open. A Submit from a console
+  // result whose tab has an open transaction goes into it instead, on that console's session.
   const changes = new ChangesetService({
     driver,
     resolve: deps.resolve,
     dataSource: deps.dataSource,
     describe,
     kill: (id, threadId) => kill(id, threadId, false),
+    intoTransaction: (tabId, id, plan) => consoles.applyInTransaction(tabId, id, plan),
   });
   // The MCP db tools: their own session per statement, over the same tunnel-wrapped driver (G1). A
   // stop on a close path (beta off, quit, the source changed or went) never reopens the pool (F2).

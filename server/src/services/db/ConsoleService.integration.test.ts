@@ -4,6 +4,7 @@ import type { DbResultEvent, DbTab } from '@argus/shared';
 import { mysqlDriver } from './drivers/mysql.js';
 import { describeTable } from './introspect.js';
 import { ConsoleService, MESSAGES, type DbResultSink } from './ConsoleService.js';
+import { planChangeset } from './changeset.js';
 import { EMIT_CAP_BYTES } from './limits.js';
 
 /** Opt-in: a throwaway MySQL 8 server, e.g. mysql://root:<pw>@127.0.0.1:33306/db. */
@@ -253,5 +254,74 @@ test('console integration: transaction state, Manual mode, Roll back, typed BEGI
     await svc.closeAll({ quiet: true });
     await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
     await side.close();
+  }
+});
+
+test('console integration: a grid Submit goes into the open transaction, between a savepoint and its release', { skip: !url, timeout: 60000 }, async () => {
+  const u = new URL(url!);
+  const opts = {
+    host: u.hostname, port: Number(u.port || 3306), user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password) || null, tls: 'off' as const, connectTimeoutMs: 10000,
+  };
+  const schema = `argus_it_grid_${process.pid}`;
+  const side = await mysqlDriver.connect(opts);
+  const meta = await mysqlDriver.openPool(opts);
+  const tabs = new Map<string, DbTab>([['g', { id: 'g', dataSourceId: 'rw', kind: 'console', title: 'g', createdAt: 0 }]]);
+  const lost: string[] = [];
+  const svc = new ConsoleService({
+    driver: mysqlDriver,
+    resolve: (id) => (id === 'rw' ? { ...opts, database: schema } : null),
+    dataSource: (id) => (id === 'rw' ? { id: 'rw', name: 'RW', color: 'none' as const, readOnly: false } : undefined),
+    tab: (id) => tabs.get(id),
+    ownerOf: () => undefined,
+    describe: async () => null,
+    kill: async (_ds, threadId) => { await side.query(`KILL QUERY ${Number(threadId)}`); },
+    onTxLost: (tabId) => { lost.push(tabId); },
+  });
+  const run = async (statements: string[]) => {
+    const s = sink();
+    assert.deepEqual(await svc.run({ tabId: 'g', windowId: 'w', runId: `r${Math.random()}`, statements }, s), { ok: true });
+    await until(ended(s), 10000);
+    assert.ok(!s.events.some((e) => e.type === 'error'), JSON.stringify(s.events));
+    return s;
+  };
+  const sideRows = async () => (await side.query(`SELECT id, name FROM \`${schema}\`.t ORDER BY id`)) as Array<{ id: number; name: string }>;
+  const plan = async (original: string) => {
+    const detail = await describeTable(meta, schema, 't');
+    const p = planChangeset({ schema, table: 't', changes: [{ op: 'update', key: { id: 2 }, set: { name: 'new' }, original: { name: original } }] }, detail!);
+    assert.ok(p.ok);
+    return { statements: p.statements, counts: p.counts };
+  };
+  try {
+    await side.query(`CREATE DATABASE \`${schema}\``);
+    await side.query(`CREATE TABLE \`${schema}\`.t (id INT PRIMARY KEY, name VARCHAR(20)) ENGINE=InnoDB`);
+    await side.query(`INSERT INTO \`${schema}\`.t VALUES (2, 'old')`);
+
+    await run(['BEGIN', "INSERT INTO t VALUES (1, 'one')"]);
+    assert.equal(svc.txState('g').open, true);
+
+    // Submit an update of row 2 with the console's tab: it goes into the open transaction.
+    assert.deepEqual(await svc.applyInTransaction('g', 'rw', await plan('old')), { kind: 'applied', updated: 1, inserted: 0, deleted: 0, inTransaction: true });
+    assert.equal(svc.txState('g').open, true);
+    assert.deepEqual(await sideRows(), [{ id: 2, name: 'old' }], 'a second connection sees neither change');
+
+    // A stale original: rolled back to the savepoint, the console's insert still pending.
+    const stale = await svc.applyInTransaction('g', 'rw', await plan('zzz'));
+    assert.equal(stale?.kind, 'failed');
+    assert.ok(stale?.kind === 'failed' && stale.change === 0 && !stale.error.includes('rolled back the open'), JSON.stringify(stale));
+    assert.equal(svc.txState('g').open, true);
+    const inside = await run(['SELECT name FROM t ORDER BY id']);
+    assert.deepEqual(values(inside.events), ['one', 'new'], 'the insert and the first Submit are still pending');
+
+    // Console ROLLBACK: both gone.
+    await run(['ROLLBACK']);
+    assert.equal(svc.txState('g').open, false);
+    assert.deepEqual(await sideRows(), [{ id: 2, name: 'old' }]);
+    assert.deepEqual(lost, []);
+  } finally {
+    await svc.closeAll({ quiet: true });
+    await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
+    await side.close();
+    await meta.close();
   }
 });

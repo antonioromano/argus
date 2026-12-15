@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DbResultColumn, DbResultEvent, DbTab, DbTableDetail, DbTxState } from '@argus/shared';
 import type { DbConnectOptions, DbRowSink, DbRunOutcome, DbSession, DbSessionInit, DbTxFlags } from './drivers/types.js';
-import { ConsoleService, MESSAGES, tablePage, type DbResultSink } from './ConsoleService.js';
+import { ConsoleService, GRID_SAVEPOINT, MESSAGES, tablePage, type DbResultSink } from './ConsoleService.js';
+import { CHANGESET_MESSAGES } from './ChangesetService.js';
+import type { PlannedChange } from './changeset.js';
 import { EMIT_CAP_BYTES, MAX_STATEMENTS_PER_RUN } from './limits.js';
 
 const PASSWORD = 'pw-secret-123';
@@ -33,6 +35,8 @@ interface FakeSession extends DbSession {
   failOn: RegExp | null;
   /** Statements matching it hang until killed, closed or destroyed. */
   hangOn: RegExp | null;
+  /** Consulted first: a non-null answer is the statement's outcome. */
+  onRun: ((sql: string) => Promise<DbRunOutcome> | null) | null;
 }
 
 /** What a statement does, by its text. */
@@ -49,6 +53,9 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
     return { kind: 'rows', stopped: false, tx: tx() };
   };
   if (/SLEEP/.test(sql) || s.hangOn?.test(sql)) return new Promise<DbRunOutcome>(() => {});
+  const own = s.onRun?.(sql);
+  if (own) return own;
+  if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO)\b/i.test(sql)) return { kind: 'ok', affectedRows: 0, info: '', tx: tx() };
   if (/^(BEGIN|START TRANSACTION)$/i.test(sql)) {
     s.tx.inTransaction = true;
     return { kind: 'ok', affectedRows: 0, info: '', tx: tx() };
@@ -116,6 +123,7 @@ function makeSession(threadId: number, canKill: boolean, tableRows: () => number
     probeError: null,
     failOn: null,
     hangOn: null,
+    onRun: null,
     probeTx: async () => {
       s.probes++;
       if (s.probeError) throw s.probeError;
@@ -155,6 +163,7 @@ function setup(over: {
   /** When set, describe waits on it. */
   describeGate?: Promise<void>;
   kill?: (ds: string, tid: number, mayOpen: boolean) => Promise<void>;
+  changesetTimeoutMs?: number;
 } = {}) {
   const tabs = new Map<string, DbTab>([
     ['c1', { id: 'c1', dataSourceId: 'ds1', kind: 'console', title: 'Console 1', createdAt: 0 }],
@@ -221,6 +230,7 @@ function setup(over: {
     timeoutMs: over.timeoutMs,
     idleMs: over.idleMs,
     killTimeoutMs: over.killTimeoutMs,
+    changesetTimeoutMs: over.changesetTimeoutMs,
     onTxState: (tabId, state) => { txStates.push({ tabId, state }); },
     onTxLost: (tabId, ds) => { lost.push([tabId, ds]); },
   });
@@ -1094,7 +1104,8 @@ const runOn = async (h: ReturnType<typeof setup>, statements: string[], extra: {
 
 test('BEGIN opens the state with since = the run start; COMMIT closes it; seq grows each time', async () => {
   const h = setup();
-  assert.deepEqual(h.svc.txState('c1'), { open: false, since: null, manual: false, seq: 0 });
+  const seq0 = h.svc.txState('c1').seq;
+  assert.deepEqual(h.svc.txState('c1'), { open: false, since: null, manual: false, seq: seq0 });
   const before = Date.now();
   await runOn(h, ['BEGIN']);
   const after = Date.now();
@@ -1107,8 +1118,8 @@ test('BEGIN opens the state with since = the run start; COMMIT closes it; seq gr
   await runOn(h, ['COMMIT'], {});
   const closed = h.svc.txState('c1');
   assert.deepEqual({ ...closed, seq: 0 }, { open: false, since: null, manual: false, seq: 0 });
-  assert.ok(closed.seq > open.seq);
-  assert.deepEqual(h.txStates.map((e) => e.state.seq), [1, 2]);
+  assert.ok(closed.seq > open.seq && open.seq > seq0);
+  assert.deepEqual(h.txStates.map((e) => e.state.seq), [open.seq, closed.seq]);
   assert.equal(h.sessions[0].probes, 0, 'statements that report flags need no probe');
 });
 
@@ -1219,9 +1230,12 @@ test('closeAll({ quiet: true }) closes an open transaction without reporting it 
 
 test('mode: Manual without a session is recorded; the next session opens with autocommit off', async () => {
   const h = setup();
+  const seq0 = h.svc.txState('c1').seq;
   const ack = await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: true });
-  assert.deepEqual(ack, { ok: true, state: { open: false, since: null, manual: true, seq: 1 } });
-  assert.deepEqual(h.txStates, [{ tabId: 'c1', state: { open: false, since: null, manual: true, seq: 1 } }]);
+  assert.ok(ack.ok && ack.state.seq > seq0);
+  const state = { open: false, since: null, manual: true, seq: ack.state.seq };
+  assert.deepEqual(ack, { ok: true, state });
+  assert.deepEqual(h.txStates, [{ tabId: 'c1', state }]);
   assert.equal(h.opened.length, 0, 'no session opened for it');
   await runOn(h, ['UPDATE t SET a = 1']);
   assert.equal(h.inits[0].autocommit, false);
@@ -1318,7 +1332,7 @@ test('transactions() and openTransactions() list console tabs only', async () =>
   const all = h.svc.transactions();
   assert.deepEqual(Object.keys(all).sort(), ['c1', 'c2']);
   assert.equal(all.c1.open, true);
-  assert.deepEqual(all.c2, { open: false, since: null, manual: true, seq: 1 });
+  assert.deepEqual(all.c2, { open: false, since: null, manual: true, seq: h.txStates.at(-1)!.state.seq });
   assert.deepEqual(h.svc.openTransactions(), [{ tabId: 'c1', dataSourceId: 'ds1', since: all.c1.since }]);
 });
 
@@ -1388,4 +1402,153 @@ test('idle close: a timer armed before a transaction opened keeps the session (i
   assert.deepEqual(h.lost, []);
   entry.txOpen = false;
   await h.svc.closeAll({ quiet: true });
+});
+
+test('seq: starts at the service start clock and grows past it, so a restarted server outranks the old one', async () => {
+  const before = Date.now();
+  const h = setup();
+  const base = h.svc.txState('c1').seq;
+  assert.ok(base >= before && base <= Date.now());
+  for (let i = 0; i < 5; i++) await runOn(h, [i % 2 ? 'COMMIT' : 'BEGIN']);
+  const seqs = h.txStates.map((e) => e.state.seq);
+  assert.ok(seqs.every((v, i) => v > (i ? seqs[i - 1] : base)), 'strictly growing');
+  await pause(5);
+  // A restart: the new service's states, unchanged ones included, outrank the old service's last.
+  const restarted = setup();
+  assert.ok(restarted.svc.txState('c1').seq > seqs.at(-1)!);
+});
+
+test('transactions() keeps a tab whose state changed after its session went, with the closed state', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const open = h.svc.txState('c1');
+  h.sessions[0].lose();
+  assert.equal(h.txStates.at(-1)?.state.open, false);
+  const all = h.svc.transactions();
+  assert.equal(all.c1.open, false);
+  assert.ok(all.c1.seq > open.seq);
+  assert.deepEqual(all.c1, h.txStates.at(-1)?.state);
+});
+
+// ---- grid Submit into an open transaction ----
+
+const upd = (change: number, id: number): PlannedChange => ({ change, op: 'update', sql: 'UPDATE `s`.`t` SET `name` = ? WHERE `id` = ?', params: ['a', String(id)] });
+const ins = (change: number): PlannedChange => ({ change, op: 'insert', sql: 'INSERT INTO `s`.`t` (`name`) VALUES (?)', params: ['b'] });
+const gridPlan = (statements: PlannedChange[]) => ({
+  statements,
+  counts: { updates: statements.filter((s) => s.op === 'update').length, inserts: statements.filter((s) => s.op === 'insert').length, deletes: 0 },
+});
+const oneRow = (s: FakeSession) => (sql: string) => (/^(UPDATE|INSERT|DELETE)/.test(sql) ? Promise.resolve<DbRunOutcome>({ kind: 'ok', affectedRows: 1, info: '', tx: { ...s.tx } }) : null);
+
+test('grid into tx: SAVEPOINT, the statements, RELEASE on the console session; applied in the transaction', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  h.sessions[0].onRun = oneRow(h.sessions[0]);
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(1, 2), ins(0)]));
+  assert.deepEqual(r, { kind: 'applied', updated: 1, inserted: 1, deleted: 0, inTransaction: true });
+  assert.deepEqual(h.sessions[0].runs.map((x) => x.sql), [
+    'BEGIN', `SAVEPOINT ${GRID_SAVEPOINT}`, upd(1, 2).sql, ins(0).sql, `RELEASE SAVEPOINT ${GRID_SAVEPOINT}`,
+  ]);
+  assert.deepEqual(h.sessions[0].runs[2].params, ['a', '2']);
+  assert.equal(h.sessions.length, 1, 'no new session');
+  assert.equal(h.svc.txState('c1').open, true);
+  // The tab is free again.
+  await runOn(h, ['ROLLBACK']);
+  assert.deepEqual(h.lost, []);
+});
+
+test('grid into tx: null without an open transaction there (the Submit runs its own)', async () => {
+  const h = setup();
+  assert.equal(await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1)])), null, 'no session');
+  await runOn(h, ['SELECT n']);
+  assert.equal(await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1)])), null, 'no transaction');
+  await runOn(h, ['BEGIN']);
+  assert.equal(await h.svc.applyInTransaction('c1', 'ds2', gridPlan([upd(0, 1)])), null, 'another data source');
+  assert.equal(await h.svc.applyInTransaction('t1', 'ds1', gridPlan([upd(0, 1)])), null, 'a table tab');
+  assert.equal(await h.svc.applyInTransaction('nope', 'ds1', gridPlan([upd(0, 1)])), null, 'no such tab');
+  assert.equal(h.sessions[0].runs.length, 2, 'nothing ran');
+});
+
+test('grid into tx: a 0-row update rolls back to the savepoint; the transaction stays open', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  s.onRun = (sql) => (/^UPDATE/.test(sql) && /"3"/.test(JSON.stringify(s.runs.at(-1)?.params))
+    ? Promise.resolve<DbRunOutcome>({ kind: 'ok', affectedRows: 0, info: '', tx: { ...s.tx } })
+    : oneRow(s)(sql));
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1), upd(1, 3), upd(2, 5)]));
+  assert.deepEqual(r, { kind: 'failed', change: 1, error: CHANGESET_MESSAGES.changed });
+  assert.deepEqual(s.runs.map((x) => x.sql).slice(-2), [upd(1, 3).sql, `ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`]);
+  assert.equal(s.runs.filter((x) => x.sql.startsWith('UPDATE')).length, 2, 'no third statement');
+  assert.equal(h.svc.txState('c1').open, true);
+  assert.deepEqual(h.lost, []);
+});
+
+test('grid into tx: a server-side rollback during the submit is reported', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  s.onRun = (sql) => {
+    if (/^UPDATE/.test(sql)) {
+      s.tx.inTransaction = false; // a deadlock: MySQL rolled the whole transaction back
+      return Promise.reject(Object.assign(new Error(`Deadlock found near '${PASSWORD}'`), { errno: 1213 }));
+    }
+    if (/^ROLLBACK TO/.test(sql)) return Promise.reject(Object.assign(new Error('SAVEPOINT argus_grid_submit does not exist'), { errno: 1305 }));
+    return oneRow(s)(sql);
+  };
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([ins(0), upd(1, 2)]));
+  assert.ok(r?.kind === 'failed', JSON.stringify(r));
+  assert.equal(r.change, 1);
+  assert.ok(r.error.endsWith(' The server rolled back the open transaction.'), r.error);
+  assert.ok(r.error.includes('Deadlock') && !r.error.includes(PASSWORD));
+  assert.equal(h.svc.txState('c1').open, false);
+  assert.equal(h.txStates.at(-1)?.state.open, false);
+  assert.equal(s.destroyed, 0, 'the session stays');
+});
+
+test('grid into tx: a busy tab answers the busy failure', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'rs', statements: ['SELECT SLEEP(5)'] }, s);
+  assert.deepEqual(await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1)])), { kind: 'failed', change: null, error: MESSAGES.busy });
+  await h.svc.cancel('c1', 'rs');
+  await until(ended(s));
+});
+
+test('grid into tx: the timeout KILLs, rolls back to the savepoint and answers timeout; the transaction stays', async () => {
+  const h = setup({ changesetTimeoutMs: 30 });
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  s.onRun = oneRow(s);
+  s.hangOn = /^INSERT/;
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1), ins(1)]));
+  assert.deepEqual(r, { kind: 'failed', change: null, error: CHANGESET_MESSAGES.timeout });
+  assert.equal(h.kills.length, 1);
+  assert.equal(s.runs.at(-1)?.sql, `ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`);
+  assert.equal(h.svc.txState('c1').open, true);
+  assert.deepEqual(h.lost, []);
+  s.hangOn = null;
+  await runOn(h, ['ROLLBACK']);
+});
+
+test('grid into tx: a timeout that destroys the session answers closed and reports the loss', async () => {
+  const h = setup({ changesetTimeoutMs: 30, canKill: false });
+  await runOn(h, ['BEGIN']);
+  h.sessions[0].hangOn = /^UPDATE/;
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1)]));
+  assert.deepEqual(r, { kind: 'failed', change: null, error: CHANGESET_MESSAGES.closed });
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  assert.equal(h.svc.txState('c1').open, false);
+});
+
+test('grid into tx: closing the tab mid-submit answers closed and reports the loss once', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  h.sessions[0].hangOn = /^UPDATE/;
+  const pending = h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1)]));
+  await until(() => h.sessions[0].runs.at(-1)?.sql.startsWith('UPDATE') === true);
+  await h.svc.closeTab('c1');
+  assert.deepEqual(await pending, { kind: 'failed', change: null, error: CHANGESET_MESSAGES.closed });
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
 });

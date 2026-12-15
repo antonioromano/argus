@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DbChangesetRequest, DbColumnInfo, DbRowChange, DbTableDetail } from '@argus/shared';
+import type { DbChangesetResponse, DbChangesetRequest, DbColumnInfo, DbRowChange, DbTableDetail } from '@argus/shared';
 import { ChangesetService, CHANGESET_MESSAGES, type ChangesetOutcome } from './ChangesetService.js';
 import { DbConnectError } from './ConnectionManager.js';
+import type { PlannedChange } from './changeset.js';
 import type { DbConnectOptions, DbRunOutcome, DbSession, DbSessionInit } from './drivers/types.js';
 
 const PASSWORD = 'hunter2';
@@ -23,7 +24,8 @@ type Script = (sql: string, params: unknown[]) => Promise<DbRunOutcome> | 'hang'
 const ok1: DbRunOutcome = { kind: 'ok', affectedRows: 1, info: '', tx: { inTransaction: false, autocommit: true } };
 
 /** A fake session recording each run; `script` decides each outcome (default: 1 row). */
-function harness(over: { color?: 'prod' | 'none'; readOnly?: boolean; script?: Script; timeoutMs?: number; canKill?: boolean; openFails?: Error } = {}) {
+type Into = (tabId: string, dataSourceId: string, plan: { statements: PlannedChange[]; counts: { updates: number; inserts: number; deletes: number } }) => Promise<DbChangesetResponse | null>;
+function harness(over: { color?: 'prod' | 'none'; readOnly?: boolean; script?: Script; timeoutMs?: number; canKill?: boolean; openFails?: Error; into?: Into } = {}) {
   const runs: string[] = [];
   const inits: DbSessionInit[] = [];
   const kills: Array<[string, number]> = [];
@@ -59,6 +61,7 @@ function harness(over: { color?: 'prod' | 'none'; readOnly?: boolean; script?: S
     describe: async (_id, _s, table) => (table === 't' ? detail : null),
     kill: async (id, threadId) => { kills.push([id, threadId]); },
     timeoutMs: over.timeoutMs,
+    intoTransaction: over.into,
   });
   return { svc, runs, inits, kills, state };
 }
@@ -274,4 +277,47 @@ test('changeset: the table is released after a failure, a timeout and a close', 
   assert.equal(closing.runs.filter((s) => s.startsWith('UPDATE')).length, 2, 'the second submit ran');
   await closing.svc.closeAll();
   failed(await again);
+});
+
+test('changeset: a Submit naming a console tab with an open transaction goes into it (no own session)', async () => {
+  const calls: unknown[][] = [];
+  const answer: DbChangesetResponse = { kind: 'applied', updated: 1, inserted: 0, deleted: 1, inTransaction: true };
+  const h = harness({ into: async (tabId, id, plan) => { calls.push([tabId, id, plan.statements.map((s) => s.op), plan.counts]); return answer; } });
+  const r = await h.svc.submit('ds1', req([upd(1, 'a'), del(2)], { tabId: 'c1' }));
+  assert.deepEqual(r, { status: 200, body: answer });
+  assert.deepEqual(calls, [['c1', 'ds1', ['delete', 'update'], { updates: 1, inserts: 0, deletes: 1 }]]);
+  assert.deepEqual(h.runs, [], 'no START TRANSACTION, no COMMIT');
+  assert.equal(h.state.opened, 0, 'no new session');
+});
+
+test('changeset: with no open transaction on the named tab it runs its own, as before', async () => {
+  let called = 0;
+  const h = harness({ into: async () => { called++; return null; } });
+  const r = await h.svc.submit('ds1', req([upd(1, 'a')], { tabId: 'c1' }));
+  assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
+  assert.equal(called, 1);
+  assert.ok(h.runs.includes('START TRANSACTION') && h.runs.includes('COMMIT'));
+  // Without a tabId the console is never asked.
+  await h.svc.submit('ds1', req([upd(1, 'a')]));
+  assert.equal(called, 1);
+});
+
+test('changeset: prod without confirmed still answers confirm before going into a transaction; preview too', async () => {
+  let called = 0;
+  const h = harness({ color: 'prod', into: async () => { called++; return null; } });
+  const r = await h.svc.submit('ds1', req([upd(1, 'a')], { tabId: 'c1' }));
+  assert.deepEqual(r, { status: 200, body: { kind: 'confirm', target: 'Main', updates: 1, inserts: 0, deletes: 0 } });
+  assert.equal((await h.svc.submit('ds1', req([upd(1, 'a')], { tabId: 'c1', dryRun: true }))).status, 200);
+  assert.equal(called, 0);
+});
+
+test('changeset: a Submit into a transaction holds the table, like its own', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const h = harness({ into: async () => { await gate; return { kind: 'applied', updated: 1, inserted: 0, deleted: 0, inTransaction: true }; } });
+  const first = h.svc.submit('ds1', req([upd(1, 'a')], { tabId: 'c1' }));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(await h.svc.submit('ds1', req([upd(1, 'a')])), { status: 409, error: CHANGESET_MESSAGES.busy });
+  release();
+  assert.equal((await first).status, 200);
 });

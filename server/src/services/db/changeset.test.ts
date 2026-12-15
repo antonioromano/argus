@@ -88,6 +88,13 @@ test('parse: op, changes, names and flags', () => {
   assert.deepEqual(parseChangeset(body([])), { schema: 's', table: 't', changes: [] });
 });
 
+test('parse: a console tabId is kept when it is a plain id, else the body is refused', () => {
+  assert.deepEqual(parseChangeset(body([goodUpdate], { tabId: 'c1-ab-9' })), { schema: 's', table: 't', changes: [goodUpdate], tabId: 'c1-ab-9' });
+  for (const tabId of ['../x', '', 'a'.repeat(65), 'a b', 7, null]) {
+    assert.equal(parseChangeset(body([goodUpdate], { tabId })), null, `tabId ${JSON.stringify(tabId)}`);
+  }
+});
+
 test('parse: unknown keys are refused at every level (onlyKeys)', () => {
   assert.equal(parseChangeset(body([goodUpdate], { extra: 1 })), null, 'body');
   assert.equal(parseChangeset(body([{ ...goodUpdate, values: { name: 'x' } }])), null, 'update');

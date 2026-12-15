@@ -1,15 +1,17 @@
 import { randomUUID } from 'crypto';
 import type {
-  DataSource, DbFetchMoreRequest, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTab, DbTableDetail, DbTableQuery,
+  DataSource, DbChangesetResponse, DbFetchMoreRequest, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTab, DbTableDetail, DbTableQuery,
   DbTxAck, DbTxEndRequest, DbTxModeRequest, DbTxState,
 } from '@argus/shared';
 import type { DbConnectOptions, DbDriver, DbRowSink, DbRunOutcome, DbSession, DbTxFlags } from './drivers/types.js';
 import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent, startsTransaction } from './classify.js';
 import { describeDbError } from './connectOptions.js';
+import { applyPlanned, CHANGESET_MESSAGES } from './ChangesetService.js';
+import type { PlannedChange } from './changeset.js';
 import { withDeadline } from './deadline.js';
 import { ChunkBuffer, encodeCell } from './resultEncoding.js';
 import {
-  CONSOLE_TIMEOUT_MS, EMIT_CAP_BYTES, KILL_TIMEOUT_MS, MAX_STATEMENTS_PER_RUN, RESULT_PAGE, SESSION_IDLE_MS,
+  CHANGESET_TIMEOUT_MS, CONSOLE_TIMEOUT_MS, EMIT_CAP_BYTES, KILL_TIMEOUT_MS, MAX_STATEMENTS_PER_RUN, RESULT_PAGE, SESSION_IDLE_MS,
 } from './limits.js';
 
 /** Where a run's `db:result` events go (the issuing socket). */
@@ -35,6 +37,11 @@ export const MESSAGES = {
 
 /** A table tab's sort column that the table doesn't have. */
 export const notAColumn = (name: string): string => `Can’t sort by ${name}: it isn’t a column of this table.`;
+
+/** The savepoint a grid Submit into an open transaction runs between (plan ruling). */
+export const GRID_SAVEPOINT = 'argus_grid_submit';
+/** MySQL ER_SP_DOES_NOT_EXIST: the savepoint is gone, so the transaction it was in is too. */
+const ER_SP_DOES_NOT_EXIST = 1305;
 
 /** MySQL ER_QUERY_TIMEOUT: the session's max_execution_time fired (same cap as the client timer). */
 const ER_QUERY_TIMEOUT = 3024;
@@ -113,6 +120,8 @@ export interface ConsoleServiceDeps {
   idleMs?: number;
   /** Bounds a whole kill, pool acquire included (F10). Defaults to KILL_TIMEOUT_MS; tests shorten it. */
   killTimeoutMs?: number;
+  /** Bounds a grid Submit into an open transaction. Defaults to CHANGESET_TIMEOUT_MS; tests shorten it. */
+  changesetTimeoutMs?: number;
   /** A console tab's transaction state changed (its `seq` bumped). */
   onTxState?: (tabId: string, state: DbTxState) => void;
   /** A console session with an open transaction went away (MySQL rolled it back). Not on a quiet close. */
@@ -212,10 +221,18 @@ export class ConsoleService {
   private readonly last = new Map<string, LastRun>();
   /** Console tabs in Manual mode (autocommit off). Outlives the session: a reopen re-applies it. */
   private readonly manual = new Set<string>();
-  /** Per console tab, bumped on every transaction state change. */
+  /** Per console tab, the `seq` of its last transaction state change. */
   private readonly txSeq = new Map<string, number>();
+  /**
+   * The `seq` of a tab with no change yet, and the floor of every later one: the clock when this
+   * service started, so a restarted server's states always outrank what a long-lived renderer kept
+   * from the previous one (highest `seq` wins there).
+   */
+  private readonly seqBase = Date.now();
+  private lastSeq = this.seqBase;
   private nextGen = 1;
   private readonly timeoutMs: number;
+  private readonly changesetTimeoutMs: number;
   private readonly idleMs: number;
   private readonly killTimeoutMs: number;
 
@@ -223,6 +240,7 @@ export class ConsoleService {
     this.timeoutMs = deps.timeoutMs ?? CONSOLE_TIMEOUT_MS;
     this.idleMs = deps.idleMs ?? SESSION_IDLE_MS;
     this.killTimeoutMs = deps.killTimeoutMs ?? KILL_TIMEOUT_MS;
+    this.changesetTimeoutMs = deps.changesetTimeoutMs ?? CHANGESET_TIMEOUT_MS;
   }
 
   /** Resolves once the run is accepted or refused; streaming continues through `sink`. */
@@ -361,12 +379,14 @@ export class ConsoleService {
 
   /**
    * A console tab's transaction state; with no session, closed in the tab's mode. A read-only
-   * source always reports Auto (it reopens with autocommit on; its Manual is kept for when it's writable again).
+   * source always reports Auto: its session opens with autocommit on. The recorded Manual comes
+   * back only if the source is writable again before anything runs there: a statement on the
+   * read-only session resets it, since the mode follows the session's flags (F7).
    */
   txState(tabId: string): DbTxState {
     const entry = this.sessions.get(tabId);
     const open = entry?.txOpen === true;
-    return { open, since: open ? entry!.txSince : null, manual: this.manual.has(tabId) && !this.readOnlySource(tabId), seq: this.txSeq.get(tabId) ?? 0 };
+    return { open, since: open ? entry!.txSince : null, manual: this.manual.has(tabId) && !this.readOnlySource(tabId), seq: this.txSeq.get(tabId) ?? this.seqBase };
   }
 
   private readOnlySource(tabId: string): boolean {
@@ -374,10 +394,13 @@ export class ConsoleService {
     return !!tab && this.deps.dataSource(tab.dataSourceId)?.readOnly === true;
   }
 
-  /** Every console tab with a session or in Manual mode. */
+  /**
+   * Every console tab with a session, in Manual mode, or whose state ever changed: a renderer
+   * that missed the closing `db:tx` (its socket was down) gets the closed state on its next load.
+   */
   transactions(): Record<string, DbTxState> {
     const out: Record<string, DbTxState> = {};
-    for (const tabId of new Set([...this.sessions.keys(), ...this.manual])) {
+    for (const tabId of new Set([...this.sessions.keys(), ...this.manual, ...this.txSeq.keys()])) {
       if (this.deps.tab(tabId)?.kind === 'console') out[tabId] = this.txState(tabId);
     }
     return out;
@@ -425,6 +448,102 @@ export class ConsoleService {
     const done = await this.control(tab, ds, entry, entry.session, rollback ? 'ROLLBACK' : 'COMMIT');
     if (!done.ok) return done;
     return { ok: true, state: this.txState(tab.id) };
+  }
+
+  /**
+   * A grid Submit into the console tab's open transaction (plan ruling): `SAVEPOINT`, the planned
+   * statements (each exactly one row), `RELEASE SAVEPOINT` on the tab's own session, held busy like
+   * a run; any failure runs `ROLLBACK TO SAVEPOINT`, so the Submit is all-or-nothing without
+   * touching the user's own work. Null when the tab is not a console of that data source with an
+   * open transaction (the Submit then runs its own). Bounded by the changeset timeout through the
+   * console stop path: after a KILL the savepoint is rolled back and the answer is the timeout;
+   * when that can't be done or the session went, the answer is `closed` and the loss is reported.
+   */
+  async applyInTransaction(
+    tabId: string, dataSourceId: string, plan: { statements: PlannedChange[]; counts: { updates: number; inserts: number; deletes: number } },
+  ): Promise<DbChangesetResponse | null> {
+    const tab = this.deps.tab(tabId);
+    const entry = this.sessions.get(tabId);
+    if (tab?.kind !== 'console' || tab.dataSourceId !== dataSourceId || entry?.dataSourceId !== dataSourceId || !entry.txOpen) return null;
+    if (this.active.has(tabId)) return gridFailed(null, MESSAGES.busy);
+    const session = entry.session;
+    if (!session?.isOpen()) return null;
+
+    let active = this.begin(tab, randomUUID(), NO_SINK);
+    active.sinkGone = true;
+    const deadline = setTimeout(() => { void this.stop(active, 'timeout'); }, this.changesetTimeoutMs);
+    deadline.unref?.();
+    const redact = (err: unknown) => describeDbError(err, entry.password);
+    /** The session is still the tab's, open: the transaction (if the flags say so) is still there. */
+    const alive = () => this.sessions.get(tabId) === entry && entry.session === session && session.isOpen();
+    const exec = async (sql: string, params: unknown[] = []): Promise<DbRunOutcome> => {
+      const t0 = Date.now();
+      const { outcome, failure } = await this.runOn(active, dataSourceId, session, sql, params, NO_ROWS);
+      // The state follows the flags like any statement's; a lost session is dropped (and reported).
+      await this.afterRun(active, entry, session, sql, outcome, t0);
+      if (failure !== undefined || !outcome) throw failure ?? new Error(MESSAGES.closed);
+      return outcome;
+    };
+    /** Undoes the Submit's part of the transaction; false when that couldn't be done (the session is then dropped). */
+    const rollBackToSavepoint = async (): Promise<{ ok: boolean; txGone: boolean }> => {
+      try {
+        await exec(`ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`);
+        return { ok: true, txGone: !entry.txOpen };
+      } catch (err) {
+        if (alive() && !active.stop && (err as { errno?: unknown } | null)?.errno === ER_SP_DOES_NOT_EXIST) return { ok: true, txGone: true };
+        // The Submit's rows may still sit in the transaction: never leave them there. Dropping the
+        // session rolls the whole transaction back, and the loss is reported.
+        this.dropSession(tabId, session);
+        return { ok: false, txGone: true };
+      }
+    };
+    try {
+      try {
+        await exec(`SAVEPOINT ${GRID_SAVEPOINT}`);
+      } catch (err) {
+        if (active.stop || !alive()) return gridFailed(null, CHANGESET_MESSAGES.closed);
+        return gridFailed(null, withTxGone(redact(err), !entry.txOpen));
+      }
+      let bad: { change: number | null; error: string } | null = await applyPlanned(exec, plan.statements, redact);
+      if (!bad) {
+        try {
+          await exec(`RELEASE SAVEPOINT ${GRID_SAVEPOINT}`);
+        } catch (err) {
+          bad = { change: null, error: redact(err) };
+        }
+      }
+      if (!bad) {
+        // It all ran (a stop that came too late does not undo it), unless the session went meanwhile.
+        if (!alive()) return gridFailed(null, CHANGESET_MESSAGES.closed);
+        const { updates, inserts, deletes } = plan.counts;
+        return { kind: 'applied', updated: updates, inserted: inserts, deleted: deletes, ...(entry.txOpen ? { inTransaction: true as const } : {}) };
+      }
+      if (active.stop) {
+        // A close path, or the kill fallback destroyed the session: MySQL rolled it all back (reported as lost).
+        if (!alive()) return gridFailed(null, CHANGESET_MESSAGES.closed);
+        if (active.stop !== 'timeout') {
+          this.dropSession(tabId, session);
+          return gridFailed(null, CHANGESET_MESSAGES.closed);
+        }
+        if (!entry.txOpen) return gridFailed(null, withTxGone(CHANGESET_MESSAGES.timeout, true));
+        // The KILL landed: the transaction is still open with the Submit's rows in it (F12).
+        // The deadline has fired, so the rollback runs as a fresh step with its own bound.
+        clearTimeout(deadline);
+        const stopped = active;
+        active = this.begin(tab, randomUUID(), NO_SINK);
+        active.sinkGone = true;
+        this.finish(stopped);
+        const undone = await rollBackToSavepoint();
+        return gridFailed(null, undone.ok && !active.stop ? withTxGone(CHANGESET_MESSAGES.timeout, undone.txGone) : CHANGESET_MESSAGES.closed);
+      }
+      if (!alive()) return gridFailed(null, CHANGESET_MESSAGES.closed);
+      const undone = await rollBackToSavepoint();
+      if (!undone.ok) return gridFailed(null, CHANGESET_MESSAGES.closed);
+      return gridFailed(bad.change, withTxGone(bad.error, undone.txGone));
+    } finally {
+      clearTimeout(deadline);
+      this.finish(active);
+    }
   }
 
   async closeTab(tabId: string): Promise<void> {
@@ -493,7 +612,9 @@ export class ConsoleService {
   }
 
   private txChanged(tabId: string): void {
-    this.txSeq.set(tabId, (this.txSeq.get(tabId) ?? 0) + 1);
+    // Grows by at least one, and never falls behind the clock (seqBase).
+    this.lastSeq = Math.max(this.lastSeq + 1, Date.now());
+    this.txSeq.set(tabId, this.lastSeq);
     this.deps.onTxState?.(tabId, this.txState(tabId));
   }
 
@@ -909,4 +1030,13 @@ export class ConsoleService {
     if (entry.idle) clearTimeout(entry.idle);
     entry.idle = null;
   }
+}
+
+function gridFailed(change: number | null, error: string): DbChangesetResponse {
+  return { kind: 'failed', change, error };
+}
+
+/** A grid failure whose transaction the server rolled back says so. */
+function withTxGone(error: string, txGone: boolean): string {
+  return txGone ? `${error} ${CHANGESET_MESSAGES.txRolledBack}` : error;
 }
