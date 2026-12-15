@@ -1801,3 +1801,49 @@ test('I4: Manual mode: a write earlier in the run may open the transaction the D
     ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1', 'DROP TABLE x'], commitsOpenTx: true },
   });
 });
+
+// ---- T8-M4: the Submit's rows never stay in the transaction ----
+
+test('grid into tx: a failed RELEASE SAVEPOINT rolls back to the savepoint; the rows leave the transaction', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  s.onRun = oneRow(s);
+  s.failOn = /^RELEASE SAVEPOINT/;
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(1, 2)]));
+  assert.ok(r?.kind === 'failed' && r.change === null && !r.error.includes(PASSWORD), JSON.stringify(r));
+  assert.deepEqual(s.runs.map((x) => x.sql).slice(-2), [`RELEASE SAVEPOINT ${GRID_SAVEPOINT}`, `ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`]);
+  assert.equal(h.svc.txState('c1').open, true, 'the user’s own work stays');
+  assert.deepEqual(h.lost, []);
+});
+
+test('grid into tx: a failed RELEASE whose ROLLBACK TO also fails drops the session (the rows go with it)', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  s.onRun = oneRow(s);
+  s.failOn = /^(RELEASE SAVEPOINT|ROLLBACK TO)/;
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(1, 2)]));
+  assert.deepEqual(r, { kind: 'failed', change: null, error: CHANGESET_MESSAGES.closed });
+  assert.ok(s.destroyed >= 1, 'the session is dropped');
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  assert.equal(h.svc.txState('c1').open, false);
+});
+
+test('grid into tx: a ROLLBACK TO that fails with anything but 1305 drops the session', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  s.onRun = (sql) => (/^UPDATE/.test(sql)
+    ? Promise.resolve<DbRunOutcome>({ kind: 'ok', affectedRows: 0, info: '', tx: { ...s.tx } })
+    : oneRow(s)(sql));
+  s.failOn = /^ROLLBACK TO/; // errno 1205, not ER_SP_DOES_NOT_EXIST
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(1, 2)]));
+  assert.deepEqual(r, { kind: 'failed', change: null, error: CHANGESET_MESSAGES.closed });
+  assert.equal(s.runs.at(-1)?.sql, `ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`);
+  assert.ok(s.destroyed >= 1);
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  // The next run opens a fresh session: nothing of the Submit is left anywhere.
+  await runOn(h, ['SELECT n']);
+  assert.equal(h.sessions.length, 2);
+});
