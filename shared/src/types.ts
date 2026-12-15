@@ -1479,6 +1479,8 @@ export interface ServerToClientEvents {
   'db:changed': () => void;
   /** Beta Databases: one step of a console / table-tab run. Sent to the issuing socket only. */
   'db:result': (e: DbResultEvent) => void;
+  /** Beta Databases: an agent write changed rows on a data source. Room `db:local` only. */
+  'db:agent-activity': (a: DbAgentActivity) => void;
   /** Beta F13: a chain was created, removed, armed, disarmed or fired; refetch. */
   'chains:changed': () => void;
   // Companion terminal responses
@@ -2226,6 +2228,8 @@ export interface DataSource {
   color: DataSourceColor; readOnly: boolean;
   ssh?: DataSourceSsh;
   options?: { tls?: TlsMode; connectTimeoutMs?: number };
+  /** What Argus sessions may do through the MCP db tools. Missing = 'off'; read-only wins. */
+  agentAccess?: DbAgentAccess;
 }
 /** What the renderer sees: never a secret. */
 export interface DataSourceView extends DataSource { hasPassword: boolean; hasSshPassphrase: boolean }
@@ -2247,6 +2251,32 @@ export interface DbOpenTabRequest { dataSourceId: string; kind: DbTabKind; schem
 export interface DbConnectionState { dataSourceId: string; serverVersion: string }
 /** `owners`: console tab id → id of the window that owns it (in memory on the server; lost on restart). */
 export interface DbWorkspace { tabs: DbTab[]; connections: DbConnectionState[]; owners: Record<string, string> }
+/** Agent access to a data source (MCP db tools). The effective level is the stricter of this and `readOnly`. */
+export type DbAgentAccess = 'off' | 'read' | 'readwrite';
+/** An agent write on a prod-colored source waiting for the user's approval card. */
+export interface DbWriteApprovalRequest {
+  dataSourceId: string; dataSourceName: string;
+  /** `name (host[/database])` as shown on the card. */
+  target: string;
+  statement: string;
+  requester: { sessionId: string; name: string };
+}
+export type DbWriteDecision = { ok: true } | { ok: false; error: string };
+export interface PendingDbWriteView {
+  id: string; dataSourceName: string; target: string; statement: string; requestedBy: string; receivedAt: number;
+}
+export type DbHistoryOutcome = 'ok' | 'error' | 'denied';
+export interface DbHistoryEntry {
+  id: string; dataSourceId: string; at: number;
+  /** Only 'agent' in this plan; the history UI plan adds 'console'. */
+  source: 'agent';
+  sessionId: string; sessionName: string;
+  sql: string; kind: 'read' | 'write'; outcome: DbHistoryOutcome;
+  rowCount?: number; affectedRows?: number; error?: string;
+}
+export interface DbHistoryResponse { entries: DbHistoryEntry[] }
+/** An agent write that changed rows; the renderer shows a toast. */
+export interface DbAgentActivity { dataSourceName: string; sessionName: string; affectedRows: number }
 export interface DbPage<T> { items: T[]; offset: number; hasMore: boolean }
 export interface DbSchemaInfo { name: string; system: boolean }
 export type DbObjectKind = 'table' | 'view';

@@ -149,3 +149,19 @@ test('stripDataSource (the test route\'s normalizer) keeps only DataSource keys,
     ssh: { host: 'b', port: 22, user: 'u', keySource: 'argus', publicKey: 'ssh-ed25519 AAAA x' },
   });
 });
+
+test('agentAccess round-trips and is validated', async (t) => {
+  const f = path.join(dir(t), 'ds.json');
+  const s = new DataSourceStore(f);
+  const rw = D('rw', { agentAccess: 'readwrite' });
+  await s.save([rw, D('plain')]);
+  const loaded = await s.load();
+  assert.deepEqual(loaded, [rw, D('plain')]);
+  // Missing = Off: no migration writes the key.
+  assert.equal(Object.hasOwn(loaded[1], 'agentAccess'), false);
+  assert.equal(validateDataSource(D('x', { agentAccess: 'admin' })), 'Invalid agent access.');
+  for (const a of ['off', 'read', 'readwrite', undefined]) assert.equal(validateDataSource(D('x', { agentAccess: a })), null, String(a));
+  // An invalid value on disk drops the entry, like any other invalid field.
+  writeFileSync(f, JSON.stringify([D('ok'), D('bad', { agentAccess: 'admin' })]));
+  assert.deepEqual((await new DataSourceStore(f).load()).map((d) => d.id), ['ok']);
+});

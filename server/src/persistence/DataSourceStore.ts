@@ -6,6 +6,7 @@ import { FINGERPRINT_RE } from '../services/db/ssh/sshIdentity.js';
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const COLORS = new Set(['none', 'test', 'prod']);
+const AGENT_ACCESS = new Set(['off', 'read', 'readwrite']);
 
 const isPort = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 65535;
 const isStr = (v: unknown): v is string => typeof v === 'string';
@@ -41,6 +42,7 @@ export function validateDataSource(v: unknown): string | null {
   if (d.database !== undefined && !isStr(d.database)) return 'Database must be a string.';
   if (!COLORS.has(d.color)) return 'Invalid color.';
   if (typeof d.readOnly !== 'boolean') return 'readOnly must be a boolean.';
+  if (d.agentAccess !== undefined && !AGENT_ACCESS.has(d.agentAccess)) return 'Invalid agent access.';
   if (d.ssh !== undefined && !isSsh(d.ssh)) return 'Invalid SSH settings.';
   if (d.options !== undefined && (!d.options || typeof d.options !== 'object' || Array.isArray(d.options))) return 'Invalid options.';
   if (d.options?.tls !== undefined && !isTlsMode(d.options.tls)) return 'Invalid TLS setting.';
@@ -67,6 +69,7 @@ export function stripDataSource(d: DataSource): DataSource {
     color: d.color, readOnly: d.readOnly,
   };
   if (d.database !== undefined) out.database = d.database;
+  if (d.agentAccess !== undefined) out.agentAccess = d.agentAccess;
   if (d.ssh) {
     out.ssh = { host: d.ssh.host, port: d.ssh.port, user: d.ssh.user };
     for (const k of ['keySource', 'keyPath', 'publicKey', 'hostKeyFingerprint'] as const) {

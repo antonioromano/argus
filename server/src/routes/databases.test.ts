@@ -5,6 +5,7 @@ import type { Server } from 'http';
 import type { AddressInfo } from 'net';
 import type { DataSource, DataSourceInput, DataSourceView, DbObjectKind, DbTab, TestConnectionResult } from '@argus/shared';
 import { createDatabaseRoutes } from './databases.js';
+import { stripDataSource } from '../persistence/DataSourceStore.js';
 import { createJsonBodyParser } from '../middleware/bodyParsers.js';
 import { ConnectionManager } from '../services/db/ConnectionManager.js';
 import { DbTabService } from '../services/db/DbTabService.js';
@@ -68,7 +69,8 @@ const service = {
   update: async (id: string, i: DataSourceInput) => {
     if (!items.some((d) => d.id === id)) return { ok: false, status: 404, error: 'Data source not found.' } as const;
     const { password, sshPassphrase, ...rest } = i;
-    const v: DataSourceView = { ...rest, id, hasPassword: !!password, hasSshPassphrase: !!sshPassphrase };
+    // Like DataSourceService.save: only the DataSource keys are kept.
+    const v: DataSourceView = { ...stripDataSource({ ...rest, id } as DataSource), hasPassword: !!password, hasSshPassphrase: !!sshPassphrase };
     items = items.map((d) => (d.id === id ? v : d));
     return { ok: true, dataSource: v } as const;
   },
@@ -1103,6 +1105,29 @@ test('PUT only reconnects for connection fields', async () => {
     assert.deepEqual(exportCalls, ['closeForDataSource:abc']);
     assert.equal(dsChanged, 1);
   }
+});
+
+test('changing agent access keeps sessions open', async () => {
+  // Ruling G13: agent access is not a connection field. An access-only PUT closes nothing.
+  saved();
+  await call('POST', '/abc/connect');
+  for (const agentAccess of ['read', 'readwrite', 'off'] as const) {
+    closedIds = []; consoleCalls = []; exportCalls = []; changeCloses = []; tunnelDetaches = []; tunnelCloses = []; dsChanged = 0;
+    const res = await call('PUT', '/abc', input({ agentAccess }));
+    assert.equal(res.status, 200, agentAccess);
+    const body = await res.json();
+    assert.equal(body.agentAccess, agentAccess, 'the setting round-trips');
+    assert.equal(body.reconnected, false);
+    assert.equal(items.find((d) => d.id === 'abc')!.agentAccess, agentAccess);
+    assert.deepEqual(closedIds, [], 'no pool closed');
+    assert.deepEqual(consoleCalls, [], 'no console closed');
+    assert.deepEqual(exportCalls, [], 'no export closed');
+    assert.deepEqual(changeCloses, [], 'no changeset closed');
+    assert.deepEqual(tunnelDetaches, [], 'no tunnel detached');
+    assert.deepEqual(tunnelCloses, [], 'no tunnel closed');
+    assert.equal(dsChanged, 1, 'db:changed is emitted');
+  }
+  assert.equal(connections.state().length, 1, 'the pool stays open');
 });
 
 test('needsReconnect compares options and ssh deeply', async () => {

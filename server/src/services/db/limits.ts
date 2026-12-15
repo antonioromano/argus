@@ -39,3 +39,23 @@ export const LOCK_WAIT_TIMEOUT_S = 15;
 export const FILTER_MAX_CHARS = 4096;
 /** A tunnel nobody holds a lease on is closed after this long (G18). */
 export const TUNNEL_IDLE_MS = 30000;
+
+// ---- Agent access (MCP db tools) ----
+/** Rows one agent result returns; past it the footer says the result has more. */
+export const AGENT_ROW_CAP = 200;
+/** A cell in an agent result is cut to this many UTF-8 bytes (or less, see AGENT_RESULT_CAP_BYTES). */
+export const AGENT_CELL_CAP_BYTES = 1024;
+/** A wide result shrinks the cell cap to share AGENT_RESULT_CAP_BYTES, but never below this. */
+export const AGENT_MIN_CELL_BYTES = 64;
+/** Most bytes of rows text in one agent result. */
+export const AGENT_RESULT_CAP_BYTES = 65536;
+/** An agent's SQL text, in characters. */
+export const AGENT_MAX_SQL_CHARS = 50000;
+/** Agent statements running at once on one data source. */
+export const AGENT_MAX_CONCURRENT_PER_SOURCE = 4;
+/** An agent statement's timeout: the console's (also the session's `max_execution_time`). */
+export const AGENT_TIMEOUT_MS = CONSOLE_TIMEOUT_MS;
+/** History entries kept per data source; the oldest go first. */
+export const DB_HISTORY_MAX_PER_SOURCE = 500;
+/** A history entry's SQL, in characters (longer text is cut). */
+export const DB_HISTORY_SQL_MAX_CHARS = 10000;
