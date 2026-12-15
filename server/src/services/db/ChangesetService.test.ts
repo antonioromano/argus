@@ -20,7 +20,7 @@ const ins = (name: string): DbRowChange => ({ op: 'insert', values: { name } });
 const req = (changes: DbRowChange[], over: Partial<DbChangesetRequest> = {}): DbChangesetRequest => ({ schema: 's', table: 't', changes, ...over });
 
 type Script = (sql: string, params: unknown[]) => Promise<DbRunOutcome> | 'hang';
-const ok1: DbRunOutcome = { kind: 'ok', affectedRows: 1, info: '' };
+const ok1: DbRunOutcome = { kind: 'ok', affectedRows: 1, info: '', tx: { inTransaction: false, autocommit: true } };
 
 /** A fake session recording each run; `script` decides each outcome (default: 1 row). */
 function harness(over: { color?: 'prod' | 'none'; readOnly?: boolean; script?: Script; timeoutMs?: number; canKill?: boolean; openFails?: Error } = {}) {
@@ -33,6 +33,7 @@ function harness(over: { color?: 'prod' | 'none'; readOnly?: boolean; script?: S
     let open = true;
     return {
       threadId: 42, canKill: over.canKill ?? true, serverVersion: () => '8.0', isOpen: () => open,
+      probeTx: async () => ({ inTransaction: false, autocommit: true }),
       run: (sql, params) => {
         runs.push(params.length ? `${sql} ${JSON.stringify(params)}` : sql);
         const r = over.script?.(sql, params) ?? Promise.resolve(ok1);
@@ -94,7 +95,7 @@ test('changeset: the lock wait setting failing (an old server) does not stop the
 for (const affected of [0, 2]) {
   test(`changeset: a row changed since it loaded rolls everything back (${affected} rows)`, async () => {
     let n = 0;
-    const h = harness({ script: (sql) => (/^(UPDATE|DELETE)/.test(sql) && ++n === 2 ? Promise.resolve({ kind: 'ok', affectedRows: affected, info: '' }) : Promise.resolve(ok1)) });
+    const h = harness({ script: (sql) => (/^(UPDATE|DELETE)/.test(sql) && ++n === 2 ? Promise.resolve({ kind: 'ok', affectedRows: affected, info: '', tx: { inTransaction: false, autocommit: true } }) : Promise.resolve(ok1)) });
     // Request order: update 1 (index 0), update 3 (index 1), update 5 (index 2).
     const body = failed(await h.svc.submit('ds1', req([upd(1, 'a'), upd(3, 'b'), upd(5, 'c')])));
     assert.deepEqual(body, { kind: 'failed', change: 1, error: CHANGESET_MESSAGES.changed });
@@ -107,7 +108,7 @@ for (const affected of [0, 2]) {
 }
 
 test('changeset: an insert that adds no row rolls back with its own copy', async () => {
-  const h = harness({ script: (sql) => Promise.resolve(sql.startsWith('INSERT') ? { kind: 'ok', affectedRows: 0, info: '' } : ok1) });
+  const h = harness({ script: (sql) => Promise.resolve(sql.startsWith('INSERT') ? { kind: 'ok', affectedRows: 0, info: '', tx: { inTransaction: false, autocommit: true } } : ok1) });
   const body = failed(await h.svc.submit('ds1', req([upd(1, 'a'), ins('x')])));
   assert.deepEqual(body, { kind: 'failed', change: 1, error: 'The row wasn’t inserted, so nothing was saved.' });
   assert.equal(h.runs.at(-1), 'ROLLBACK');
@@ -255,7 +256,7 @@ test('changeset: one save per table at a time; a second submit is 409 until the 
 });
 
 test('changeset: the table is released after a failure, a timeout and a close', async () => {
-  const failing = harness({ script: (sql) => Promise.resolve(sql.startsWith('UPDATE') ? { kind: 'ok', affectedRows: 0, info: '' } : ok1) });
+  const failing = harness({ script: (sql) => Promise.resolve(sql.startsWith('UPDATE') ? { kind: 'ok', affectedRows: 0, info: '', tx: { inTransaction: false, autocommit: true } } : ok1) });
   failed(await failing.svc.submit('ds1', req([upd(1, 'a')])));
   failed(await failing.svc.submit('ds1', req([upd(1, 'a')])));
 

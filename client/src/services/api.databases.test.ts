@@ -20,8 +20,8 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('databases explorer api', () => {
   it('getDbWorkspace GETs the workspace', async () => {
-    stub(200, { tabs: [], connections: [], owners: {} });
-    expect(await api.getDbWorkspace()).toEqual({ tabs: [], connections: [], owners: {} });
+    stub(200, { tabs: [], connections: [], owners: {}, transactions: {} });
+    expect(await api.getDbWorkspace()).toEqual({ tabs: [], connections: [], owners: {}, transactions: {} });
     expect(calls[0]).toMatchObject({ url: '/api/databases/workspace', method: 'GET' });
   });
 

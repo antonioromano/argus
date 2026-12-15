@@ -95,13 +95,13 @@ test('mysql integration: console session stops at 501, kills a running statement
     const rows: unknown[][] = [];
     let t0 = Date.now();
     const out = await s.run(`SELECT a.n, b.n FROM \`${schema}\`.t a, \`${schema}\`.t b`, [], sink(rows, 501), kill);
-    assert.deepEqual(out, { kind: 'rows', stopped: true });
+    assert.deepEqual(out, { kind: 'rows', stopped: true, tx: null });
     assert.equal(rows.length, 501);
     assert.ok(Date.now() - t0 < 3000, `stop took ${Date.now() - t0} ms`);
     assert.equal(await running(s.threadId), 0, 'no statement left running on the session');
     assert.equal(s.isOpen(), true);
     const one: unknown[][] = [];
-    assert.deepEqual(await s.run('SELECT 1', [], sink(one), kill), { kind: 'rows', stopped: false });
+    assert.deepEqual(await s.run('SELECT 1', [], sink(one), kill), { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } });
     assert.deepEqual(one, [['1']]);
 
     // A KILL QUERY from the side connection ends SELECT SLEEP(30) fast; the session stays usable.
@@ -375,5 +375,52 @@ test('changeset integration: a BIGINT UNSIGNED key past 2^53 deletes exactly its
     assert.deepEqual(await h.read(`SELECT id FROM \`${schema}\`.b`), [['18446744073709551614']]);
   } finally {
     await h.cleanup();
+  }
+});
+
+test('mysql integration: transaction flags against a real server', { skip: !url, timeout: 30000 }, async () => {
+  const u = new URL(url!);
+  const opts = {
+    host: u.hostname, port: Number(u.port || 3306), user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password) || null, tls: 'off' as const, connectTimeoutMs: 10000,
+  };
+  const schema = `argus_it_tx_${process.pid}`;
+  const side = await mysqlDriver.connect(opts);
+  const kill = async (id: number) => { await side.query(`KILL QUERY ${Number(id)}`); };
+  const sink = { columns() {}, row() { return true; } };
+  const sessions: Array<{ close(): Promise<void> }> = [];
+  const inTx = (o: { tx: { inTransaction: boolean } | null }) => o.tx?.inTransaction;
+  try {
+    await side.query(`CREATE DATABASE \`${schema}\``);
+    await side.query(`CREATE TABLE \`${schema}\`.t (n INT PRIMARY KEY) ENGINE=InnoDB`);
+    await side.query(`INSERT INTO \`${schema}\`.t VALUES (1)`);
+
+    const s = await mysqlDriver.openSession(opts, { maxExecutionMs: 60000, readOnly: false });
+    sessions.push(s);
+    assert.equal(inTx(await s.run('SELECT 1', [], sink, kill)), false);
+    const begin = await s.run('BEGIN', [], sink, kill);
+    assert.deepEqual(begin.tx, { inTransaction: true, autocommit: true });
+    const sel = await s.run(`SELECT n FROM \`${schema}\`.t`, [], sink, kill);
+    assert.equal(sel.kind, 'rows');
+    assert.equal(inTx(sel), true);
+    await assert.rejects(s.run(`INSERT INTO \`${schema}\`.t VALUES (1)`, [], sink, kill), (e: Error & { errno?: number }) => e.errno === 1062);
+    assert.deepEqual(await s.probeTx(), { inTransaction: true, autocommit: true });
+    assert.equal(inTx(await s.run('COMMIT', [], sink, kill)), false);
+
+    // DDL inside a transaction clears IN_TRANS (implicit commit).
+    assert.equal(inTx(await s.run('BEGIN', [], sink, kill)), true);
+    assert.equal(inTx(await s.run(`CREATE TABLE \`${schema}\`.d (a INT)`, [], sink, kill)), false);
+
+    // autocommit off: SELECT 1 touches no table (no transaction); a table SELECT opens one.
+    const m = await mysqlDriver.openSession(opts, { maxExecutionMs: 60000, readOnly: false, autocommit: false });
+    sessions.push(m);
+    assert.deepEqual((await m.run('SELECT 1', [], sink, kill)).tx, { inTransaction: false, autocommit: false });
+    assert.equal(inTx(await m.run(`SELECT n FROM \`${schema}\`.t`, [], sink, kill)), true);
+    await m.run('ROLLBACK', [], sink, kill);
+    assert.deepEqual(await m.probeTx(), { inTransaction: false, autocommit: false });
+  } finally {
+    for (const x of sessions) await x.close();
+    await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
+    await side.close();
   }
 });

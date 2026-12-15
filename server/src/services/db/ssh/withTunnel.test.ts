@@ -49,7 +49,8 @@ function fakeBase(o: { reject?: Error } = {}) {
     threadId: 9, canKill: true,
     serverVersion: () => '8.0-session',
     isOpen: () => true,
-    run: async () => ({ kind: 'ok', affectedRows: 1, info: '' }),
+    probeTx: async () => ({ inTransaction: false, autocommit: true }),
+    run: async () => ({ kind: 'ok', affectedRows: 1, info: '', tx: { inTransaction: false, autocommit: true } }),
     close: async () => { counts.sessionClose++; },
     destroy: () => { counts.sessionDestroy++; },
   };

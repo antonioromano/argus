@@ -29,7 +29,7 @@ function deferred<T>() {
 }
 
 const tab = (id: string, over: Partial<DbTab> = {}): DbTab => ({ id, dataSourceId: 'ds', kind: 'console', title: id, createdAt: 1, ...over });
-const ws = (tabs: DbTab[], connections: DbWorkspace['connections'] = []): DbWorkspace => ({ tabs, connections, owners: {} });
+const ws = (tabs: DbTab[], connections: DbWorkspace['connections'] = []): DbWorkspace => ({ tabs, connections, owners: {}, transactions: {} });
 
 const box = {} as { cur: ReturnType<typeof useDbWorkspace> };
 const cur = () => box.cur;

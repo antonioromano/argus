@@ -143,6 +143,7 @@ function runningHarness() {
       threadId: 7, canKill: true,
       serverVersion: () => '8.0',
       isOpen: () => open,
+      probeTx: async () => ({ inTransaction: false, autocommit: true }),
       run: () => new Promise<DbRunOutcome>((_res, rej) => {
         abort = () => rej(Object.assign(new Error('Query execution was interrupted'), { errno: 1317 }));
         live.add(abort);
@@ -308,7 +309,8 @@ test("exports uses the wiring's driver", async () => {
       sessionInits.push(init);
       return {
         threadId: 1, canKill: true, serverVersion: () => '8.0', isOpen: () => true,
-        run: async (_sql, _params, sink) => { sink.columns([]); return { kind: 'rows', stopped: false }; },
+        probeTx: async () => ({ inTransaction: false, autocommit: true }),
+        run: async (_sql, _params, sink) => { sink.columns([]); return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } }; },
         close: async () => {}, destroy: () => {},
       };
     },
@@ -364,7 +366,8 @@ test("changes uses the wiring's driver", async () => {
       sessionInits.push(init);
       return {
         threadId: 1, canKill: true, serverVersion: () => '8.0', isOpen: () => true,
-        run: async (sql) => { runs.push(sql); return { kind: 'ok', affectedRows: 1, info: '' }; },
+        probeTx: async () => ({ inTransaction: false, autocommit: true }),
+        run: async (sql) => { runs.push(sql); return { kind: 'ok', affectedRows: 1, info: '', tx: { inTransaction: false, autocommit: true } }; },
         close: async () => {}, destroy: () => {},
       };
     },
@@ -469,6 +472,7 @@ function tunneledHarness(o: { hangSessions?: boolean } = {}) {
     let open = true;
     return {
       threadId: 5, canKill: true, serverVersion: () => '8.0', isOpen: () => open,
+      probeTx: async () => ({ inTransaction: false, autocommit: true }),
       run: async (sql, _params, sink) => {
         if (o.hangSessions) {
           sink.columns([]);
@@ -477,9 +481,9 @@ function tunneledHarness(o: { hangSessions?: boolean } = {}) {
         if (/^SELECT/.test(sql)) {
           sink.columns([{ name: 'n', type: 'LONG', schema: 's', table: 't', tableAlias: 't', orgName: 'n', primaryKey: false, numeric: true }]);
           await sink.row([1]);
-          return { kind: 'rows', stopped: false };
+          return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
         }
-        return { kind: 'ok', affectedRows: 1, info: '' };
+        return { kind: 'ok', affectedRows: 1, info: '', tx: { inTransaction: false, autocommit: true } };
       },
       close: async () => { open = false; for (const a of hung) a(); },
       destroy: () => { open = false; for (const a of hung) a(); },
@@ -689,7 +693,8 @@ test('the agent service writes through the wiring: activity and the approval hoo
   let open = true;
   const session: DbSession = {
     threadId: 1, canKill: true, serverVersion: () => '8.0', isOpen: () => open,
-    run: async () => ({ kind: 'ok', affectedRows: 2, info: '' }),
+    probeTx: async () => ({ inTransaction: false, autocommit: true }),
+    run: async () => ({ kind: 'ok', affectedRows: 2, info: '', tx: { inTransaction: false, autocommit: true } }),
     close: async () => { open = false; }, destroy: () => { open = false; },
   };
   const prodDs: DataSource = { id: 'p1', name: 'Prod', engine: 'mysql', host: 'h', port: 3306, user: 'u', color: 'prod', readOnly: false, agentAccess: 'readwrite' };

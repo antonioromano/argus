@@ -63,7 +63,13 @@ export interface DbRowSink {
   row(values: unknown[]): boolean | Promise<boolean>;
 }
 
-export type DbRunOutcome = { kind: 'rows'; stopped: boolean } | { kind: 'ok'; affectedRows: number; info: string };
+/** MySQL's transaction status after a statement (SERVER_STATUS_IN_TRANS / SERVER_STATUS_AUTOCOMMIT). */
+export interface DbTxFlags { inTransaction: boolean; autocommit: boolean }
+
+/** `tx`: the flags the server reported at the statement's end; null for a stopped run (none arrived). */
+export type DbRunOutcome =
+  | { kind: 'rows'; stopped: boolean; tx: DbTxFlags | null }
+  | { kind: 'ok'; affectedRows: number; info: string; tx: DbTxFlags };
 
 /** How a console session is set up when it opens. */
 export interface DbSessionInit {
@@ -71,6 +77,10 @@ export interface DbSessionInit {
   maxExecutionMs: number;
   /** Adds `SET SESSION TRANSACTION READ ONLY` as a server-side backstop. */
   readOnly: boolean;
+  /** Default true; false runs `SET autocommit = 0` during init (a manual-transaction console). */
+  autocommit?: boolean;
+  /** Called once when the connection ends or fails fatally, never after `close()` or `destroy()`. */
+  onGone?: () => void;
 }
 
 /**
@@ -92,6 +102,8 @@ export interface DbSession {
   isOpen(): boolean;
   /** One statement. `kill(threadId)` runs KILL QUERY on another connection. Rejects with the server error. */
   run(sql: string, params: unknown[], sink: DbRowSink, kill: (threadId: number) => Promise<void>): Promise<DbRunOutcome>;
+  /** Runs `DO 0` (no table touched, so no transaction opens) to refresh the flags, then reads them. Rejects when closed. */
+  probeTx(): Promise<DbTxFlags>;
   close(): Promise<void>;
   destroy(): void;
 }

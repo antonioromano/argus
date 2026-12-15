@@ -157,13 +157,14 @@ let exportCalls: string[] = [];
 let exportFail: Error | null = null;
 const exportSession = (): DbSession => ({
   threadId: 9, canKill: true, serverVersion: () => '8.0', isOpen: () => true,
+  probeTx: async () => ({ inTransaction: false, autocommit: true }),
   run: async (_sql, _params, sink) => {
     sink.columns([{ name: 'n', type: 'LONG', schema: 'app', table: 't', tableAlias: 't', orgName: 'n', primaryKey: false, numeric: true }]);
     for (const n of [1, 2]) {
       await sink.row([n]);
       if (exportFail) throw exportFail;
     }
-    return { kind: 'rows', stopped: false };
+    return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
   },
   close: async () => {}, destroy: () => {},
 });
@@ -549,7 +550,7 @@ test('flag off and exposed requests never reach a pool or the tab store', async 
 
 test('GET /workspace lists tabs and live connections', async () => {
   saved();
-  assert.deepEqual(await (await call('GET', '/workspace')).json(), { tabs: [], connections: [], owners: {} });
+  assert.deepEqual(await (await call('GET', '/workspace')).json(), { tabs: [], connections: [], owners: {}, transactions: {} });
   await call('POST', '/abc/connect');
   await call('POST', '/tabs', { dataSourceId: 'abc', kind: 'table', schema: 'app', table: 'users' });
   const ws = await (await call('GET', '/workspace')).json();

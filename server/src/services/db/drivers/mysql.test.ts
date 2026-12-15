@@ -7,7 +7,9 @@ import type { Connection, ConnectionOptions } from 'mysql2';
 import type { DbResultColumn } from '@argus/shared';
 import { PassThrough } from 'node:stream';
 import type { DbConnectOptions, DbRowSink, DbSshTarget } from './types.js';
-import { buildMysqlConfig, METADATA_TIMEOUT_MS, mysqlDriver, openMysqlPool, openMysqlSession, toResultColumn } from './mysql.js';
+import {
+  buildMysqlConfig, METADATA_TIMEOUT_MS, mysqlDriver, openMysqlPool, openMysqlSession, toResultColumn, txFlags,
+} from './mysql.js';
 
 const opts = (over: Partial<DbConnectOptions> = {}): DbConnectOptions => ({
   host: 'db.example.com', port: 3306, user: 'u', password: 'hunter2-pw', tls: 'off', connectTimeoutMs: 2000, ...over,
@@ -346,6 +348,8 @@ function deferred() {
   return { promise, resolve, reject };
 }
 const init = { maxExecutionMs: 60000, readOnly: false };
+/** The fake connection reports no serverStatus: both flags off. */
+const NO_TX = { inTransaction: false, autocommit: false };
 
 test('openMysqlSession config: buildMysqlConfig plus arrays, literal dates and numbers, utf8mb4, one statement', async () => {
   const { create, state } = fakeCore();
@@ -442,7 +446,7 @@ test('run streams rows into the sink: columns, then values', async () => {
   q.emit('result', [1], 0);
   q.emit('result', [2], 0);
   q.emit('end');
-  assert.deepEqual(await p, { kind: 'rows', stopped: false });
+  assert.deepEqual(await p, { kind: 'rows', stopped: false, tx: NO_TX });
   assert.deepEqual(seen.rows, [[1], [2]]);
   assert.equal(seen.columns.length, 1);
 });
@@ -490,7 +494,7 @@ test('stop at the sink\'s false, then kill', async () => {
   q.emit('result', [5], 0);
   q.emit('error', sqlErr(1317, 'ER_QUERY_INTERRUPTED'));
   q.emit('end');
-  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.deepEqual(await p, { kind: 'rows', stopped: true, tx: null });
   assert.deepEqual(seen.rows, [[1], [2], [3]]);
   assert.equal(s.isOpen(), true);
 });
@@ -519,7 +523,7 @@ test('a sink returning a pending Promise pauses the connection and resumes once 
   await tick();
   assert.deepEqual(seen, [[1], [2]]);
   gates[1].resolve();
-  assert.deepEqual(await p, { kind: 'rows', stopped: false });
+  assert.deepEqual(await p, { kind: 'rows', stopped: false, tx: NO_TX });
   assert.deepEqual(seen, [[1], [2], [3]]);
   assert.deepEqual(state.calls, ['pause', 'resume', 'pause', 'resume']);
 });
@@ -541,7 +545,7 @@ test('a pending sink that settles false stops the statement with a kill', async 
   await tick();
   assert.deepEqual(kills, [42]);
   q.emit('error', sqlErr(1317, 'ER_QUERY_INTERRUPTED'));
-  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.deepEqual(await p, { kind: 'rows', stopped: true, tx: null });
   assert.deepEqual(seen, [[1]], 'rows queued behind the stop are dropped');
 });
 
@@ -575,7 +579,7 @@ test('a stop whose statement ends normally (no 1317) resolves stopped, and the n
   await tick();
   assert.equal(settled, false, 'must not resolve while the KILL is still in flight');
   killed.resolve();
-  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.deepEqual(await p, { kind: 'rows', stopped: true, tx: null });
 
   const { sink, seen } = recordingSink();
   const p2 = s.run('SELECT 1', [], sink, () => { kills++; return Promise.resolve(); });
@@ -583,7 +587,7 @@ test('a stop whose statement ends normally (no 1317) resolves stopped, and the n
   q2.emit('fields', [field('1')]);
   q2.emit('result', [1], 0);
   q2.emit('end');
-  assert.deepEqual(await p2, { kind: 'rows', stopped: false });
+  assert.deepEqual(await p2, { kind: 'rows', stopped: false, tx: NO_TX });
   assert.deepEqual(seen.rows, [[1]]);
   assert.equal(kills, 1);
 });
@@ -595,7 +599,7 @@ test('kill failure destroys the connection', async () => {
   const q = state.queries[0];
   q.emit('fields', [field('n')]);
   q.emit('result', [1], 0);
-  assert.deepEqual(await p, { kind: 'rows', stopped: true }); // no further event from the query needed
+  assert.deepEqual(await p, { kind: 'rows', stopped: true, tx: null }); // no further event from the query needed
   assert.equal(state.destroyed, 1);
   assert.equal(s.isOpen(), false);
 });
@@ -608,7 +612,7 @@ test('behind a proxy (CONNECTION_ID() differs from the handshake id) a stop dest
   const q = state.queries[0];
   q.emit('fields', [field('n')]);
   q.emit('result', [1], 0);
-  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.deepEqual(await p, { kind: 'rows', stopped: true, tx: null });
   assert.equal(state.destroyed, 1);
   assert.equal(s.isOpen(), false);
 });
@@ -636,7 +640,7 @@ test('non-SELECT: a ResultSetHeader resolves ok with affectedRows and info', asy
   q.emit('fields', undefined);
   q.emit('result', { affectedRows: 3, info: 'Rows matched: 3  Changed: 3  Warnings: 0', insertId: 0 });
   q.emit('end');
-  assert.deepEqual(await p, { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3  Changed: 3  Warnings: 0' });
+  assert.deepEqual(await p, { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3  Changed: 3  Warnings: 0', tx: NO_TX });
   assert.equal(seen.columns.length, 0);
 });
 
@@ -653,7 +657,7 @@ test('CALL: only the first result set reaches the sink', async () => {
   q.emit('fields', undefined);
   q.emit('result', { affectedRows: 0, info: '' }, 2);
   q.emit('end');
-  assert.deepEqual(await p, { kind: 'rows', stopped: false });
+  assert.deepEqual(await p, { kind: 'rows', stopped: false, tx: NO_TX });
   assert.equal(seen.columns.length, 1);
   assert.deepEqual(seen.rows, [[1]]);
 });
@@ -744,7 +748,7 @@ test('a connection lost after a stop still resolves stopped', async () => {
   state.queries[0].emit('fields', [field('n')]);
   state.queries[0].emit('result', [1], 0);
   conn.emit('error', Object.assign(sqlErr(0, 'PROTOCOL_CONNECTION_LOST'), { fatal: true }));
-  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.deepEqual(await p, { kind: 'rows', stopped: true, tx: null });
 });
 
 test('a stalled kill times out after the connect timeout: destroy, resolve stopped', async () => {
@@ -754,7 +758,7 @@ test('a stalled kill times out after the connect timeout: destroy, resolve stopp
   const p = s.run('SELECT * FROM big', [], recordingSink(1).sink, () => new Promise(() => {}));
   state.queries[0].emit('fields', [field('n')]);
   state.queries[0].emit('result', [1], 0);
-  assert.deepEqual(await p, { kind: 'rows', stopped: true });
+  assert.deepEqual(await p, { kind: 'rows', stopped: true, tx: null });
   assert.ok(Date.now() - t0 < 1000);
   assert.equal(state.destroyed, 1);
   assert.equal(s.isOpen(), false);
@@ -797,4 +801,144 @@ test('toResultColumn: type name, primary key flag, numeric, origin table, its al
 
 test('mysqlDriver exposes openSession', () => {
   assert.equal(typeof mysqlDriver.openSession, 'function');
+});
+
+// ---- Transaction flags (Plan 7): MySQL's serverStatus after each statement. ----
+
+const setStatus = (conn: EventEmitter, status: number) => { (conn as unknown as { serverStatus: number }).serverStatus = status; };
+
+test('txFlags reads SERVER_STATUS_IN_TRANS and SERVER_STATUS_AUTOCOMMIT', () => {
+  assert.deepEqual(txFlags(0x4003), { inTransaction: true, autocommit: true });
+  assert.deepEqual(txFlags(0), { inTransaction: false, autocommit: false });
+  assert.deepEqual(txFlags(0x0001), { inTransaction: true, autocommit: false });
+  assert.deepEqual(txFlags(0x4002), { inTransaction: false, autocommit: true });
+});
+
+test('an ok outcome carries the flags the connection holds at the statement end', async () => {
+  const { create, state, conn } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  setStatus(conn, 0x0002);
+  const p = s.run('BEGIN', [], recordingSink().sink, async () => {});
+  const q = state.queries[0];
+  q.emit('fields', undefined);
+  q.emit('result', { affectedRows: 0, info: '' });
+  setStatus(conn, 0x4003);
+  q.emit('end');
+  setStatus(conn, 0x0002); // a later change is not this statement's
+  assert.deepEqual(await p, { kind: 'ok', affectedRows: 0, info: '', tx: { inTransaction: true, autocommit: true } });
+});
+
+test('a rows outcome that ran to its end carries the flags held at the end', async () => {
+  const { create, state, conn } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const p = s.run('SELECT * FROM t', [], recordingSink().sink, async () => {});
+  const q = state.queries[0];
+  q.emit('fields', [field('a')]);
+  q.emit('result', [1], 0);
+  setStatus(conn, 0x0023);
+  q.emit('end');
+  assert.deepEqual(await p, { kind: 'rows', stopped: false, tx: { inTransaction: true, autocommit: true } });
+});
+
+test('a stopped run reports no flags, even when the statement ends normally', async () => {
+  const { create, state, conn } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  const p = s.run('SELECT * FROM big', [], recordingSink(1).sink, async () => {});
+  const q = state.queries[0];
+  q.emit('fields', [field('n')]);
+  q.emit('result', [1], 0);
+  await tick();
+  setStatus(conn, 0x0003);
+  q.emit('end');
+  assert.deepEqual(await p, { kind: 'rows', stopped: true, tx: null });
+});
+
+test('probeTx sends DO 0 and reads the flags after it', async () => {
+  const { create, state, conn } = fakeCore();
+  const s = await openMysqlSession(opts(), init, create);
+  setStatus(conn, 0x0001);
+  const before = state.initSql.length;
+  assert.deepEqual(await s.probeTx(), { inTransaction: true, autocommit: false });
+  assert.deepEqual(state.initSql.slice(before), ['DO 0']);
+});
+
+test('probeTx rejects, redacted, when DO 0 fails, and rejects at once when the session is closed', async () => {
+  const { create, state } = fakeCore({ errs: { 'DO 0': sqlErr(2013, 'PROTOCOL_CONNECTION_LOST', 'lost hunter2-pw') } });
+  const s = await openMysqlSession(opts(), init, create);
+  await assert.rejects(s.probeTx(), (e: Error & { code?: string }) => {
+    assert.equal(e.message, 'lost ***');
+    assert.equal(e.code, 'PROTOCOL_CONNECTION_LOST');
+    return true;
+  });
+  await s.close();
+  const before = state.initSql.length;
+  await assert.rejects(s.probeTx(), /closed/);
+  assert.equal(state.initSql.length, before);
+});
+
+test('autocommit false: SET autocommit = 0 after max_execution_time and before READ ONLY', async () => {
+  const { create, state } = fakeCore();
+  await openMysqlSession(opts(), { maxExecutionMs: 60000, readOnly: true, autocommit: false }, create);
+  assert.deepEqual(state.initSql.slice(0, 3), [
+    'SET SESSION max_execution_time = 60000', 'SET autocommit = 0', 'SET SESSION TRANSACTION READ ONLY',
+  ]);
+  for (const autocommit of [true, undefined]) {
+    const t = fakeCore();
+    await openMysqlSession(opts(), { maxExecutionMs: 60000, readOnly: false, autocommit }, t.create);
+    assert.ok(!t.state.initSql.some((q) => /autocommit/.test(q)), String(autocommit));
+  }
+});
+
+test('onGone fires once when the connection ends', async () => {
+  const { create, conn } = fakeCore();
+  let gone = 0;
+  const s = await openMysqlSession(opts(), { ...init, onGone: () => { gone++; } }, create);
+  conn.emit('end');
+  conn.emit('end');
+  assert.equal(gone, 1);
+  assert.equal(s.isOpen(), false);
+});
+
+test('onGone fires once on a fatal connection error, never on a non-fatal one', async () => {
+  const { create, conn } = fakeCore();
+  let gone = 0;
+  await openMysqlSession(opts(), { ...init, onGone: () => { gone++; } }, create);
+  conn.emit('error', new Error('not fatal'));
+  assert.equal(gone, 0);
+  conn.emit('error', Object.assign(new Error('gone'), { fatal: true }));
+  conn.emit('end');
+  assert.equal(gone, 1);
+});
+
+test('onGone fires once when the connection dies under a run', async () => {
+  const { create, state, conn } = fakeCore();
+  let gone = 0;
+  const s = await openMysqlSession(opts(), { ...init, onGone: () => { gone++; } }, create);
+  const p = s.run('SELECT 1', [], recordingSink().sink, async () => {});
+  state.queries[0].emit('error', Object.assign(sqlErr(0, 'PROTOCOL_CONNECTION_LOST'), { fatal: true }));
+  conn.emit('end');
+  await assert.rejects(p);
+  assert.equal(gone, 1);
+});
+
+test('onGone never fires after close() or destroy()', async () => {
+  for (const how of ['close', 'destroy'] as const) {
+    const { create, conn } = fakeCore();
+    let gone = 0;
+    const s = await openMysqlSession(opts(), { ...init, onGone: () => { gone++; } }, create);
+    if (how === 'close') await s.close();
+    else s.destroy();
+    conn.emit('error', Object.assign(new Error('gone'), { fatal: true }));
+    conn.emit('end');
+    assert.equal(gone, 0, how);
+  }
+});
+
+test('onGone does not fire for a connection lost during init (the open rejects instead)', async () => {
+  const { create, conn } = fakeCore({ hang: true });
+  let gone = 0;
+  const p = openMysqlSession(opts({ connectTimeoutMs: 50 }), { ...init, onGone: () => { gone++; } }, create);
+  conn.emit('end');
+  await assert.rejects(p);
+  assert.equal(gone, 0);
 });

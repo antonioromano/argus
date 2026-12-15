@@ -29,6 +29,7 @@ function fakeSession(behavior: Behavior, o: { canKill?: boolean } = {}): FakeSes
     threadId: 9, canKill: o.canKill ?? true, closed: false, destroyed: false, calls: [],
     serverVersion: () => '8.0',
     isOpen: () => !s.closed && !s.destroyed,
+    probeTx: async () => ({ inTransaction: false, autocommit: true }),
     run: (sql, params, sink, kill) => {
       s.calls.push({ sql, params });
       return behavior(sql, params, sink, kill, s);
@@ -50,10 +51,10 @@ const hangs: Behavior = (_sql, _p, sink, _k, s) => {
 };
 const rows = (n: number): Behavior => async (_sql, _p, sink) => {
   sink.columns([col('n')]);
-  for (let i = 0; i < n; i++) if (!(await sink.row([i]))) return { kind: 'rows', stopped: true };
-  return { kind: 'rows', stopped: false };
+  for (let i = 0; i < n; i++) if (!(await sink.row([i]))) return { kind: 'rows', stopped: true, tx: null };
+  return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
 };
-const ok = (affectedRows: number): Behavior => async () => ({ kind: 'ok', affectedRows, info: '' });
+const ok = (affectedRows: number): Behavior => async () => ({ kind: 'ok', affectedRows, info: '', tx: { inTransaction: false, autocommit: true } });
 
 const tick = async (n = 20) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const until = async (pred: () => boolean, ms = 2000) => {
@@ -377,7 +378,7 @@ test('AgentDb: results are capped and recorded', async () => {
 
 test('AgentDb: the kill passed to session.run is deps.kill under a deadline', async () => {
   let killFn: ((t: number) => Promise<void>) | undefined;
-  const h = harness({ behavior: async (_s, _p, sink, kill) => { killFn = kill; sink.columns([col('n')]); return { kind: 'rows', stopped: false }; }, killTimeoutMs: 30 });
+  const h = harness({ behavior: async (_s, _p, sink, kill) => { killFn = kill; sink.columns([col('n')]); return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } }; }, killTimeoutMs: 30 });
   await h.svc.query(caller(), 'ds1', 'SELECT 1');
   await killFn!(77);
   assert.deepEqual(h.killed, [['ds1', 77, true]]);

@@ -6,7 +6,7 @@ import { describeDbError } from '../connectOptions.js';
 import { withDeadline } from '../deadline.js';
 import { isLoopbackHost, mysqlSslOptions } from '../tls.js';
 import type {
-  DbConnectOptions, DbConnection, DbDriver, DbPool, DbRowSink, DbRunOutcome, DbSession, DbSessionInit,
+  DbConnectOptions, DbConnection, DbDriver, DbPool, DbRowSink, DbRunOutcome, DbSession, DbSessionInit, DbTxFlags,
 } from './types.js';
 
 /** Per-query client timeout and per-session server cap for metadata queries. */
@@ -126,6 +126,22 @@ export async function openMysqlPool(
 // ---- Console sessions: one dedicated callback-API connection that streams rows. ----
 
 const ER_UNKNOWN_SYSTEM_VARIABLE = 1193;
+/** MySQL server status bits (OK and EOF packets). */
+export const SERVER_STATUS_IN_TRANS = 0x0001;
+export const SERVER_STATUS_AUTOCOMMIT = 0x0002;
+
+export function txFlags(serverStatus: number): DbTxFlags {
+  return {
+    inTransaction: (serverStatus & SERVER_STATUS_IN_TRANS) !== 0,
+    autocommit: (serverStatus & SERVER_STATUS_AUTOCOMMIT) !== 0,
+  };
+}
+
+/**
+ * The status of the connection's last OK or EOF packet (mysql2 keeps it, untyped). A failed or
+ * stopped statement sends neither, so it is stale until the next one (`probeTx` runs `DO 0`).
+ */
+const serverStatusOf = (conn: CoreConn): number => (conn as unknown as { serverStatus?: number }).serverStatus ?? 0;
 /** mysql2 `Types` maps names to codes and codes to names; keep the names. */
 const TYPE_NAMES: ReadonlyMap<number, string> = new Map(
   Object.entries(Types as unknown as Record<string, unknown>)
@@ -177,8 +193,8 @@ function connectionGone(message: string): Error {
  * dates, big numbers and JSON as the server's literal text, so the cell encoder never sees a
  * JS Date (zone shift, 'Invalid Date' for zero dates) or a rounded number. utf8mb4 is pinned
  * (the statement classifier assumes it). Init: the console's `max_execution_time` (MariaDB's
- * unknown-variable error is ignored), READ ONLY when asked, then `SELECT VERSION(),
- * CONNECTION_ID()` to learn whether `KILL QUERY <threadId>` reaches this connection (RDS Proxy:
+ * unknown-variable error is ignored), `SET autocommit = 0` for a manual-transaction console,
+ * READ ONLY when asked, then `SELECT VERSION(), CONNECTION_ID()` to learn whether `KILL QUERY <threadId>` reaches this connection (RDS Proxy:
  * it may not). Init is bounded by twice the connect timeout; any failure destroys the
  * connection and rejects. `create` is injectable for tests.
  */
@@ -207,11 +223,19 @@ export async function openMysqlSession(
   let open = true;
   /** Settles the run in flight when the session is closed or destroyed under it. */
   let abortRun: ((err: Error) => void) | null = null;
+  /** Set once init succeeds: a connection lost during init only rejects the open. */
+  let started = false;
+  /** The connection went away on its own: report it once (close and destroy clear `open` first, so never after them). */
+  const lost = () => {
+    if (!open) return;
+    open = false;
+    if (started) init.onGone?.();
+  };
   // Never an uncaught 'error' event (this runs in Electron main); never log options.
   // A run in flight adds its own listeners: mysql2 reports a fatal error under a streamed query
   // only here, never on the query.
-  conn.on('error', (err: DriverError) => { if (err?.fatal) open = false; });
-  conn.on('end', () => { open = false; });
+  conn.on('error', (err: DriverError) => { if (err?.fatal) lost(); });
+  conn.on('end', lost);
   const destroy = () => {
     open = false;
     conn.destroy();
@@ -231,11 +255,13 @@ export async function openMysqlSession(
       await exec(`SET SESSION max_execution_time = ${Math.floor(init.maxExecutionMs)}`).catch((err: DriverError) => {
         if (err?.errno !== ER_UNKNOWN_SYSTEM_VARIABLE) throw err;
       });
+      if (init.autocommit === false) await exec('SET autocommit = 0');
       if (init.readOnly) await exec('SET SESSION TRANSACTION READ ONLY');
       const rows = (await exec('SELECT VERSION(), CONNECTION_ID()')) as unknown[][];
       version = String(rows[0]?.[0] ?? '');
       canKill = Number(rows[0]?.[1]) === conn.threadId;
     })(), opts.connectTimeoutMs * 2, 'Server did not answer in time');
+    started = true;
   } catch (err) {
     destroy();
     throw redacted(err, opts.password);
@@ -252,9 +278,18 @@ export async function openMysqlSession(
         sql, params, sink, kill, canKill, destroy,
         killTimeoutMs: opts.connectTimeoutMs,
         password: opts.password,
-        onFatal: () => { open = false; },
+        onFatal: lost,
         setAbort: (fn) => { abortRun = fn; },
       });
+    },
+    probeTx: async () => {
+      if (!open) throw connectionGone('The session is closed.');
+      try {
+        await withDeadline(exec('DO 0'), opts.connectTimeoutMs, 'Server did not answer in time');
+      } catch (err) {
+        throw redacted(err, opts.password);
+      }
+      return txFlags(serverStatusOf(conn));
     },
     close: async () => {
       open = false;
@@ -318,7 +353,7 @@ function runStatement(conn: CoreConn, a: RunArgs): Promise<DbRunOutcome> {
       a.setAbort(null);
       fn();
     };
-    const stoppedOutcome = () => settle(() => (sinkError === undefined ? resolve({ kind: 'rows', stopped: true }) : reject(sinkError)));
+    const stoppedOutcome = () => settle(() => (sinkError === undefined ? resolve({ kind: 'rows', stopped: true, tx: null }) : reject(sinkError)));
     /** The connection is gone: nothing more will arrive, so do not wait for the kill either. */
     function fail(err: Error) {
       if (stopped) stoppedOutcome();
@@ -417,10 +452,12 @@ function runStatement(conn: CoreConn, a: RunArgs): Promise<DbRunOutcome> {
       else settle(() => reject(redacted(err, a.password)));
     });
     q.on('end', () => {
+      // Read now: rows still queued for a paused sink must not see a later statement's status.
+      const tx = txFlags(serverStatusOf(conn));
       afterRows = () => {
         if (stopped) void killing.then(stoppedOutcome);
-        else if (rowSet >= 0) settle(() => resolve({ kind: 'rows', stopped: false }));
-        else settle(() => resolve({ kind: 'ok', affectedRows: header?.affectedRows ?? 0, info: header?.info ?? '' }));
+        else if (rowSet >= 0) settle(() => resolve({ kind: 'rows', stopped: false, tx }));
+        else settle(() => resolve({ kind: 'ok', affectedRows: header?.affectedRows ?? 0, info: header?.info ?? '', tx }));
       };
       pump();
     });

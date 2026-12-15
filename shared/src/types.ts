@@ -1374,6 +1374,10 @@ export interface ClientToServerEvents {
   'db:fetch-more': (req: DbFetchMoreRequest, ack: (a: DbSimpleAck) => void) => void;
   /** Stop a run (KILL QUERY on a side connection). */
   'db:cancel': (req: { tabId: string; runId: string }) => void;
+  /** Switch a console's transaction mode (manual = autocommit off). */
+  'db:tx-mode': (req: DbTxModeRequest, ack: (a: DbTxAck) => void) => void;
+  /** Commit or roll back a console's open transaction. */
+  'db:tx-end': (req: DbTxEndRequest, ack: (a: DbTxAck) => void) => void;
 }
 
 /**
@@ -1481,6 +1485,10 @@ export interface ServerToClientEvents {
   'db:result': (e: DbResultEvent) => void;
   /** Beta Databases: an agent write changed rows on a data source. Room `db:local` only. */
   'db:agent-activity': (a: DbAgentActivity) => void;
+  /** Beta Databases: a console's transaction state changed. Room `db:local` only. */
+  'db:tx': (e: DbTxEvent) => void;
+  /** Beta Databases: a console's open transaction was rolled back because its connection closed. Room `db:local` only. */
+  'db:tx-lost': (e: DbTxLost) => void;
   /** Beta F13: a chain was created, removed, armed, disarmed or fired; refetch. */
   'chains:changed': () => void;
   // Companion terminal responses
@@ -2249,8 +2257,23 @@ export type DbTabKind = 'table' | 'console';
 export interface DbTab { id: string; dataSourceId: string; kind: DbTabKind; title: string; schema?: string; table?: string; createdAt: number }
 export interface DbOpenTabRequest { dataSourceId: string; kind: DbTabKind; schema?: string; table?: string }
 export interface DbConnectionState { dataSourceId: string; serverVersion: string }
-/** `owners`: console tab id → id of the window that owns it (in memory on the server; lost on restart). */
-export interface DbWorkspace { tabs: DbTab[]; connections: DbConnectionState[]; owners: Record<string, string> }
+/**
+ * `owners`: console tab id → id of the window that owns it (in memory on the server; lost on restart).
+ * `transactions`: console tab id → its transaction state. `lostTransactions`: names of data sources whose
+ * transactions were lost in a crash (shown once).
+ */
+export interface DbWorkspace {
+  tabs: DbTab[]; connections: DbConnectionState[]; owners: Record<string, string>;
+  transactions: Record<string, DbTxState>; lostTransactions?: string[];
+}
+/** A console tab's transaction as its session last reported it. `since`: when it opened (ms epoch), null when closed. `manual`: autocommit off. `seq` grows on every change; keep the highest. */
+export interface DbTxState { open: boolean; since: number | null; manual: boolean; seq: number }
+export interface DbTxModeRequest { tabId: string; windowId: string; manual: boolean }
+export interface DbTxEndRequest { tabId: string; windowId: string; action: 'commit' | 'rollback'; confirmed?: boolean }
+export type DbTxAck = { ok: true; state: DbTxState } | { ok: false; error: string } | { ok: false; confirm: { target: string } };
+export interface DbTxEvent { tabId: string; state: DbTxState }
+/** Rolled back because its connection closed. `windowId`: the console's owner, null when none. */
+export interface DbTxLost { tabId: string; dataSourceName: string; windowId: string | null }
 /** Agent access to a data source (MCP db tools). The effective level is the stricter of this and `readOnly`. */
 export type DbAgentAccess = 'off' | 'read' | 'readwrite';
 /** An agent write on a prod-colored source waiting for the user's approval card. */
@@ -2343,11 +2366,13 @@ export type DbRowChange =
   | { op: 'update'; key: Record<string, DbKeyValue>; set: Record<string, DbEditValue>; original: Record<string, DbKeyValue> }
   | { op: 'insert'; values: Record<string, DbEditValue> }
   | { op: 'delete'; key: Record<string, DbKeyValue> };
-export interface DbChangesetRequest { schema: string; table: string; changes: DbRowChange[]; dryRun?: boolean; confirmed?: boolean }
+/** `tabId`: the console whose result is being edited; with a transaction open there, the changes run inside it. */
+export interface DbChangesetRequest { schema: string; table: string; changes: DbRowChange[]; dryRun?: boolean; confirmed?: boolean; tabId?: string }
 export type DbChangesetResponse =
   | { kind: 'preview'; statements: string[] }
   | { kind: 'confirm'; target: string; updates: number; inserts: number; deletes: number }
-  | { kind: 'applied'; updated: number; inserted: number; deleted: number }
+  /** `inTransaction`: applied inside the console's open transaction (not committed yet). */
+  | { kind: 'applied'; updated: number; inserted: number; deleted: number; inTransaction?: true }
   /** Rolled back. `change` = index into the request's `changes`, null when no single change failed (timeout, COMMIT). */
   | { kind: 'failed'; change: number | null; error: string };
 

@@ -31,23 +31,23 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
     for (let i = from; i < to; i++) {
       if (!sink.row([i + 1])) {
         s.sawFalse = true;
-        return { kind: 'rows', stopped: true };
+        return { kind: 'rows', stopped: true, tx: null };
       }
     }
-    return { kind: 'rows', stopped: false };
+    return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
   };
   if (/SLEEP/.test(sql)) return new Promise<DbRunOutcome>(() => {});
   const use = /^\s*use\s+`?([^`\s]+)`?/i.exec(sql);
   if (use) {
     s.schema = use[1];
-    return { kind: 'ok', affectedRows: 0, info: '' };
+    return { kind: 'ok', affectedRows: 0, info: '', tx: { inTransaction: false, autocommit: true } };
   }
   if (sql === 'SELECT DATABASE()') {
     sink.columns([COL]);
     sink.row([s.schema]);
-    return { kind: 'rows', stopped: false };
+    return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
   }
-  if (/^(UPDATE|INSERT|DELETE)/i.test(sql)) return { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3' };
+  if (/^(UPDATE|INSERT|DELETE)/i.test(sql)) return { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3', tx: { inTransaction: false, autocommit: true } };
   if (/FAIL/.test(sql)) throw Object.assign(new Error(`You have an error near '${PASSWORD}'`), { errno: 1064 });
   if (/T3024/.test(sql)) throw Object.assign(new Error('Query execution was interrupted, maximum statement execution time exceeded'), { errno: 3024 });
   if (/LOST/.test(sql)) {
@@ -57,7 +57,7 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
   if (/WIDE/.test(sql)) {
     sink.columns(Array.from({ length: 20 }, () => COL));
     for (let i = 0; i < 30; i++) sink.row(Array.from({ length: 20 }, (_, c) => `${c}`.repeat(60000)));
-    return { kind: 'rows', stopped: false };
+    return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
   }
   if (/^SELECT \* FROM/.test(sql)) {
     assert.deepEqual(params, [], 'a table page has no parameters (G4)');
@@ -82,6 +82,7 @@ function makeSession(threadId: number, canKill: boolean, tableRows: () => number
     schema: null,
     serverVersion: () => '8.4.0',
     isOpen: () => open,
+    probeTx: async () => ({ inTransaction: false, autocommit: true }),
     run(sql, params, sink) {
       if (!open) return Promise.reject(fatal('The session is closed.'));
       s.runs.push({ sql, params });

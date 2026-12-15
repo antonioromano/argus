@@ -56,6 +56,7 @@ const wrapSession = (s: DbSession, release: () => void): DbSession => ({
   serverVersion: () => s.serverVersion(),
   isOpen: () => s.isOpen(),
   run: (sql, params, sink, kill) => s.run(sql, params, sink, kill),
+  probeTx: () => s.probeTx(),
   close: closeThen(() => s.close(), release),
   destroy: () => {
     try {

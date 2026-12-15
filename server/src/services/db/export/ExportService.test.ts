@@ -68,6 +68,7 @@ function harness(o: {
       threadId: 77, canKill: true,
       serverVersion: () => '8.0',
       isOpen: () => open,
+      probeTx: async () => ({ inTransaction: false, autocommit: true }),
       run: (sql: string, params: unknown[], sink: DbRowSink, kill: (t: number) => Promise<void>) => {
         runs.push({ sql, params });
         void kill;
@@ -77,11 +78,11 @@ function harness(o: {
             sink.columns(script.columns ?? []);
             for (const r of script.rows ?? []) {
               if (!(await sink.row(r))) {
-                resolve({ kind: 'rows', stopped: true });
+                resolve({ kind: 'rows', stopped: true, tx: null });
                 return;
               }
             }
-            if (!script.hang) resolve({ kind: 'rows', stopped: false });
+            if (!script.hang) resolve({ kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } });
           })().catch(reject);
         });
       },

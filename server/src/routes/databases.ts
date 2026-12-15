@@ -278,6 +278,7 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       tabs: listed,
       connections: connections.state(),
       owners: Object.fromEntries(Object.entries(consoleText.owners()).filter(([tabId]) => consoleIds.has(tabId))),
+      transactions: {},
     };
     res.json(body);
   }));

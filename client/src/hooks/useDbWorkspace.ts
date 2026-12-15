@@ -6,7 +6,7 @@ import type {
 import { api } from '../services/api.js';
 import { useDbLoad } from './useDbLoad.js';
 
-const EMPTY: DbWorkspace = { tabs: [], connections: [], owners: {} };
+const EMPTY: DbWorkspace = { tabs: [], connections: [], owners: {}, transactions: {} };
 const fetchWorkspace = () => api.getDbWorkspace();
 
 /**
