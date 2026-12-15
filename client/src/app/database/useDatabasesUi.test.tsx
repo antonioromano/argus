@@ -570,6 +570,49 @@ describe('useDatabasesUi', () => {
     expect(mocks.pushToast).not.toHaveBeenCalledWith('worker changed 3 rows in Prod DB', 'ok');
   });
 
+  describe('console transactions', () => {
+    const open = (seq: number) => ({ open: true, since: 1000, manual: true, seq });
+
+    it('seeds the window’s registry from each workspace load, keeping the higher seq', async () => {
+      mocks.workspace.mockResolvedValue({ ...ws([tab('t1')], ['a']), transactions: { t1: open(3) } });
+      await mount();
+      const r = ui().txRegistry!;
+      expect(r.get('t1')).toEqual(open(3));
+      act(() => socket.fire('db:tx', { tabId: 't1', state: open(5) }));
+      mocks.workspace.mockResolvedValue({ ...ws([tab('t1')], ['a']), transactions: { t1: open(4) } });
+      await act(async () => { socket.fire('db:changed'); });
+      await flush();
+      expect(ui().txRegistry).toBe(r);
+      expect(r.get('t1')).toEqual(open(5));
+      mocks.workspace.mockResolvedValue({ ...ws([tab('t1')], ['a']), transactions: { t1: { ...open(6), open: false, since: null } } });
+      await act(async () => { socket.fire('db:changed'); });
+      await flush();
+      expect(r.get('t1')).toMatchObject({ open: false, seq: 6 });
+    });
+
+    it('has a registry only while the beta is on; off removes its listeners', async () => {
+      await mount(false);
+      expect(ui().txRegistry).toBeNull();
+      expect(socket.listeners('db:tx')).toBe(0);
+      await mount(true);
+      expect(ui().txRegistry).not.toBeNull();
+      expect(socket.listeners('db:tx')).toBe(1);
+      expect(socket.listeners('db:tx-lost')).toBe(1);
+      await mount(false);
+      expect(ui().txRegistry).toBeNull();
+      expect(socket.listeners('db:tx')).toBe(0);
+      expect(socket.listeners('db:tx-lost')).toBe(0);
+    });
+
+    it('toasts a lost transaction once, in its owner window', async () => {
+      await mount();
+      act(() => socket.fire('db:tx-lost', { tabId: 't1', dataSourceName: 'Shop', windowId: null }));
+      act(() => socket.fire('db:tx-lost', { tabId: 't1', dataSourceName: 'Shop', windowId: 'w2' }));
+      expect(mocks.pushToast.mock.calls.filter(([, tone]) => tone === 'warn'))
+        .toEqual([['The transaction on Shop was rolled back because the connection closed.', 'warn']]);
+    });
+  });
+
   it('unmounting removes the db:result listener', async () => {
     await mount();
     expect(socket.listeners('db:result')).toBe(1);

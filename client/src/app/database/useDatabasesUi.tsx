@@ -22,6 +22,7 @@ import { DatabaseSurface, DatabaseSurfaceError, DatabaseSurfaceLoading } from '.
 import type { EditStore } from './editStore.js';
 import { DbRunRegistry } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
+import { DbTxRegistry } from './txStore.js';
 import { useDbSurface } from './useDbSurface.js';
 import { BETA_OFF_MESSAGE, CLOSE_TAB_MESSAGE, DISCONNECT_MESSAGE, RECONNECT_MESSAGE, useDiscardGuard } from './useDiscardGuard.js';
 import { saveReconnects } from './dataSourceForm.js';
@@ -43,6 +44,8 @@ export interface DatabasesUi {
   switcher: ReactNode | null;
   /** Beta on and a tab open: ⌘⇧D and its palette command can act. */
   available: boolean;
+  /** The window's console transaction states; null while the beta is off. */
+  txRegistry: DbTxRegistry | null;
   /**
    * Before turning the beta off: true when no grid change is pending or the user chose to
    * discard them, false on Cancel.
@@ -90,6 +93,10 @@ const treeStoreFor = (id: string) => new SchemaTreeStore({
  * grid edits (dropped with the tab's runs); its `pendingTabs` puts a dot on those tabs.
  * Closing a tab, Disconnect and turning the beta off ask first while those tabs hold changes;
  * the delete confirmation says how many are lost.
+ *
+ * Transactions: one DbTxRegistry per window while the beta is on, with the same lifetime as the
+ * run registry. Each workspace load seeds it (a new `transactions` object per load); the
+ * registry keeps the higher seq per tab, so a load racing a `db:tx` event never goes back.
  */
 /** A save the client didn't expect to reconnect did: the changes it dropped weren't asked about. */
 const discardedMessage = (n: number): string =>
@@ -104,7 +111,7 @@ export function useDatabasesUi(
   const db = useDataSources(enabled, socket);
   const { dataSources, create, update, remove } = db;
   const ws = useDbWorkspace(enabled, socket);
-  const { tabs: wsTabs, connections, owners, openTab, closeTab, connect, disconnect } = ws;
+  const { tabs: wsTabs, connections, owners, transactions, openTab, closeTab, connect, disconnect } = ws;
   // Tabs whose data source is gone are dropped here, not when the workspace
   // reloads: a delete (here or in another window) updates the source list
   // first, and useDbSurface must move to a neighbour before `orphaned` sends
@@ -247,6 +254,20 @@ export function useDatabasesUi(
       setRegistry((cur) => (cur === r ? null : cur));
     };
   }, [enabled, socket, windowId]);
+
+  // ---- console transactions, one registry per window while enabled ----
+  const [txRegistry, setTxRegistry] = useState<DbTxRegistry | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const r = new DbTxRegistry(socket, windowId);
+    setTxRegistry(r);
+    return () => {
+      r.dispose();
+      setTxRegistry((cur) => (cur === r ? null : cur));
+    };
+  }, [enabled, socket, windowId]);
+  useEffect(() => { txRegistry?.seed(transactions); }, [txRegistry, transactions]);
+
   // Tabs with unsaved grid changes (dots in the strip and the sidebar).
   const subscribePending = useCallback((fn: () => void) => registry?.subscribePending(fn) ?? (() => {}), [registry]);
   const pendingTabIds = useSyncExternalStore(subscribePending, registry?.pendingTabs ?? noPendingTabs);
@@ -479,7 +500,7 @@ export function useDatabasesUi(
   const orphaned = onDatabase && !activeDs && !listsLoading && (listsError === null || listsError === undefined);
   useEffect(() => { if (orphaned) showSessions(); }, [orphaned, showSessions]);
 
-  if (!enabled) return { section: null, overlays: null, surface, databaseView: null, switcher: null, available: false, confirmDiscardAll };
+  if (!enabled) return { section: null, overlays: null, surface, databaseView: null, switcher: null, available: false, confirmDiscardAll, txRegistry: null };
 
   const section = (
     <DatabasesSection
@@ -619,7 +640,7 @@ export function useDatabasesUi(
     </>
   );
 
-  return { section, overlays, surface, databaseView, switcher, available: tabs.length > 0, confirmDiscardAll };
+  return { section, overlays, surface, databaseView, switcher, available: tabs.length > 0, confirmDiscardAll, txRegistry };
 }
 
 /** The toast for a `db:agent-activity` event. DDL and the like report 0 rows: say it ran. */

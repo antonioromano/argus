@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import type { Socket } from 'socket.io-client';
 import type {
-  ClientToServerEvents, DbConnectionState, DbOpenTabRequest, DbTab, DbWorkspace, ServerToClientEvents,
+  ClientToServerEvents, DbConnectionState, DbOpenTabRequest, DbTab, DbTxState, DbWorkspace, ServerToClientEvents,
 } from '@argus/shared';
 import { api } from '../services/api.js';
 import { useDbLoad } from './useDbLoad.js';
@@ -27,6 +27,8 @@ export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEv
   connections: DbConnectionState[];
   /** Console tab id → id of the window that owns it. */
   owners: Record<string, string>;
+  /** Console tab id → its transaction state as of this load (a new object per load). */
+  transactions: Record<string, DbTxState>;
   loading: boolean;
   error: unknown;
   reload(): Promise<void>;
@@ -68,5 +70,5 @@ export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEv
     update((w) => ({ ...w, connections: w.connections.filter((c) => c.dataSourceId !== id) }));
   }, [update]);
 
-  return { tabs: data.tabs, connections: data.connections, owners: data.owners ?? EMPTY.owners, loading, error, reload, openTab, closeTab, connect, disconnect };
+  return { tabs: data.tabs, connections: data.connections, owners: data.owners ?? EMPTY.owners, transactions: data.transactions ?? EMPTY.transactions, loading, error, reload, openTab, closeTab, connect, disconnect };
 }
