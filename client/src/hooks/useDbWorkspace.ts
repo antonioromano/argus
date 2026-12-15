@@ -29,6 +29,8 @@ export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEv
   owners: Record<string, string>;
   /** Console tab id → its transaction state as of this load (a new object per load). */
   transactions: Record<string, DbTxState>;
+  /** Data source names of transactions a crash lost; only the first load after it carries them (same array until the next load). */
+  lostTransactions: string[] | undefined;
   loading: boolean;
   error: unknown;
   reload(): Promise<void>;
@@ -70,5 +72,5 @@ export function useDbWorkspace(enabled: boolean, socket: Socket<ServerToClientEv
     update((w) => ({ ...w, connections: w.connections.filter((c) => c.dataSourceId !== id) }));
   }, [update]);
 
-  return { tabs: data.tabs, connections: data.connections, owners: data.owners ?? EMPTY.owners, transactions: data.transactions ?? EMPTY.transactions, loading, error, reload, openTab, closeTab, connect, disconnect };
+  return { tabs: data.tabs, connections: data.connections, owners: data.owners ?? EMPTY.owners, transactions: data.transactions ?? EMPTY.transactions, lostTransactions: data.lostTransactions, loading, error, reload, openTab, closeTab, connect, disconnect };
 }

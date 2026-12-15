@@ -5,6 +5,7 @@ import { createDbWiring, UNKNOWN_DATA_SOURCE } from './dbWiring.js';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import type { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
+import type { DbTxMarker, DbTxMarkerStore } from '../../persistence/DbTxMarkerStore.js';
 import { DbHistoryService } from './DbHistoryService.js';
 import type { DbConnectOptions, DbPool, DbRunOutcome, DbSession } from './drivers/types.js';
 import { PassThrough, type Duplex } from 'node:stream';
@@ -15,8 +16,11 @@ import { EXPORT_MESSAGES } from './export/ExportService.js';
 
 const opts: DbConnectOptions = { host: 'h', port: 3306, user: 'u', password: null, tls: 'off', connectTimeoutMs: 1000 };
 
-function harness() {
+function harness(leftover: DbTxMarker[] = []) {
   let enabled = true;
+  // dbtx.json: what a crash left behind, then every save.
+  let markers: DbTxMarker[] = leftover;
+  const markerSaves: DbTxMarker[][] = [];
   let emitted = 0;
   let closed = 0;
   let saved: DbTab[] = [];
@@ -41,9 +45,15 @@ function harness() {
     emitTx: (e) => { tx.push(e); },
     emitTxLost: (e) => { txLost.push(e); },
     isLiveWindow: (id) => liveWindows.has(id),
+    txMarkerStore: {
+      load: () => markers,
+      save: async (m: DbTxMarker[]) => { markers = m; markerSaves.push(m); },
+    } as unknown as DbTxMarkerStore,
   });
   return {
     w,
+    markers: () => markers,
+    markerSaves,
     setEnabled: (v: boolean) => { enabled = v; },
     emitted: () => emitted,
     closed: () => closed,
@@ -183,6 +193,7 @@ function runningHarness() {
     emitTx: () => {},
     emitTxLost: () => {},
     isLiveWindow: () => true,
+    txMarkerStore: { load: () => [], save: async () => {} } as unknown as DbTxMarkerStore,
   });
   return { w, setEnabled: (v: boolean) => { enabled = v; }, poolsOpened: () => poolsOpened, queries };
 }
@@ -343,6 +354,7 @@ test("exports uses the wiring's driver", async () => {
     dataSources: () => [],
     requestWrite: () => undefined,
     onAgentWrite: () => {},
+    txMarkerStore: { load: () => [], save: async () => {} } as unknown as DbTxMarkerStore,
     exportHost: () => ({ pickSavePath: async (o) => `/tmp/never-written/${o.defaultName}`, reveal: () => {} }),
     openWriter: (p) => ({
       begin: async () => { written.push(p); }, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0,
@@ -401,6 +413,7 @@ test("changes uses the wiring's driver", async () => {
     emitTx: () => {},
     emitTxLost: () => {},
     isLiveWindow: () => true,
+    txMarkerStore: { load: () => [], save: async () => {} } as unknown as DbTxMarkerStore,
   });
   const r = await w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
   assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
@@ -523,6 +536,7 @@ function tunneledHarness(o: { hangSessions?: boolean } = {}) {
     dataSources: () => [AGENT_DS],
     requestWrite: () => undefined,
     onAgentWrite: () => {},
+    txMarkerStore: { load: () => [], save: async () => {} } as unknown as DbTxMarkerStore,
     exportHost: () => ({ pickSavePath: async (p) => `/tmp/never-written/${p.defaultName}`, reveal: () => {} }),
     openWriter: () => ({ begin: async () => {}, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0 }),
     renameExport: async () => {},
@@ -684,6 +698,7 @@ test('the wiring builds the statement history over the given store', async () =>
     emitTx: () => {},
     emitTxLost: () => {},
     isLiveWindow: () => true,
+    txMarkerStore: { load: () => [], save: async () => {} } as unknown as DbTxMarkerStore,
   });
   assert.ok(w.history instanceof DbHistoryService);
   await w.history.append({ dataSourceId: 'ds1', source: 'agent', sessionId: 's', sessionName: 'S', sql: 'SELECT 1', kind: 'read', outcome: 'ok' });
@@ -733,6 +748,7 @@ test('the agent service writes through the wiring: activity and the approval hoo
     emitTx: () => {},
     emitTxLost: () => {},
     isLiveWindow: () => true,
+    txMarkerStore: { load: () => [], save: async () => {} } as unknown as DbTxMarkerStore,
   });
   const r = await w.agent.execute({ sessionId: 's1', name: 'S' }, 'p1', 'DELETE FROM t');
   assert.equal(r.kind, 'ok');
@@ -877,4 +893,79 @@ test('wiring: openTransactions keeps a transaction it cannot name, under a place
   h.w.consoles.openTransactions = () => [{ tabId, dataSourceId: 'gone', since: 1 }];
   assert.deepEqual(h.w.openTransactions(), [{ dataSourceName: UNKNOWN_DATA_SOURCE, windowId: null }]);
   assert.equal(UNKNOWN_DATA_SOURCE, 'a data source');
+});
+
+// ---- crash markers: dbtx.json (Task 14) ----
+
+/** Lets the wiring's chained marker writes land. */
+const settle = () => new Promise<void>((r) => setImmediate(r));
+
+test('wiring: an open transaction writes a marker; its commit removes it', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  txDeps(h).onTxState(tabId, OPEN);
+  await settle();
+  assert.deepEqual(h.markers(), [{ tabId, dataSourceName: 'One', since: 1000 }]);
+  // Another open state of the same transaction (a mode change) writes nothing new.
+  const saves = h.markerSaves.length;
+  txDeps(h).onTxState(tabId, { ...OPEN, manual: true, seq: 2 });
+  await settle();
+  assert.equal(h.markerSaves.length, saves);
+  txDeps(h).onTxState(tabId, { ...CLOSED, seq: 3 });
+  await settle();
+  assert.deepEqual(h.markers(), []);
+});
+
+test('wiring: a lost transaction removes its marker', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  txDeps(h).onTxState(tabId, OPEN);
+  await settle();
+  txDeps(h).onTxLost(tabId, 'ds1');
+  await settle();
+  assert.deepEqual(h.markers(), []);
+  assert.equal(h.txLost.length, 1);
+});
+
+test('wiring: a marker for a source it cannot name keeps the placeholder', async () => {
+  const h = harness();
+  h.sources.delete('ds1');
+  const tabId = 'orphan-tab';
+  txDeps(h).onTxState(tabId, OPEN);
+  await settle();
+  assert.deepEqual(h.markers(), [{ tabId, dataSourceName: UNKNOWN_DATA_SOURCE, since: 1000 }]);
+});
+
+test('wiring: quit and beta off clear the markers, even when the consoles never report their close', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoles.closeAll = async () => {};
+  txDeps(h).onTxState(tabId, OPEN);
+  await settle();
+  await h.w.quit();
+  assert.deepEqual(h.markers(), []);
+  txDeps(h).onTxState(tabId, OPEN);
+  await settle();
+  assert.equal(h.markers().length, 1);
+  h.setEnabled(false);
+  await h.w.applyBeta();
+  assert.deepEqual(h.markers(), []);
+});
+
+test('wiring: markers left by a crash come back once from takeLostAtStartup, and the file is cleared', async () => {
+  const h = harness([
+    { tabId: 't1', dataSourceName: 'Shop', since: 1 },
+    { tabId: 't2', dataSourceName: 'Prod', since: 2 },
+  ]);
+  await settle();
+  assert.deepEqual(h.markers(), []);
+  assert.deepEqual(h.w.takeLostAtStartup(), ['Shop', 'Prod']);
+  assert.deepEqual(h.w.takeLostAtStartup(), []);
+});
+
+test('wiring: a clean start writes nothing and has nothing lost', async () => {
+  const h = harness();
+  await settle();
+  assert.deepEqual(h.markerSaves, []);
+  assert.deepEqual(h.w.takeLostAtStartup(), []);
 });

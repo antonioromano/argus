@@ -2,6 +2,7 @@ import type { DataSource, DbAgentActivity, DbTxEvent, DbTxLost, DbTxState, DbWri
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import type { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
+import type { DbTxMarker, DbTxMarkerStore } from '../../persistence/DbTxMarkerStore.js';
 import { ConnectionManager } from './ConnectionManager.js';
 import { DbTabService } from './DbTabService.js';
 import { ConsoleService } from './ConsoleService.js';
@@ -50,6 +51,8 @@ export interface DbWiringDeps {
   emitTxLost: (e: DbTxLost) => void;
   /** Is this an open Argus window? A console owned by a closed one reports its loss to the main window (`windowId: null`). */
   isLiveWindow: (windowId: string) => boolean;
+  /** `dbtx.json`: a marker per open console transaction, so the next launch can report what a crash lost. */
+  txMarkerStore: DbTxMarkerStore;
   /** The save dialog and Reveal in Finder, injected by Electron main (`setDbExportHost`); undefined → 501. */
   exportHost?: () => DbExportHost | undefined;
   /** Tests only: the export file writer. */
@@ -105,6 +108,11 @@ export function createDbWiring(deps: DbWiringDeps): {
    * and owning window (null when unowned or the window is gone, F10). Empty while the beta is off (F16).
    */
   openTransactions: () => { dataSourceName: string; windowId: string | null }[];
+  /**
+   * The data source names of the transactions the last run left open (a crash or a kill: MySQL
+   * rolled them back). Returned once, then always empty, so each is reported once.
+   */
+  takeLostAtStartup: () => string[];
 } {
   const changed = () => { if (deps.isEnabled()) deps.emitChanged(); };
   // A tunnel whose one reconnect failed leaves its holders with errors until they close: close
@@ -138,18 +146,50 @@ export function createDbWiring(deps: DbWiringDeps): {
    * right after the state change).
    */
   const txOpenedOn = new Map<string, { dataSourceName?: string; windowId?: string }>();
+  /**
+   * Crash markers (`dbtx.json`): one per open console transaction, added when it opens and
+   * removed when it closes by any path. A clean quit or beta off clears them, so only markers a
+   * crash (or a kill) left behind survive to the next launch. Writes are chained, so the file
+   * always ends at the latest set.
+   */
+  const lostAtStartup = deps.txMarkerStore.load().map((m) => m.dataSourceName);
+  const markers = new Map<string, DbTxMarker>();
+  let markerWrites: Promise<void> = Promise.resolve();
+  const saveMarkers = (): Promise<void> => {
+    const snapshot = [...markers.values()];
+    markerWrites = markerWrites
+      .then(() => deps.txMarkerStore.save(snapshot))
+      .catch((err) => { console.warn('[db] saving the transaction markers failed:', err); });
+    return markerWrites;
+  };
+  const clearMarkers = (): Promise<void> => {
+    markers.clear();
+    return saveMarkers();
+  };
+  const dropMarker = (tabId: string): void => {
+    if (markers.delete(tabId)) void saveMarkers();
+  };
+  // The leftovers are kept in memory (takeLostAtStartup) and the file is cleared at once.
+  if (lostAtStartup.length > 0) void saveMarkers();
   const onTxState = (tabId: string, state: DbTxState): void => {
     if (state.open) {
       const tab = tabOf(tabId);
       const name = tab ? deps.dataSource(tab.dataSourceId)?.name : undefined;
       const prev = txOpenedOn.get(tabId);
-      txOpenedOn.set(tabId, { dataSourceName: name ?? prev?.dataSourceName, windowId: consoleText.ownerOf(tabId) ?? prev?.windowId });
+      const opened = { dataSourceName: name ?? prev?.dataSourceName, windowId: consoleText.ownerOf(tabId) ?? prev?.windowId };
+      txOpenedOn.set(tabId, opened);
+      if (!markers.has(tabId)) {
+        markers.set(tabId, { tabId, dataSourceName: opened.dataSourceName ?? UNKNOWN_DATA_SOURCE, since: state.since ?? Date.now() });
+        void saveMarkers();
+      }
     } else {
+      dropMarker(tabId);
       queueMicrotask(() => { if (!consoles.txState(tabId).open) txOpenedOn.delete(tabId); });
     }
     if (deps.isEnabled()) deps.emitTx({ tabId, state });
   };
   const onTxLost = (tabId: string, dataSourceId: string): void => {
+    dropMarker(tabId);
     const opened = txOpenedOn.get(tabId);
     txOpenedOn.delete(tabId);
     if (!deps.isEnabled()) return;
@@ -237,8 +277,10 @@ export function createDbWiring(deps: DbWiringDeps): {
   ]);
   const closePools = logged('connections', () => connections.closeAll());
   const closeTunnels = logged('tunnels', () => tunnels.closeAll());
+  // A quiet close is an orderly rollback, not a crash: whatever the consoles reported, no marker stays.
   const closeAll = async (): Promise<void> => {
     await stopAll();
+    await clearMarkers();
     await closePools();
     await closeTunnels();
   };
@@ -270,7 +312,8 @@ export function createDbWiring(deps: DbWiringDeps): {
       }, deadlineMs);
       timer.unref?.();
     });
-    await Promise.race([stopAll().then(final), deadline]);
+    // The markers go first: quit asked already, and a stop that outlives the deadline must not leave one.
+    await Promise.race([Promise.all([clearMarkers(), stopAll().then(final)]), deadline]);
     clearTimeout(timer);
   };
   const applyBeta = async (): Promise<void> => {
@@ -289,5 +332,9 @@ export function createDbWiring(deps: DbWiringDeps): {
     }
     return out;
   };
-  return { connections, tabs, consoleText, history, consoles, exports, changes, agent, tunnels, applyBeta, closeAll, quit, notifyChanged: changed, openTransactions };
+  const takeLostAtStartup = (): string[] => lostAtStartup.splice(0);
+  return {
+    connections, tabs, consoleText, history, consoles, exports, changes, agent, tunnels, applyBeta, closeAll, quit,
+    notifyChanged: changed, openTransactions, takeLostAtStartup,
+  };
 }

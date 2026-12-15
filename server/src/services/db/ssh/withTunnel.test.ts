@@ -6,6 +6,7 @@ import type {
   DbConnection, DbConnectOptions, DbDriver, DbPool, DbSession, DbSessionInit, DbSshTarget,
 } from '../drivers/types.js';
 import type { DbTabStore } from '../../../persistence/DbTabStore.js';
+import type { DbTxMarkerStore } from '../../../persistence/DbTxMarkerStore.js';
 import type { DbConsoleStore } from '../../../persistence/DbConsoleStore.js';
 import { createDbWiring } from '../dbWiring.js';
 import type { TunnelLease } from './TunnelManager.js';
@@ -199,6 +200,7 @@ test('the kill path is tunneled (through the wiring\'s own TunnelManager)', asyn
     emitTx: () => {},
     emitTxLost: () => {},
     isLiveWindow: () => true,
+    txMarkerStore: { load: () => [], save: async () => {} } as unknown as DbTxMarkerStore,
   });
   // The console's kill, as ConsoleService calls it: over connections.use → the metadata pool.
   const deps = (w.consoles as unknown as { deps: { kill: (id: string, t: number, mayOpen: boolean) => Promise<void> } }).deps;

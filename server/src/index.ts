@@ -43,6 +43,7 @@ import type { DbExportHost } from './services/db/export/ExportService.js';
 import { connectOptionsFor, sshTargetFor } from './services/db/connectOptions.js';
 import { DbTabStore } from './persistence/DbTabStore.js';
 import { DbConsoleStore } from './persistence/DbConsoleStore.js';
+import { DbTxMarkerStore } from './persistence/DbTxMarkerStore.js';
 import { DbHistoryStore } from './persistence/DbHistoryStore.js';
 import { DB_LOCAL_ROOM } from './socket/rooms.js';
 import { createActivityRoutes } from './routes/activity.js';
@@ -637,6 +638,8 @@ const dbWiring = createDbWiring({
   emitTx: (e) => { if (isDatabaseEnabled()) io.to(DB_LOCAL_ROOM).emit('db:tx', e); },
   emitTxLost: (e) => { if (isDatabaseEnabled()) io.to(DB_LOCAL_ROOM).emit('db:tx-lost', e); },
   isLiveWindow: (id) => windowRegistry.getState().windows.some((w) => w.id === id),
+  // Open console transactions (tab id, source name, since: no SQL); leftovers at startup were lost to a crash.
+  txMarkerStore: new DbTxMarkerStore(path.join(dataDir, 'dbtx.json')),
 });
 app.use('/api/databases', createDatabaseRoutes({
   isEnabled: isDatabaseEnabled,
@@ -652,6 +655,7 @@ app.use('/api/databases', createDatabaseRoutes({
   agent: dbWiring.agent,
   tunnels: dbWiring.tunnels,
   history: dbWiring.history,
+  takeLostAtStartup: dbWiring.takeLostAtStartup,
   onDataSourcesChanged: dbWiring.notifyChanged,
 }));
 // Pass the mutable options object directly so the filesystem route reads the current

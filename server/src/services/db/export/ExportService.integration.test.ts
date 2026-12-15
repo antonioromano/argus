@@ -10,6 +10,7 @@ import type { DbExportRequest, DbExportStatus, DbResultEvent, DbTab } from '@arg
 import { mysqlDriver } from '../drivers/mysql.js';
 import { createDbWiring } from '../dbWiring.js';
 import type { DbTabStore } from '../../../persistence/DbTabStore.js';
+import type { DbTxMarkerStore } from '../../../persistence/DbTxMarkerStore.js';
 import type { DbConsoleStore } from '../../../persistence/DbConsoleStore.js';
 
 /** Opt-in: a throwaway MySQL 8 server, e.g. mysql://root:<pw>@127.0.0.1:33306/db. */
@@ -60,6 +61,7 @@ test('export integration: whole result streams with bounded memory, XLSX cut, ro
     emitTx: () => {},
     emitTxLost: () => {},
     isLiveWindow: () => true,
+    txMarkerStore: { load: () => [], save: async () => {} } as unknown as DbTxMarkerStore,
   });
 
   /** Runs a tab (table tab, or console statements) and waits for its end. */

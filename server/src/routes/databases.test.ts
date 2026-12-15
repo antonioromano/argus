@@ -194,6 +194,8 @@ let agentCloses: string[] = [];
 let changesAnswer: () => Promise<ChangesetOutcome> = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
 
 // Statement history: a real DbHistoryService over an in-memory store; removals are recorded.
+/** Names the wiring's takeLostAtStartup hands out once (markers a crash left). */
+let lostAtStartup: string[] = [];
 let historyDisk: DbHistoryEntry[] = [];
 let historyRemovals: string[] = [];
 let historyHits = 0;
@@ -290,6 +292,7 @@ before(async () => {
       removeForDataSource: async (id) => { historyRemovals.push(id); await historySvc.removeForDataSource(id); },
       prune: (ids) => historySvc.prune(ids),
     },
+    takeLostAtStartup: () => { const names = lostAtStartup; lostAtStartup = []; return names; },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
   }));
@@ -314,6 +317,7 @@ beforeEach(async () => {
   exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = []; exportFail = null;
   exportStatement = { dataSourceId: 'abc', sql: 'SELECT n FROM app.t', params: [] };
   changeCalls = []; changeCloses = []; agentCloses = [];
+  lostAtStartup = [];
   historyDisk = []; historyRemovals = []; historyHits = 0; historySvc = newHistory();
   changesAnswer = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
 });
@@ -899,6 +903,14 @@ test('GET /workspace carries the transaction state of listed console tabs only',
   // A table tab and a tab that is gone are never listed.
   consoleTx = { [c.id]: open, [t.id]: closed, ghost: closed };
   assert.deepEqual((await (await call('GET', '/workspace')).json()).transactions, { [c.id]: open });
+});
+
+test('GET /workspace: the first load carries the transactions a crash lost, the next one does not', async () => {
+  lostAtStartup = ['Shop', 'Prod'];
+  const first = await (await call('GET', '/workspace')).json();
+  assert.deepEqual(first.lostTransactions, ['Shop', 'Prod']);
+  const second = await (await call('GET', '/workspace')).json();
+  assert.equal('lostTransactions' in second, false);
 });
 
 test('GET /workspace drops console text and owners of tabs that are gone', async () => {

@@ -628,6 +628,22 @@ describe('useDatabasesUi', () => {
       expect(mocks.pushToast.mock.calls.filter(([, tone]) => tone === 'warn'))
         .toEqual([['The transaction on Shop was rolled back because the connection closed.', 'warn']]);
     });
+
+    it('toasts each transaction a crash lost once, from the workspace load that carries them', async () => {
+      mocks.workspace.mockResolvedValue({ ...ws([]), lostTransactions: ['Shop', 'Prod'] });
+      await mount();
+      const warns = () => mocks.pushToast.mock.calls.filter(([, tone]) => tone === 'warn');
+      expect(warns()).toEqual([
+        ['The transaction on Shop was rolled back because the connection closed.', 'warn'],
+        ['The transaction on Prod was rolled back because the connection closed.', 'warn'],
+      ]);
+      // The server hands them out once; later loads (and re-renders) toast nothing more.
+      mocks.workspace.mockResolvedValue(ws([]));
+      await act(async () => { socket.fire('db:changed'); });
+      await flush();
+      await mount();
+      expect(warns()).toHaveLength(2);
+    });
   });
 
   it('unmounting removes the db:result listener', async () => {

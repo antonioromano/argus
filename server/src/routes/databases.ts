@@ -50,6 +50,8 @@ export interface DatabaseRouteDeps {
   tunnels: Pick<TunnelManager, 'detach'>;
   /** Agent statement history: read per source, removed with its source, pruned of sources that are gone. */
   history: Pick<DbHistoryService, 'ready' | 'list' | 'removeForDataSource' | 'prune'>;
+  /** Data source names of the transactions a crash lost (the wiring's): handed out once, then empty. */
+  takeLostAtStartup: () => string[];
   /** Defaults to `services/db/introspect`; tests pass fakes. */
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   /** After a successful create / update / delete; production wires the gated `db:changed`. */
@@ -186,7 +188,7 @@ export function sameTarget(a: DataSource, b: DataSource): boolean {
  */
 export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   const router = Router();
-  const { service, connections, tabs, consoleText, consoles, exports, changes, agent, tunnels, history } = deps;
+  const { service, connections, tabs, consoleText, consoles, exports, changes, agent, tunnels, history, takeLostAtStartup } = deps;
   // Consoles, exports, changesets and agent statements stop first, so their KILL QUERY still finds the pool open (it never
   // reopens one on a close path); then the pool closes, and its SSH tunnels last (G5). A dropped socket
   // is the backstop. An edit that changes `connectTimeoutMs` lands here too (needsReconnect compares
@@ -280,6 +282,9 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       owners: Object.fromEntries(Object.entries(consoleText.owners()).filter(([tabId]) => consoleIds.has(tabId))),
       transactions: Object.fromEntries(Object.entries(consoles.transactions()).filter(([tabId]) => consoleIds.has(tabId))),
     };
+    // Taken last, once the response can no longer fail: the first workspace load after a crash carries them.
+    const lost = takeLostAtStartup();
+    if (lost.length > 0) body.lostTransactions = lost;
     res.json(body);
   }));
 

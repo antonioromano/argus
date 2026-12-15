@@ -22,7 +22,7 @@ import { DatabaseSurface, DatabaseSurfaceError, DatabaseSurfaceLoading } from '.
 import type { EditStore } from './editStore.js';
 import { DbRunRegistry } from './runStore.js';
 import { SchemaTreeStore } from './schemaTreeStore.js';
-import { DbTxRegistry, useTx } from './txStore.js';
+import { DbTxRegistry, txLostMessage, useTx } from './txStore.js';
 import { useDbSurface } from './useDbSurface.js';
 import { BETA_OFF_MESSAGE, CLOSE_TAB_MESSAGE, DISCONNECT_MESSAGE, RECONNECT_MESSAGE, useDiscardGuard } from './useDiscardGuard.js';
 import { saveReconnects } from './dataSourceForm.js';
@@ -271,6 +271,14 @@ export function useDatabasesUi(
     };
   }, [enabled, socket, windowId]);
   useEffect(() => { txRegistry?.seed(transactions); }, [txRegistry, transactions]);
+  // Transactions a crash lost: the server hands them to one workspace load only; each list is toasted once.
+  const { lostTransactions } = ws;
+  const toastedLost = useRef<string[] | undefined>(undefined);
+  useEffect(() => {
+    if (!lostTransactions || toastedLost.current === lostTransactions) return;
+    toastedLost.current = lostTransactions;
+    for (const name of lostTransactions) pushToast(txLostMessage(name), 'warn');
+  }, [lostTransactions]);
 
   // Tabs with unsaved grid changes (dots in the strip and the sidebar).
   const subscribePending = useCallback((fn: () => void) => registry?.subscribePending(fn) ?? (() => {}), [registry]);
