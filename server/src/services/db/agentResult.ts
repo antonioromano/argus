@@ -25,7 +25,7 @@ const DEFAULT_CAPS: AgentResultCaps = {
 };
 
 /** Backslash, tab, newline and carriage return as `\\`, `\t`, `\n`, `\r`: one TSV line per row. */
-function escapeTsv(s: string): string {
+export function escapeTsv(s: string): string {
   return s.replace(/[\\\t\n\r]/g, (ch) => (ch === '\\' ? '\\\\' : ch === '\t' ? '\\t' : ch === '\n' ? '\\n' : '\\r'));
 }
 
