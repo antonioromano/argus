@@ -1,6 +1,6 @@
 import type { Socket } from 'socket.io-client';
 import type {
-  ClientToServerEvents, DbCell, DbResultColumn, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTableQuery, ServerToClientEvents,
+  ClientToServerEvents, DbCell, DbNotEditable, DbResultColumn, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTableQuery, ServerToClientEvents,
 } from '@argus/shared';
 import { EditStore } from './editStore.js';
 import { pendingCount } from './editModel.js';
@@ -39,6 +39,8 @@ export interface StatementResult {
   sql: string;
   status: 'running' | 'rows' | 'ok' | 'error';
   columns: DbResultColumn[];
+  /** The server says the rows can't be edited (a set operation), whatever the columns say. */
+  notEditable?: DbNotEditable;
   rows: DbCell[][];
   hasMore: boolean;
   loadingMore: boolean;
@@ -116,7 +118,9 @@ export function applyResultEvent(s: RunState, e: DbResultEvent): RunState {
     case 'columns':
       return {
         ...s,
-        results: update(s.results, index, (r) => (r && (r.loadingMore || r.rows.length > 0) ? r : { ...blank(index, e.sql), columns: e.columns })),
+        results: update(s.results, index, (r) => (r && (r.loadingMore || r.rows.length > 0) ? r : {
+          ...blank(index, e.sql), columns: e.columns, ...(e.notEditable ? { notEditable: e.notEditable } : {}),
+        })),
       };
     case 'rows':
       return {

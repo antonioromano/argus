@@ -139,8 +139,9 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
   const { columns, rows } = result;
   const dsId = dataSource.id;
   const src = useMemo(() => sourceTable(columns), [columns]);
-  // Read-only and multi-table results need no detail: the reason doesn't depend on it.
-  const wantDetail = store !== null && result.status === 'rows' && !dataSource.readOnly && src !== null;
+  // Read-only, set-operation and multi-table results need no detail: the reason doesn't depend on it.
+  const { notEditable } = result;
+  const wantDetail = store !== null && result.status === 'rows' && !dataSource.readOnly && !notEditable && src !== null;
   const detailKey = src ? `${dsId}\u0000${src.schema}\u0000${src.table}` : '';
 
   const [load, setLoad] = useState<DetailLoad | null>(null);
@@ -162,10 +163,10 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
 
   const editability = useMemo((): Editability | null => {
     if (store === null || result.status !== 'rows') return null;
-    if (!wantDetail) return resultEditability(columns, null, dataSource, src ?? { schema: '', table: '' });
+    if (!wantDetail) return resultEditability(columns, null, dataSource, src ?? { schema: '', table: '' }, notEditable);
     if (current?.status !== 'ready') return null;
-    return resultEditability(columns, current.detail, dataSource, src!);
-  }, [store, result.status, wantDetail, columns, current, dataSource, src]);
+    return resultEditability(columns, current.detail, dataSource, src!, notEditable);
+  }, [store, result.status, wantDetail, columns, current, dataSource, src, notEditable]);
   const e: Editable | null = editability?.editable ? editability : null;
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);

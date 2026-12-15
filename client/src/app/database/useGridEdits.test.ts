@@ -94,6 +94,13 @@ describe('useGridEdits', () => {
     expect(mocks.describe).toHaveBeenCalledTimes(1);
   });
 
+  it('a set-operation result is read-only without asking for the table', async () => {
+    await mount({ result: result({ sql: 'SELECT * FROM t UNION SELECT * FROM u', notEditable: 'set-operation' }) });
+    expect(mocks.describe).not.toHaveBeenCalled();
+    expect(box.cur.editability).toEqual({ editable: false, reason: 'Read-only: rows from a UNION, INTERSECT or EXCEPT can’t be edited.' });
+    expect(box.cur.grid).toBeUndefined();
+  });
+
   it('a non-prod Submit sends the changeset; applied saves, toasts and reloads', async () => {
     const onSaved = vi.fn();
     const store = new EditStore(onSaved);

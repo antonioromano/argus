@@ -48,6 +48,15 @@ describe('resultEditability: reasons, in order', () => {
   it('read-only data source first', () => {
     expect(reason(resultEditability(cols, null, { readOnly: true }))).toBe('Read-only: this data source is read-only.');
   });
+  it('rows of a set operation (the server says so), whatever table the columns name', () => {
+    const cols2 = [col('id', { primaryKey: true }), col('name')];
+    expect(reason(editabilityOf(cols2, users, rw, { schema: 'app', table: 'users' }, 'set-operation')))
+      .toBe('Read-only: rows from a UNION, INTERSECT or EXCEPT can’t be edited.');
+    // After the data source's own reason, before the rest.
+    expect(reason(editabilityOf(cols2, users, { readOnly: true }, { schema: 'app', table: 'users' }, 'set-operation')))
+      .toBe('Read-only: this data source is read-only.');
+    expect(editabilityOf(cols2, users, rw, { schema: 'app', table: 'users' }).editable).toBe(true);
+  });
   it('not a single table', () => {
     expect(reason(resultEditability([expr('n')], users, rw))).toBe('Read-only: this result doesn’t come from a single table.');
     const join = [col('id'), col('title', { table: 'posts', tableAlias: 'posts' })];

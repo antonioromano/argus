@@ -29,6 +29,15 @@ describe('applyResultEvent', () => {
     expect(d.running).toBe(true);
   });
 
+  it('keeps the server’s notEditable on the result', () => {
+    const s = reduce(running(), [
+      { runId: 'r1', index: 0, type: 'columns', sql: 'SELECT a UNION SELECT b', columns: [col('a')], notEditable: 'set-operation' },
+      { runId: 'r1', index: 1, type: 'columns', sql: 'SELECT a', columns: [col('a')] },
+    ]);
+    expect(s.results[0].notEditable).toBe('set-operation');
+    expect(s.results[1].notEditable).toBeUndefined();
+  });
+
   it('keeps cell shapes as the server encoded them (NULL, long text, binary hex)', () => {
     const cells: DbCell[] = [null, { kind: 'text', preview: 'abc', bytes: 70000, truncated: true }, { kind: 'binary', preview: '01', bytes: 1, truncated: false }, '12', 3];
     const s = reduce(running(), [

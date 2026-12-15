@@ -1,4 +1,4 @@
-import type { DataSourceView, DbResultColumn, DbTableDetail } from '@argus/shared';
+import type { DataSourceView, DbNotEditable, DbResultColumn, DbTableDetail } from '@argus/shared';
 
 /**
  * Databases beta (Plan 4): may a result's cells be edited, and how each maps to its table.
@@ -59,8 +59,12 @@ export function resultEditability(
   columns: DbResultColumn[], detail: DbTableDetail | null, ds: Pick<DataSourceView, 'readOnly'>,
   /** The table `detail` describes: a detail of any other table counts as missing. */
   describes: { schema: string; table: string },
+  /** The server's word that the rows can't be edited (DbResultEvent `columns`), whatever the columns say. */
+  notEditable?: DbNotEditable,
 ): Editability {
   if (ds.readOnly) return readOnly('this data source is read-only.');
+  // A set operation may mix rows of other tables under the first one's column metadata.
+  if (notEditable === 'set-operation') return readOnly('rows from a UNION, INTERSECT or EXCEPT can’t be edited.');
   const src = sourceTable(columns);
   if (!src) return readOnly('this result doesn’t come from a single table.');
   const otherTable = describes.schema !== src.schema || describes.table !== src.table;
