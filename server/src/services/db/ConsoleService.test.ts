@@ -764,6 +764,50 @@ test('a session that cannot be killed by id is reopened after the 501 stop destr
   assert.deepEqual(s2.events.map((e) => e.type), ['columns', 'rows', 'done', 'end']);
 });
 
+test('I1: a read past 500 rows on a session that cannot be killed (RDS Proxy) drains: the open transaction survives', async () => {
+  const h = setup({ canKill: false });
+  await runOn(h, ['BEGIN']);
+  const s = await runOn(h, ['SELECT BIG']);
+  assert.equal(h.sessions[0].sawFalse, false, 'never refused a row (the proxy session would be destroyed)');
+  assert.equal(rowsOf(s.events).flatMap((r) => r.values).length, 500);
+  const done = s.events.find((e) => e.type === 'done');
+  assert.ok(done?.type === 'done' && done.hasMore === true && done.rowCount === 500);
+  assert.equal(h.sessions[0].destroyed, 0);
+  assert.deepEqual(h.lost, []);
+  assert.equal(h.svc.txState('c1').open, true);
+  // Load more drains the same way.
+  const runId = s.events[0].runId;
+  const more = sink();
+  assert.deepEqual(await h.svc.fetchMore({ tabId: 'c1', runId, index: 0 }, more), { ok: true });
+  await until(doneAt(more, 1));
+  const moreDone = more.events.find((e) => e.type === 'done');
+  assert.ok(moreDone?.type === 'done' && moreDone.rowCount === 1000 && moreDone.hasMore === true);
+  assert.equal(h.sessions[0].sawFalse, false);
+  assert.deepEqual(h.lost, []);
+  assert.equal(h.sessions.length, 1);
+});
+
+test('I1: without a transaction, a session that cannot be killed drains too (no reopen)', async () => {
+  const h = setup({ canKill: false });
+  await runOn(h, ['SELECT BIG']);
+  assert.equal(h.sessions[0].sawFalse, false);
+  assert.equal(h.sessions[0].destroyed, 0);
+});
+
+test('I1: a killable session with an open transaction drains past 500 rows too; without one it stops', async () => {
+  const h = setup({ canKill: true });
+  await runOn(h, ['BEGIN']);
+  const s = await runOn(h, ['SELECT BIG']);
+  assert.equal(h.sessions[0].sawFalse, false);
+  const done = s.events.find((e) => e.type === 'done');
+  assert.ok(done?.type === 'done' && done.hasMore === true && done.rowCount === 500);
+  assert.deepEqual(h.lost, []);
+  assert.equal(h.svc.txState('c1').open, true);
+  await runOn(h, ['COMMIT']);
+  await runOn(h, ['SELECT BIG']);
+  assert.equal(h.sessions[0].sawFalse, true, 'no transaction: stopped at 501 as before');
+});
+
 test('a source switched to read-only gets a new READ ONLY session', async () => {
   const h = setup();
   const s = sink();
@@ -1132,9 +1176,14 @@ test('a rejected or stopped statement probes once and uses its flags; a lost ses
   assert.equal(h.svc.txState('c1').open, true);
 
   h.sessions[0].tx.inTransaction = false;
-  await runOn(h, ['SELECT BIG']); // stopped at 501: no flags arrive
-  assert.equal(h.sessions[0].probes, 2);
+  await runOn(h, ['SELECT n']); // flags reported: closed, no probe
+  assert.equal(h.sessions[0].probes, 1);
   assert.equal(h.svc.txState('c1').open, false);
+
+  h.sessions[0].tx.inTransaction = true; // what the stopped statement left behind
+  await runOn(h, ['SELECT BIG']); // stopped at 501 (no transaction open yet): no flags arrive
+  assert.equal(h.sessions[0].probes, 2);
+  assert.equal(h.svc.txState('c1').open, true);
 
   await runOn(h, ['SELECT LOST']);
   assert.equal(h.sessions[0].probes, 2, 'a gone session is not probed');

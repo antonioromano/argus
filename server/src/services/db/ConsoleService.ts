@@ -212,7 +212,8 @@ class OpenError extends Error {}
 /**
  * Runs console and table-tab statements on one dedicated session per tab (never the metadata
  * pool), streaming results to the issuing sink. Enforces read-only and the prod confirmation
- * with the conservative classifier, stops a result at 501 rows, cancels and times out with
+ * with the conservative classifier, stops a result at 501 rows (or drains the rest when a stop
+ * would cost the session or its open transaction), cancels and times out with
  * KILL QUERY on the side connection (or by destroying a session that can't be killed by id),
  * and pages with Load more (reads only, F6).
  */
@@ -869,8 +870,12 @@ export class ConsoleService {
         if (sent >= RESULT_PAGE) {
           hasMore = true;
           // A table page is bounded by LIMIT 501: drop the extra row rather than KILL (which
-          // destroys a session behind RDS Proxy). A console statement is stopped here.
-          return !!p.table;
+          // destroys a session behind RDS Proxy). A console statement is stopped here, unless
+          // stopping would cost the session (no KILL by id: it is destroyed) or the transaction
+          // open on it (a failed KILL destroys it too): then the rest is drained and dropped,
+          // bounded by the console timeout (I1).
+          if (p.table || !session.canKill || entry?.txOpen === true) return true;
+          return false;
         }
         chunks.push(values.map(encodeCell));
         sent++;
