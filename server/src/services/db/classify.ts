@@ -208,32 +208,105 @@ function classifySegment(tokens: Token[]): StatementKind {
   return 'write';
 }
 
-function classifyTokens(tokens: Token[]): StatementKind {
+/** The non-empty `;`-separated statements of `tokens`. */
+function splitStatements(tokens: Token[]): Token[][] {
   const segments: Token[][] = [[]];
   for (const t of tokens) {
     if (t.kind === 'punct' && t.text === ';') segments.push([]);
     else segments[segments.length - 1].push(t);
   }
-  const statements = segments.filter((s) => s.length > 0);
+  return segments.filter((s) => s.length > 0);
+}
+
+function classifyTokens(tokens: Token[]): StatementKind {
+  const statements = splitStatements(tokens);
   if (statements.length === 0) return 'write';
   return statements.every((s) => classifySegment(s) === 'read') ? 'read' : 'write';
 }
 
-/** `read` only when every way MySQL could lex `sql` reads it as a read. */
-export function classifyStatement(sql: string): StatementKind {
+/**
+ * Every way MySQL could lex `sql`: one token list per quote reading and executable-comment
+ * mask that lexes cleanly (a reading that ends inside a quote cannot run and is left out), or
+ * `null` when the statement fails closed (a control byte, or a lexing the tokenizer rejects).
+ * An empty list means no reading lexes cleanly: callers treat that as a doubt too.
+ */
+function cleanLexings(sql: string): Token[][] | null {
   // NUL ends a MySQL comment early; DEL and C1 controls may count as `-- ` whitespace.
-  if (/[\u0000\u007f-\u009f]/.test(sql)) return 'write';
-  let lexed = 0;
+  if (/[\u0000\u007f-\u009f]/.test(sql)) return null;
+  const out: Token[][] = [];
   for (const reading of READINGS) {
     for (let mask = 0; mask < 1 << MAX_EXEC_COMMENTS; mask++) {
       const tokens = lex(sql, reading, mask);
-      if (tokens === 'reject') return 'write';
+      if (tokens === 'reject') return null;
       if (tokens === 'unterminated') continue;
-      lexed++;
-      if (classifyTokens(tokens) === 'write') return 'write';
+      out.push(tokens);
     }
   }
-  return lexed > 0 ? 'read' : 'write';
+  return out;
+}
+
+/** `read` only when every way MySQL could lex `sql` reads it as a read. */
+export function classifyStatement(sql: string): StatementKind {
+  const lexings = cleanLexings(sql);
+  if (lexings === null || lexings.length === 0) return 'write';
+  return lexings.some((tokens) => classifyTokens(tokens) === 'write') ? 'write' : 'read';
+}
+
+/** A savepoint name: one word or one backtick identifier, and nothing after it. */
+function isNameAt(tokens: Token[], at: number): boolean {
+  const t = tokens[at];
+  return at === tokens.length - 1 && (t.kind === 'word' || t.kind === 'ident');
+}
+
+/** `START TRANSACTION` characteristics from `at`: none, or `c {, c}`. */
+function isCharacteristicsAt(tokens: Token[], at: number): boolean {
+  let k = at;
+  if (k === tokens.length) return true;
+  for (;;) {
+    if (isWord(tokens[k], 'READ') && (isWord(tokens[k + 1], 'WRITE') || isWord(tokens[k + 1], 'ONLY'))) k += 2;
+    else if (isWord(tokens[k], 'WITH') && isWord(tokens[k + 1], 'CONSISTENT') && isWord(tokens[k + 2], 'SNAPSHOT')) k += 3;
+    else return false;
+    if (k === tokens.length) return true;
+    const comma = tokens[k];
+    if (!(comma.kind === 'punct' && comma.text === ',')) return false;
+    k++;
+  }
+}
+
+/** One statement of the strict transaction-control grammar, as tokens without `;`. */
+function isTransactionControlSegment(tokens: Token[]): boolean {
+  const n = tokens.length;
+  if (isWord(tokens[0], 'BEGIN')) return n === 1;
+  if (isWord(tokens[0], 'START')) return isWord(tokens[1], 'TRANSACTION') && isCharacteristicsAt(tokens, 2);
+  if (isWord(tokens[0], 'SAVEPOINT')) return isNameAt(tokens, 1);
+  if (isWord(tokens[0], 'RELEASE')) return isWord(tokens[1], 'SAVEPOINT') && isNameAt(tokens, 2);
+  if (isWord(tokens[0], 'ROLLBACK')) {
+    let k = 1;
+    if (isWord(tokens[k], 'WORK')) k++;
+    if (k === n) return true;
+    if (!isWord(tokens[k], 'TO')) return false;
+    k++;
+    if (isWord(tokens[k], 'SAVEPOINT')) k++;
+    return isNameAt(tokens, k);
+  }
+  return false;
+}
+
+/**
+ * Is `sql` exactly one transaction-control statement (BEGIN, START TRANSACTION [READ WRITE |
+ * READ ONLY | WITH CONSISTENT SNAPSHOT, …], ROLLBACK [WORK] [TO [SAVEPOINT] name], SAVEPOINT
+ * name, RELEASE SAVEPOINT name)? These skip the prod confirmation, so every doubt is no: each
+ * clean lexing (the same readings and masks as classifyStatement) must give one non-empty
+ * statement in the grammar, and a statement that fails closed or can't be lexed is not one.
+ * The statement still classifies as `write`, so a read-only source refuses it.
+ */
+export function isTransactionControl(sql: string): boolean {
+  const lexings = cleanLexings(sql);
+  if (lexings === null || lexings.length === 0) return false;
+  return lexings.every((tokens) => {
+    const statements = splitStatements(tokens);
+    return statements.length === 1 && isTransactionControlSegment(statements[0]);
+  });
 }
 
 const SET_OPERATORS = new Set(['UNION', 'INTERSECT', 'EXCEPT']);
@@ -257,18 +330,9 @@ function topLevelSetOperation(tokens: Token[]): boolean {
  * doesn't count. Every doubt (a reading that names one, a statement that can't be lexed) is yes.
  */
 export function hasSetOperation(sql: string): boolean {
-  if (/[\u0000\u007f-\u009f]/.test(sql)) return true;
-  let lexed = 0;
-  for (const reading of READINGS) {
-    for (let mask = 0; mask < 1 << MAX_EXEC_COMMENTS; mask++) {
-      const tokens = lex(sql, reading, mask);
-      if (tokens === 'reject') return true;
-      if (tokens === 'unterminated') continue;
-      lexed++;
-      if (topLevelSetOperation(tokens)) return true;
-    }
-  }
-  return lexed === 0;
+  const lexings = cleanLexings(sql);
+  if (lexings === null || lexings.length === 0) return true;
+  return lexings.some(topLevelSetOperation);
 }
 
 /** Most characters in a MySQL identifier (the renderer's copy in copyFormats.ts is pinned by scripts/check-dep-sync.mjs). */

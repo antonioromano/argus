@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyStatement, hasSetOperation, quoteIdent } from './classify.js';
+import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent } from './classify.js';
 
 type Case = [sql: string, expected: 'read' | 'write'];
 
@@ -306,4 +306,56 @@ test('hasSetOperation: fails closed when the statement can’t be read', () => {
   assert.equal(hasSetOperation("SELECT 'open"), true);
   assert.equal(hasSetOperation('SELECT 1 /*! UNION'), true);
   assert.equal(hasSetOperation('SELECT 1\u0000'), true);
+});
+
+test('isTransactionControl: BEGIN, START TRANSACTION, ROLLBACK and savepoints', () => {
+  for (const sql of [
+    'BEGIN',
+    'begin',
+    'START TRANSACTION',
+    'START TRANSACTION READ ONLY',
+    'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ WRITE',
+    'ROLLBACK',
+    'ROLLBACK WORK',
+    'ROLLBACK TO sp1',
+    'ROLLBACK WORK TO SAVEPOINT `my sp`',
+    'SAVEPOINT sp1',
+    'RELEASE SAVEPOINT sp1',
+    '/* c */ BEGIN -- x',
+    'BEGIN;',
+  ]) {
+    assert.equal(isTransactionControl(sql), true, `${JSON.stringify(sql)} is transaction control`);
+    assert.equal(classifyStatement(sql), 'write', `${JSON.stringify(sql)} stays a write`);
+  }
+});
+
+test('isTransactionControl: anything outside the grammar, or unsure, is not', () => {
+  for (const sql of [
+    'COMMIT',
+    'BEGIN WORK',
+    'BEGIN; DELETE FROM t',
+    'ROLLBACK AND CHAIN',
+    'ROLLBACK RELEASE',
+    'START TRANSACTION READ ONLY READ WRITE',
+    'START TRANSACTION,',
+    'START TRANSACTION READ',
+    'SAVEPOINT',
+    'SAVEPOINT a b',
+    "SAVEPOINT 'a'",
+    'SAVEPOINT a.b',
+    'RELEASE SAVEPOINT',
+    'ROLLBACK TO',
+    'ROLLBACK TO SAVEPOINT',
+    "XA START 'x'",
+    '/*!50000 DELETE FROM t */ BEGIN',
+    '/*!50000 BEGIN */',
+    'BEGIN\u0000',
+    'BEGIN\u0085',
+    "BEGIN 'unterminated",
+    '',
+    ';',
+    'SELECT 1',
+  ]) {
+    assert.equal(isTransactionControl(sql), false, `${JSON.stringify(sql)} is not transaction control`);
+  }
 });

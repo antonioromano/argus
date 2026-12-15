@@ -2,7 +2,7 @@ import type {
   DataSource, DbFetchMoreRequest, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTab, DbTableDetail, DbTableQuery,
 } from '@argus/shared';
 import type { DbConnectOptions, DbDriver, DbRowSink, DbRunOutcome, DbSession } from './drivers/types.js';
-import { classifyStatement, hasSetOperation, quoteIdent } from './classify.js';
+import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent } from './classify.js';
 import { describeDbError } from './connectOptions.js';
 import { withDeadline } from './deadline.js';
 import { ChunkBuffer, encodeCell } from './resultEncoding.js';
@@ -225,8 +225,10 @@ export class ConsoleService {
       if (list.length > MAX_STATEMENTS_PER_RUN) return { ok: false, error: MESSAGES.tooMany };
       const writes = list.filter((s) => classifyStatement(s) === 'write');
       if (writes.length > 0 && ds.readOnly) return { ok: false, error: MESSAGES.readOnly };
-      if (writes.length > 0 && ds.color === 'prod' && req.confirmed !== true) {
-        return { ok: false, confirm: { target: ds.name, statements: writes } };
+      // BEGIN, ROLLBACK and savepoints change no data: prod asks only about the rest.
+      const asks = writes.filter((s) => !isTransactionControl(s));
+      if (asks.length > 0 && ds.color === 'prod' && req.confirmed !== true) {
+        return { ok: false, confirm: { target: ds.name, statements: asks } };
       }
       planned = list.map((sql) => ({ sql, params: [] }));
     } else {

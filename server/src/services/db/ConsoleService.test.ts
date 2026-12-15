@@ -1014,3 +1014,22 @@ test('a set operation marks its result not editable: console statements and tabl
   const uc = u.events.find((e) => e.type === 'columns');
   assert.ok(uc?.type === 'columns' && !('notEditable' in uc));
 });
+
+test('prod: BEGIN, ROLLBACK and savepoints run without asking; COMMIT and writes still ask', async () => {
+  const h = setup();
+  h.sources.get('ds1')!.color = 'prod';
+  const ok = sink();
+  assert.deepEqual(await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r0', statements: ['BEGIN', 'ROLLBACK'] }, ok), { ok: true });
+  await until(ended(ok));
+  const run = (statements: string[]) => h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r', statements }, sink());
+  // Only the statements that need asking are listed.
+  assert.deepEqual(await run(['BEGIN', 'UPDATE t SET a = 1']), {
+    ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1'] },
+  });
+  assert.deepEqual(await run(['COMMIT']), { ok: false, confirm: { target: 'Dev', statements: ['COMMIT'] } });
+  assert.deepEqual(await run(['BEGIN WORK']), { ok: false, confirm: { target: 'Dev', statements: ['BEGIN WORK'] } });
+
+  // Transaction control is still a write for the read-only refusal.
+  h.sources.get('ds1')!.readOnly = true;
+  assert.deepEqual(await run(['BEGIN']), { ok: false, error: MESSAGES.readOnly });
+});
