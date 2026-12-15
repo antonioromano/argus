@@ -1,8 +1,10 @@
+import { randomUUID } from 'crypto';
 import type {
   DataSource, DbFetchMoreRequest, DbResultEvent, DbRunAck, DbRunRequest, DbSimpleAck, DbTab, DbTableDetail, DbTableQuery,
+  DbTxAck, DbTxEndRequest, DbTxModeRequest, DbTxState,
 } from '@argus/shared';
-import type { DbConnectOptions, DbDriver, DbRowSink, DbRunOutcome, DbSession } from './drivers/types.js';
-import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent } from './classify.js';
+import type { DbConnectOptions, DbDriver, DbRowSink, DbRunOutcome, DbSession, DbTxFlags } from './drivers/types.js';
+import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent, startsTransaction } from './classify.js';
 import { describeDbError } from './connectOptions.js';
 import { withDeadline } from './deadline.js';
 import { ChunkBuffer, encodeCell } from './resultEncoding.js';
@@ -27,6 +29,8 @@ export const MESSAGES = {
   cancelled: 'Cancelled.',
   filterWrite: 'The filter can only read data.',
   tableNotFound: 'Table not found.',
+  txReadOnly: 'This data source is read-only, so it has no transactions to manage.',
+  txOpen: 'Commit or roll back the open transaction first.',
 } as const;
 
 /** A table tab's sort column that the table doesn't have. */
@@ -109,6 +113,10 @@ export interface ConsoleServiceDeps {
   idleMs?: number;
   /** Bounds a whole kill, pool acquire included (F10). Defaults to KILL_TIMEOUT_MS; tests shorten it. */
   killTimeoutMs?: number;
+  /** A console tab's transaction state changed (its `seq` bumped). */
+  onTxState?: (tabId: string, state: DbTxState) => void;
+  /** A console session with an open transaction went away (MySQL rolled it back). Not on a quiet close. */
+  onTxLost?: (tabId: string, dataSourceId: string) => void;
 }
 
 type DataSourceLike = Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'>;
@@ -148,6 +156,8 @@ type StopReason = 'cancel' | 'timeout';
 /** A run or a Load more in progress on a tab (at most one per tab). */
 interface Active {
   tabId: string;
+  /** A console tab: its transaction state is tracked. */
+  console: boolean;
   runId: string;
   dataSourceId: string;
   sink: DbResultSink;
@@ -176,7 +186,15 @@ interface SessionEntry {
   password: string | null;
   session: DbSession | null;
   idle: ReturnType<typeof setTimeout> | null;
+  /** The session reported an open transaction (console tabs only); never idle-closed meanwhile. */
+  txOpen: boolean;
+  /** When the statement that opened it started; null while none is open. */
+  txSince: number | null;
 }
+
+/** A run's results go nowhere: Commit, Roll back and mode switches answer through their ack. */
+const NO_SINK: DbResultSink = { emit: () => {} };
+const NO_ROWS: DbRowSink = { columns: () => {}, row: () => true };
 
 /** A user-safe message as an Error (session open failures). */
 class OpenError extends Error {}
@@ -192,6 +210,10 @@ export class ConsoleService {
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly active = new Map<string, Active>();
   private readonly last = new Map<string, LastRun>();
+  /** Console tabs in Manual mode (autocommit off). Outlives the session: a reopen re-applies it. */
+  private readonly manual = new Set<string>();
+  /** Per console tab, bumped on every transaction state change. */
+  private readonly txSeq = new Map<string, number>();
   private nextGen = 1;
   private readonly timeoutMs: number;
   private readonly idleMs: number;
@@ -205,15 +227,9 @@ export class ConsoleService {
 
   /** Resolves once the run is accepted or refused; streaming continues through `sink`. */
   async run(req: DbRunRequest, sink: DbResultSink): Promise<DbRunAck> {
-    const tab = this.deps.tab(req.tabId);
-    if (!tab) return { ok: false, error: MESSAGES.tabNotFound };
-    if (tab.kind === 'console') {
-      const owner = this.deps.ownerOf(tab.id);
-      if (owner !== undefined && owner !== req.windowId) return { ok: false, error: MESSAGES.otherWindow };
-    }
-    if (this.active.has(tab.id)) return { ok: false, error: MESSAGES.busy };
-    const ds = this.deps.dataSource(tab.dataSourceId);
-    if (!ds) return { ok: false, error: MESSAGES.dataSourceNotFound };
+    const target = this.target(req.tabId, req.windowId, false);
+    if ('error' in target) return { ok: false, error: target.error };
+    const { tab, ds } = target;
 
     let planned: Planned[] | null = null;
     let tableRef: { schema: string; table: string; filter: string | undefined } | null = null;
@@ -223,10 +239,15 @@ export class ConsoleService {
         return { ok: false, error: MESSAGES.nothingToRun };
       }
       if (list.length > MAX_STATEMENTS_PER_RUN) return { ok: false, error: MESSAGES.tooMany };
-      const writes = list.filter((s) => classifyStatement(s) === 'write');
-      if (writes.length > 0 && ds.readOnly) return { ok: false, error: MESSAGES.readOnly };
-      // BEGIN, ROLLBACK and savepoints change no data: prod asks only about the rest.
-      const asks = writes.filter((s) => !isTransactionControl(s));
+      const writes = list.map((s) => classifyStatement(s) === 'write');
+      if (writes.some(Boolean) && ds.readOnly) return { ok: false, error: MESSAGES.readOnly };
+      // BEGIN, ROLLBACK and savepoints change no data: prod asks only about the rest. But BEGIN /
+      // START TRANSACTION commit an open transaction first, so they ask like COMMIT when one is
+      // open, or when an earlier write of this run may have opened one.
+      const open = this.sessions.get(tab.id)?.txOpen === true;
+      const asks = list.filter((s, i) => writes[i] && (
+        !isTransactionControl(s) || (startsTransaction(s) && (open || writes.slice(0, i).some(Boolean)))
+      ));
       if (asks.length > 0 && ds.color === 'prod' && req.confirmed !== true) {
         return { ok: false, confirm: { target: ds.name, statements: asks } };
       }
@@ -338,9 +359,71 @@ export class ConsoleService {
     return { dataSourceId: last.dataSourceId, sql: paged.sql, params: [...paged.params], schema };
   }
 
+  /** A console tab's transaction state; with no session, closed in the tab's mode. */
+  txState(tabId: string): DbTxState {
+    const entry = this.sessions.get(tabId);
+    const open = entry?.txOpen === true;
+    return { open, since: open ? entry!.txSince : null, manual: this.manual.has(tabId), seq: this.txSeq.get(tabId) ?? 0 };
+  }
+
+  /** Every console tab with a session or in Manual mode. */
+  transactions(): Record<string, DbTxState> {
+    const out: Record<string, DbTxState> = {};
+    for (const tabId of new Set([...this.sessions.keys(), ...this.manual])) {
+      if (this.deps.tab(tabId)?.kind === 'console') out[tabId] = this.txState(tabId);
+    }
+    return out;
+  }
+
+  openTransactions(): { tabId: string; dataSourceId: string; since: number }[] {
+    const out: { tabId: string; dataSourceId: string; since: number }[] = [];
+    for (const [tabId, e] of this.sessions) if (e.txOpen && e.txSince !== null) out.push({ tabId, dataSourceId: e.dataSourceId, since: e.txSince });
+    return out;
+  }
+
+  /**
+   * Auto / Manual for a console tab. With an open session it runs `SET autocommit = 0|1` there
+   * (held busy like a run); without one it only records the mode for the next open.
+   */
+  async setTxMode(req: DbTxModeRequest): Promise<DbTxAck> {
+    const target = this.target(req.tabId, req.windowId, true);
+    if ('error' in target) return { ok: false, error: target.error };
+    const { tab, ds } = target;
+    if (ds.readOnly) return { ok: false, error: MESSAGES.txReadOnly };
+    const manual = req.manual === true;
+    if (manual === this.manual.has(tab.id)) return { ok: true, state: this.txState(tab.id) };
+    const entry = this.sessions.get(tab.id);
+    if (entry?.txOpen) return { ok: false, error: MESSAGES.txOpen };
+    if (entry?.session?.isOpen()) {
+      // The flags SET returns move the mode (one authority: the session's AUTOCOMMIT).
+      const done = await this.control(tab, ds, entry, entry.session, `SET autocommit = ${manual ? 0 : 1}`);
+      if (!done.ok) return done;
+    } else {
+      this.setManual(tab.id, manual);
+      this.txChanged(tab.id);
+    }
+    return { ok: true, state: this.txState(tab.id) };
+  }
+
+  /** Commit or Roll back the console tab's open transaction. Commit on a prod source asks first. */
+  async endTx(req: DbTxEndRequest): Promise<DbTxAck> {
+    const target = this.target(req.tabId, req.windowId, true);
+    if ('error' in target) return { ok: false, error: target.error };
+    const { tab, ds } = target;
+    const entry = this.sessions.get(tab.id);
+    if (!entry?.txOpen || !entry.session) return { ok: true, state: this.txState(tab.id) };
+    const rollback = req.action === 'rollback';
+    if (!rollback && ds.color === 'prod' && req.confirmed !== true) return { ok: false, confirm: { target: ds.name } };
+    const done = await this.control(tab, ds, entry, entry.session, rollback ? 'ROLLBACK' : 'COMMIT');
+    if (!done.ok) return done;
+    return { ok: true, state: this.txState(tab.id) };
+  }
+
   async closeTab(tabId: string): Promise<void> {
     this.last.delete(tabId);
     await this.closeSession(tabId);
+    this.manual.delete(tabId);
+    this.txSeq.delete(tabId);
   }
 
   async closeForDataSource(dataSourceId: string): Promise<void> {
@@ -350,13 +433,103 @@ export class ConsoleService {
     await Promise.all([...tabs].map((t) => this.closeSession(t)));
   }
 
-  async closeAll(): Promise<void> {
+  /** `quiet` (quit): a transaction lost here is not reported (the quit dialog asked already). */
+  async closeAll(opts: { quiet?: boolean } = {}): Promise<void> {
     const tabs = new Set([...this.sessions.keys(), ...this.active.keys()]);
     this.last.clear();
-    await Promise.all([...tabs].map((t) => this.closeSession(t)));
+    await Promise.all([...tabs].map((t) => this.closeSession(t, opts.quiet === true)));
   }
 
   // ---- internals ----
+
+  /**
+   * The checks every tab action shares (run, mode, Commit / Roll back): the tab exists (a
+   * console when `consoleOnly`), a console's owner is the caller's window, nothing runs on it,
+   * and its data source exists.
+   */
+  private target(tabId: string, windowId: string, consoleOnly: boolean): { tab: DbTab; ds: DataSourceLike } | { error: string } {
+    const tab = this.deps.tab(tabId);
+    if (!tab || (consoleOnly && tab.kind !== 'console')) return { error: MESSAGES.tabNotFound };
+    if (tab.kind === 'console') {
+      const owner = this.deps.ownerOf(tab.id);
+      if (owner !== undefined && owner !== windowId) return { error: MESSAGES.otherWindow };
+    }
+    if (this.active.has(tab.id)) return { error: MESSAGES.busy };
+    const ds = this.deps.dataSource(tab.dataSourceId);
+    if (!ds) return { error: MESSAGES.dataSourceNotFound };
+    return { tab, ds };
+  }
+
+  /**
+   * One transaction statement (SET autocommit, COMMIT, ROLLBACK) on the tab's open session,
+   * held busy like a run, under the console timeout and stop path; never classified.
+   */
+  private async control(tab: DbTab, ds: DataSourceLike, entry: SessionEntry, session: DbSession, sql: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    // A fresh run id: a cancel for some run never matches it; a close still stops it.
+    const active = this.begin(tab, randomUUID(), NO_SINK);
+    active.sinkGone = true;
+    const t0 = Date.now();
+    try {
+      const { outcome, failure } = await this.runOn(active, ds.id, session, sql, [], NO_ROWS);
+      await this.afterRun(active, entry, session, sql, outcome, t0);
+      if (failure !== undefined || !outcome) return { ok: false, error: this.failureMessage(active, failure, entry.password) };
+      return { ok: true };
+    } finally {
+      this.finish(active);
+    }
+  }
+
+  private setManual(tabId: string, manual: boolean): void {
+    if (manual) this.manual.add(tabId);
+    else this.manual.delete(tabId);
+  }
+
+  private txChanged(tabId: string): void {
+    this.txSeq.set(tabId, (this.txSeq.get(tabId) ?? 0) + 1);
+    this.deps.onTxState?.(tabId, this.txState(tabId));
+  }
+
+  /**
+   * After a console statement: the flags it reported, else (failed, stopped) a probe. A probe
+   * that fails or stalls destroys the session (its queued `DO 0` would block the next run);
+   * the caller then drops it, which reports an open transaction as lost.
+   */
+  private async readTx(tabId: string, entry: SessionEntry, session: DbSession, reported: DbTxFlags | null, t0: number): Promise<void> {
+    if (this.sessions.get(tabId) !== entry || entry.session !== session) return;
+    let flags = reported;
+    if (!flags && session.isOpen()) {
+      try {
+        flags = await session.probeTx();
+      } catch {
+        session.destroy();
+        return;
+      }
+    }
+    if (!flags || this.sessions.get(tabId) !== entry || !session.isOpen()) return;
+    const manual = !flags.autocommit;
+    const changed = manual !== this.manual.has(tabId) || flags.inTransaction !== entry.txOpen;
+    // The mode follows the session's AUTOCOMMIT: a typed SET autocommit moves it (and survives a reopen).
+    this.setManual(tabId, manual);
+    if (flags.inTransaction !== entry.txOpen) {
+      entry.txOpen = flags.inTransaction;
+      entry.txSince = flags.inTransaction ? t0 : null;
+    }
+    if (changed) this.txChanged(tabId);
+  }
+
+  /**
+   * The one place a tab forgets a session (drop, close, replace, idle, gone). With a transaction
+   * open MySQL rolls it back: the state closes and, unless quiet, the loss is reported.
+   */
+  private retire(tabId: string, entry: SessionEntry, quiet = false): void {
+    if (this.sessions.get(tabId) === entry) this.sessions.delete(tabId);
+    this.disarm(entry);
+    if (!entry.txOpen) return;
+    entry.txOpen = false;
+    entry.txSince = null;
+    this.txChanged(tabId);
+    if (!quiet) this.deps.onTxLost?.(tabId, entry.dataSourceId);
+  }
 
   /**
    * Only reads are re-run or exported: a write (even a confirmed prod one that returned rows)
@@ -406,7 +579,7 @@ export class ConsoleService {
 
   private begin(tab: DbTab, runId: string, sink: DbResultSink): Active {
     const active: Active = {
-      tabId: tab.id, runId, dataSourceId: tab.dataSourceId, sink, sinkGone: false,
+      tabId: tab.id, console: tab.kind === 'console', runId, dataSourceId: tab.dataSourceId, sink, sinkGone: false,
       stop: null, closing: false, running: null, killing: Promise.resolve(), timer: null,
     };
     this.active.set(tab.id, active);
@@ -508,7 +681,7 @@ export class ConsoleService {
     let password: string | null;
     try {
       // A table tab runs the user's filter: always on a READ ONLY session.
-      ({ session, password } = await this.sessionFor(active.tabId, ds, ds.readOnly || !!p.table));
+      ({ session, password } = await this.sessionFor(active.tabId, ds, ds.readOnly || !!p.table, active.console));
     } catch (err) {
       this.emit(active, { runId, index, type: 'error', message: active.stop ? this.stopMessage(active.stop) : (err as Error).message });
       return null;
@@ -552,36 +725,11 @@ export class ConsoleService {
       },
     };
 
-    active.running = session;
-    active.timer = setTimeout(() => { void this.stop(active, 'timeout'); }, this.timeoutMs);
-    active.timer.unref?.();
-    let outcome: DbRunOutcome | null = null;
-    let failure: unknown;
-    try {
-      outcome = await session.run(p.sql, p.params, sink, (threadId) => this.killQuery(ds.id, threadId, !active.closing));
-    } catch (err) {
-      failure = err;
-    }
-    clearTimeout(active.timer);
-    active.timer = null;
-    active.running = null;
-    await active.killing;
-    // Even a failed one: it may have switched the schema before failing (conservative).
-    if (entry && entry.session === session && changesSession(p.sql)) {
-      entry.epoch++;
-      // Whole export re-runs a later read in the schema it ran in: ask the session which one that is.
-      if (switchesSchema(p.sql)) entry.schema = active.stop ? undefined : await this.currentSchema(session, ds.id, active);
-    }
-    if (!session.isOpen()) this.dropSession(active.tabId, session);
+    const { outcome, failure } = await this.runOn(active, ds.id, session, p.sql, p.params, sink);
+    await this.afterRun(active, entry, session, p.sql, outcome, t0);
 
     if (failure !== undefined || !outcome) {
-      const errno = (failure as { errno?: unknown } | null)?.errno;
-      const message = active.stop
-        ? this.stopMessage(active.stop)
-        : errno === ER_QUERY_TIMEOUT
-          ? timeoutMessage(this.timeoutMs)
-          : describeDbError(failure, password);
-      this.emit(active, { runId, index, type: 'error', message });
+      this.emit(active, { runId, index, type: 'error', message: this.failureMessage(active, failure, password) });
       return null;
     }
     if (outcome.kind === 'ok') {
@@ -598,6 +746,48 @@ export class ConsoleService {
     const rowCount = loaded + sent;
     this.emit(active, { runId, index, type: 'done', rowCount, hasMore, elapsedMs: Date.now() - t0 });
     return { kind: 'rows', rowCount, hasMore, ranOn };
+  }
+
+  /** Runs one statement on `session` under the console timeout; a stop (cancel, timeout, close) kills it. */
+  private async runOn(
+    active: Active, dataSourceId: string, session: DbSession, sql: string, params: unknown[], sink: DbRowSink,
+  ): Promise<{ outcome: DbRunOutcome | null; failure: unknown }> {
+    active.running = session;
+    active.timer = setTimeout(() => { void this.stop(active, 'timeout'); }, this.timeoutMs);
+    active.timer.unref?.();
+    let outcome: DbRunOutcome | null = null;
+    let failure: unknown;
+    try {
+      outcome = await session.run(sql, params, sink, (threadId) => this.killQuery(dataSourceId, threadId, !active.closing));
+    } catch (err) {
+      failure = err;
+    }
+    clearTimeout(active.timer);
+    active.timer = null;
+    active.running = null;
+    await active.killing;
+    return { outcome, failure };
+  }
+
+  /** The session's bookkeeping after a statement: epoch and schema, transaction state, a lost session dropped. */
+  private async afterRun(
+    active: Active, entry: SessionEntry | undefined, session: DbSession, sql: string, outcome: DbRunOutcome | null, t0: number,
+  ): Promise<void> {
+    // Even a failed one: it may have switched the schema before failing (conservative).
+    if (entry && entry.session === session && changesSession(sql)) {
+      entry.epoch++;
+      // Whole export re-runs a later read in the schema it ran in: ask the session which one that is.
+      if (switchesSchema(sql)) entry.schema = active.stop ? undefined : await this.currentSchema(session, active.dataSourceId, active);
+    }
+    if (active.console && entry) await this.readTx(active.tabId, entry, session, outcome?.tx ?? null, t0);
+    // A driver-internal destroy (the kill fallback) fires no onGone: a lost transaction is caught here.
+    if (!session.isOpen()) this.dropSession(active.tabId, session);
+  }
+
+  private failureMessage(active: Active, failure: unknown, password: string | null): string {
+    if (active.stop) return this.stopMessage(active.stop);
+    const errno = (failure as { errno?: unknown } | null)?.errno;
+    return errno === ER_QUERY_TIMEOUT ? timeoutMessage(this.timeoutMs) : describeDbError(failure, password);
   }
 
   /** KILL QUERY on the side connection, bounded as a whole (pool acquire included, F10). */
@@ -628,14 +818,15 @@ export class ConsoleService {
   }
 
   /** The tab's open session, or a new one. Throws OpenError with a user-safe message. */
-  private async sessionFor(tabId: string, ds: DataSourceLike, readOnly: boolean): Promise<{ session: DbSession; password: string | null }> {
+  private async sessionFor(
+    tabId: string, ds: DataSourceLike, readOnly: boolean, isConsole: boolean,
+  ): Promise<{ session: DbSession; password: string | null }> {
     const existing = this.sessions.get(tabId);
     if (existing?.session) {
       if (existing.session.isOpen() && existing.dataSourceId === ds.id && existing.readOnly === readOnly) {
         return { session: existing.session, password: existing.password };
       }
-      this.sessions.delete(tabId);
-      this.disarm(existing);
+      this.retire(tabId, existing);
       void existing.session.close();
     }
 
@@ -646,11 +837,21 @@ export class ConsoleService {
       throw new OpenError(MESSAGES.secretUnavailable);
     }
     if (!opts) throw new OpenError(MESSAGES.dataSourceNotFound);
-    const entry: SessionEntry = { gen: this.nextGen++, dataSourceId: ds.id, readOnly, epoch: 0, schema: null, password: opts.password, session: null, idle: null };
+    const entry: SessionEntry = {
+      gen: this.nextGen++, dataSourceId: ds.id, readOnly, epoch: 0, schema: null, password: opts.password, session: null, idle: null,
+      txOpen: false, txSince: null,
+    };
     this.sessions.set(tabId, entry);
     let session: DbSession;
     try {
-      session = await this.deps.driver.openSession(opts, { maxExecutionMs: this.timeoutMs, readOnly });
+      session = await this.deps.driver.openSession(opts, {
+        maxExecutionMs: this.timeoutMs,
+        readOnly,
+        // A console reopens in the tab's mode; a table tab, and a read-only source (no switch
+        // there), always autocommit.
+        ...(isConsole ? { autocommit: readOnly || !this.manual.has(tabId) } : {}),
+        onGone: () => { if (this.sessions.get(tabId) === entry) this.retire(tabId, entry); },
+      });
     } catch (err) {
       if (this.sessions.get(tabId) === entry) this.sessions.delete(tabId);
       throw new OpenError(describeDbError(err, opts.password));
@@ -667,20 +868,14 @@ export class ConsoleService {
   /** Forgets and destroys a session that is gone or can no longer be trusted. */
   private dropSession(tabId: string, session: DbSession): void {
     const entry = this.sessions.get(tabId);
-    if (entry?.session === session) {
-      this.sessions.delete(tabId);
-      this.disarm(entry);
-    }
+    if (entry?.session === session) this.retire(tabId, entry);
     session.destroy();
   }
 
   /** Stops what runs on the tab, then closes its session (or abandons its pending open). */
-  private async closeSession(tabId: string): Promise<void> {
+  private async closeSession(tabId: string, quiet = false): Promise<void> {
     const entry = this.sessions.get(tabId);
-    if (entry) {
-      this.sessions.delete(tabId);
-      this.disarm(entry);
-    }
+    if (entry) this.retire(tabId, entry, quiet);
     const active = this.active.get(tabId);
     if (active) {
       active.closing = true;
@@ -691,10 +886,11 @@ export class ConsoleService {
 
   private arm(tabId: string, entry: SessionEntry): void {
     this.disarm(entry);
-    if (!entry.session || this.active.has(tabId)) return;
+    // Never while its transaction is open: closing would roll it back.
+    if (!entry.session || this.active.has(tabId) || entry.txOpen) return;
     const timer = setTimeout(() => {
-      if (this.sessions.get(tabId) !== entry || this.active.has(tabId)) return;
-      this.sessions.delete(tabId);
+      if (this.sessions.get(tabId) !== entry || this.active.has(tabId) || entry.txOpen) return;
+      this.retire(tabId, entry);
       void entry.session?.close();
     }, this.idleMs);
     timer.unref?.();

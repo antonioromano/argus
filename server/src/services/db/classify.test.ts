@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent } from './classify.js';
+import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent, startsTransaction } from './classify.js';
 
 type Case = [sql: string, expected: 'read' | 'write'];
 
@@ -349,6 +349,7 @@ test('isTransactionControl: anything outside the grammar, or unsure, is not', ()
     "XA START 'x'",
     '/*!50000 DELETE FROM t */ BEGIN',
     '/*!50000 BEGIN */',
+    'BEGIN /*!50000 ; DELETE FROM t */',
     'BEGIN\u0000',
     'BEGIN\u0085',
     "BEGIN 'unterminated",
@@ -357,5 +358,14 @@ test('isTransactionControl: anything outside the grammar, or unsure, is not', ()
     'SELECT 1',
   ]) {
     assert.equal(isTransactionControl(sql), false, `${JSON.stringify(sql)} is not transaction control`);
+  }
+});
+
+test('startsTransaction: BEGIN and START TRANSACTION, not ROLLBACK or savepoints; unsure is yes', () => {
+  for (const sql of ['BEGIN', 'begin;', '/* c */ START TRANSACTION READ ONLY', 'START TRANSACTION', 'BEGIN\u0000']) {
+    assert.equal(startsTransaction(sql), true, `${JSON.stringify(sql)} starts a transaction`);
+  }
+  for (const sql of ['ROLLBACK', 'ROLLBACK TO sp', 'SAVEPOINT sp', 'RELEASE SAVEPOINT sp', '/* BEGIN */ ROLLBACK', "ROLLBACK -- BEGIN"]) {
+    assert.equal(startsTransaction(sql), false, `${JSON.stringify(sql)} does not start one`);
   }
 });

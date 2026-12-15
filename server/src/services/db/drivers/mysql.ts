@@ -194,9 +194,10 @@ function connectionGone(message: string): Error {
  * JS Date (zone shift, 'Invalid Date' for zero dates) or a rounded number. utf8mb4 is pinned
  * (the statement classifier assumes it). Init: the console's `max_execution_time` (MariaDB's
  * unknown-variable error is ignored), `SET autocommit = 0` for a manual-transaction console,
- * READ ONLY when asked, then `SELECT VERSION(), CONNECTION_ID()` to learn whether `KILL QUERY <threadId>` reaches this connection (RDS Proxy:
- * it may not). Init is bounded by twice the connect timeout; any failure destroys the
- * connection and rejects. `create` is injectable for tests.
+ * READ ONLY when asked, then `SELECT VERSION(), CONNECTION_ID()` to learn whether
+ * `KILL QUERY <threadId>` reaches this connection (RDS Proxy: it may not). Init is bounded by
+ * twice the connect timeout; any failure destroys the connection and rejects. `create` is
+ * injectable for tests.
  */
 export async function openMysqlSession(
   opts: DbConnectOptions,

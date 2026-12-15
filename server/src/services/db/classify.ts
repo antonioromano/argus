@@ -309,6 +309,17 @@ export function isTransactionControl(sql: string): boolean {
   });
 }
 
+/**
+ * May `sql` start a transaction (BEGIN, START TRANSACTION)? MySQL then commits an open one
+ * first, so on prod it asks like COMMIT. Meant for statements `isTransactionControl` accepts;
+ * any lexing that reads one, or a statement that can't be lexed, is yes.
+ */
+export function startsTransaction(sql: string): boolean {
+  const lexings = cleanLexings(sql);
+  if (lexings === null) return true;
+  return lexings.some((tokens) => splitStatements(tokens).some((st) => isWord(st[0], 'BEGIN') || isWord(st[0], 'START')));
+}
+
 const SET_OPERATORS = new Set(['UNION', 'INTERSECT', 'EXCEPT']);
 
 /** A UNION, INTERSECT or EXCEPT outside every parenthesis of `tokens`. */

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DbResultColumn, DbResultEvent, DbTab, DbTableDetail } from '@argus/shared';
-import type { DbConnectOptions, DbRowSink, DbRunOutcome, DbSession, DbSessionInit } from './drivers/types.js';
+import type { DbResultColumn, DbResultEvent, DbTab, DbTableDetail, DbTxState } from '@argus/shared';
+import type { DbConnectOptions, DbRowSink, DbRunOutcome, DbSession, DbSessionInit, DbTxFlags } from './drivers/types.js';
 import { ConsoleService, MESSAGES, tablePage, type DbResultSink } from './ConsoleService.js';
 import { EMIT_CAP_BYTES, MAX_STATEMENTS_PER_RUN } from './limits.js';
 
@@ -22,10 +22,20 @@ interface FakeSession extends DbSession {
   schema: string | null;
   /** A KILL QUERY landed: the running statement fails with 1317. */
   interrupt(): void;
+  /** The transaction flags the server would report now (BEGIN, COMMIT, SET autocommit move them). */
+  tx: DbTxFlags;
+  probes: number;
+  /** When set, probeTx rejects with it. */
+  probeError: Error | null;
+  /** The connection drops on its own: the driver calls onGone. */
+  lose(): void;
+  /** Statements matching it fail with a server error (its message holds the password). */
+  failOn: RegExp | null;
 }
 
 /** What a statement does, by its text. */
 async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRowSink, tableRows: number): Promise<DbRunOutcome> {
+  const tx = (): DbTxFlags => ({ ...s.tx });
   const rows = (from: number, to: number): DbRunOutcome => {
     sink.columns([COL]);
     for (let i = from; i < to; i++) {
@@ -34,20 +44,37 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
         return { kind: 'rows', stopped: true, tx: null };
       }
     }
-    return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
+    return { kind: 'rows', stopped: false, tx: tx() };
   };
   if (/SLEEP/.test(sql)) return new Promise<DbRunOutcome>(() => {});
+  if (/^(BEGIN|START TRANSACTION)$/i.test(sql)) {
+    s.tx.inTransaction = true;
+    return { kind: 'ok', affectedRows: 0, info: '', tx: tx() };
+  }
+  if (/^(COMMIT|ROLLBACK)$/i.test(sql)) {
+    s.tx.inTransaction = false;
+    return { kind: 'ok', affectedRows: 0, info: '', tx: tx() };
+  }
+  const autocommit = /^SET autocommit = ([01])$/i.exec(sql);
+  if (autocommit) {
+    s.tx.autocommit = autocommit[1] === '1';
+    // Turning autocommit on commits.
+    if (s.tx.autocommit) s.tx.inTransaction = false;
+    return { kind: 'ok', affectedRows: 0, info: '', tx: tx() };
+  }
+  // In Manual mode a write opens a transaction.
+  if (/^(UPDATE|INSERT|DELETE)/i.test(sql) && !s.tx.autocommit) s.tx.inTransaction = true;
   const use = /^\s*use\s+`?([^`\s]+)`?/i.exec(sql);
   if (use) {
     s.schema = use[1];
-    return { kind: 'ok', affectedRows: 0, info: '', tx: { inTransaction: false, autocommit: true } };
+    return { kind: 'ok', affectedRows: 0, info: '', tx: tx() };
   }
   if (sql === 'SELECT DATABASE()') {
     sink.columns([COL]);
     sink.row([s.schema]);
-    return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
+    return { kind: 'rows', stopped: false, tx: tx() };
   }
-  if (/^(UPDATE|INSERT|DELETE)/i.test(sql)) return { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3', tx: { inTransaction: false, autocommit: true } };
+  if (/^(UPDATE|INSERT|DELETE)/i.test(sql)) return { kind: 'ok', affectedRows: 3, info: 'Rows matched: 3', tx: tx() };
   if (/FAIL/.test(sql)) throw Object.assign(new Error(`You have an error near '${PASSWORD}'`), { errno: 1064 });
   if (/T3024/.test(sql)) throw Object.assign(new Error('Query execution was interrupted, maximum statement execution time exceeded'), { errno: 3024 });
   if (/LOST/.test(sql)) {
@@ -57,7 +84,7 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
   if (/WIDE/.test(sql)) {
     sink.columns(Array.from({ length: 20 }, () => COL));
     for (let i = 0; i < 30; i++) sink.row(Array.from({ length: 20 }, (_, c) => `${c}`.repeat(60000)));
-    return { kind: 'rows', stopped: false, tx: { inTransaction: false, autocommit: true } };
+    return { kind: 'rows', stopped: false, tx: tx() };
   }
   if (/^SELECT \* FROM/.test(sql)) {
     assert.deepEqual(params, [], 'a table page has no parameters (G4)');
@@ -68,7 +95,7 @@ async function script(s: FakeSession, sql: string, params: unknown[], sink: DbRo
   return rows(0, 3);
 }
 
-function makeSession(threadId: number, canKill: boolean, tableRows: () => number): FakeSession {
+function makeSession(threadId: number, canKill: boolean, tableRows: () => number, init: DbSessionInit): FakeSession {
   let open = true;
   let abort: ((e: Error) => void) | null = null;
   let interrupt: (() => void) | null = null;
@@ -82,10 +109,20 @@ function makeSession(threadId: number, canKill: boolean, tableRows: () => number
     schema: null,
     serverVersion: () => '8.4.0',
     isOpen: () => open,
-    probeTx: async () => ({ inTransaction: false, autocommit: true }),
+    tx: { inTransaction: false, autocommit: init.autocommit !== false },
+    probes: 0,
+    probeError: null,
+    failOn: null,
+    probeTx: async () => {
+      s.probes++;
+      if (s.probeError) throw s.probeError;
+      return { ...s.tx };
+    },
+    lose() { open = false; abort?.(fatal('The connection to the server was lost.')); init.onGone?.(); },
     run(sql, params, sink) {
       if (!open) return Promise.reject(fatal('The session is closed.'));
       s.runs.push({ sql, params });
+      if (s.failOn?.test(sql)) return Promise.reject(Object.assign(new Error(`Lock wait near '${PASSWORD}'`), { errno: 1205 }));
       return new Promise<DbRunOutcome>((resolve, reject) => {
         abort = reject;
         interrupt = () => reject(Object.assign(new Error('Query execution was interrupted'), { errno: 1317 }));
@@ -133,6 +170,8 @@ function setup(over: {
   const sessions: FakeSession[] = [];
   const inits: DbSessionInit[] = [];
   const opened: DbConnectOptions[] = [];
+  const txStates: { tabId: string; state: DbTxState }[] = [];
+  const lost: [string, string][] = [];
   let tableRows = 1200;
   let canKill = over.canKill ?? true;
   let resolveThrows = false;
@@ -145,7 +184,7 @@ function setup(over: {
       const g = gate;
       gate = null;
       if (g) await g;
-      const s = makeSession(100 + sessions.length, canKill, () => tableRows);
+      const s = makeSession(100 + sessions.length, canKill, () => tableRows, init);
       sessions.push(s);
       return s;
     },
@@ -179,15 +218,20 @@ function setup(over: {
     timeoutMs: over.timeoutMs,
     idleMs: over.idleMs,
     killTimeoutMs: over.killTimeoutMs,
+    onTxState: (tabId, state) => { txStates.push({ tabId, state }); },
+    onTxLost: (tabId, ds) => { lost.push([tabId, ds]); },
   });
   return {
-    svc, tabs, sources, owners, kills, killMayOpen, sessions, inits, opened, described,
+    svc, tabs, sources, owners, kills, killMayOpen, sessions, inits, opened, described, txStates, lost,
     setTableRows: (n: number) => { tableRows = n; },
     setCanKill: (v: boolean) => { canKill = v; },
     gateNextOpen: (p: Promise<void>) => { gate = p; },
     setResolveThrows: (v: boolean) => { resolveThrows = v; },
   };
 }
+
+/** A session's init without its onGone callback. */
+const initOf = ({ onGone: _onGone, ...rest }: DbSessionInit) => rest;
 
 interface Rec extends DbResultSink { events: DbResultEvent[] }
 function sink(): Rec {
@@ -224,7 +268,8 @@ test('event order for a read then a write: columns, rows, done, ok, end; elapsed
   assert.ok(done.type === 'done' && typeof done.elapsedMs === 'number' && done.rowCount === 3 && done.hasMore === false);
   assert.ok(ok.type === 'ok' && ok.affectedRows === 3 && typeof ok.elapsedMs === 'number' && ok.index === 1);
   assert.deepEqual(end, { runId: 'r1', type: 'end', cancelled: false });
-  assert.deepEqual(h.inits, [{ maxExecutionMs: 60000, readOnly: false }]);
+  assert.deepEqual(h.inits.map(initOf), [{ maxExecutionMs: 60000, readOnly: false, autocommit: true }]);
+  assert.equal(typeof h.inits[0].onGone, 'function');
 });
 
 test('stops at 501: 500 rows sent, hasMore, the session saw the sink refuse', async () => {
@@ -472,12 +517,12 @@ test('a table tab runs its filter on a READ ONLY session, even on a writable sou
   const s = sink();
   await h.svc.run(tq({ filter: 'id > 1' }), s);
   await until(ended(s));
-  assert.deepEqual(h.inits, [{ maxExecutionMs: 60000, readOnly: true }]);
+  assert.deepEqual(h.inits.map(initOf), [{ maxExecutionMs: 60000, readOnly: true }]);
   // The console on the same source stays writable.
   const c = sink();
   await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r2', statements: ['SELECT n'] }, c);
   await until(ended(c));
-  assert.deepEqual(h.inits[1], { maxExecutionMs: 60000, readOnly: false });
+  assert.deepEqual(initOf(h.inits[1]), { maxExecutionMs: 60000, readOnly: false, autocommit: true });
 });
 
 test('a table run waiting on describe holds the tab: a second run is busy; a close stops it', async () => {
@@ -613,7 +658,7 @@ test('timeout stops the statement: kill, configured seconds in the message, end 
     { runId: 'r1', index: 0, type: 'error', message: 'Stopped after 0.02 s (console timeout).' },
     { runId: 'r1', type: 'end', cancelled: false },
   ]);
-  assert.deepEqual(h.inits, [{ maxExecutionMs: 20, readOnly: false }]);
+  assert.deepEqual(h.inits.map(initOf), [{ maxExecutionMs: 20, readOnly: false, autocommit: true }]);
 });
 
 test('server timeout 3024 reads as the console timeout (F11)', async () => {
@@ -1032,4 +1077,273 @@ test('prod: BEGIN, ROLLBACK and savepoints run without asking; COMMIT and writes
   // Transaction control is still a write for the read-only refusal.
   h.sources.get('ds1')!.readOnly = true;
   assert.deepEqual(await run(['BEGIN']), { ok: false, error: MESSAGES.readOnly });
+});
+
+// ---- transactions (console tabs) ----
+
+const runOn = async (h: ReturnType<typeof setup>, statements: string[], extra: { tabId?: string; confirmed?: boolean } = {}) => {
+  const s = sink();
+  const ack = await h.svc.run({ tabId: extra.tabId ?? 'c1', windowId: 'w1', runId: `r${Math.random()}`, statements, confirmed: extra.confirmed }, s);
+  assert.deepEqual(ack, { ok: true });
+  await until(ended(s));
+  return s;
+};
+
+test('BEGIN opens the state with since = the run start; COMMIT closes it; seq grows each time', async () => {
+  const h = setup();
+  assert.deepEqual(h.svc.txState('c1'), { open: false, since: null, manual: false, seq: 0 });
+  const before = Date.now();
+  await runOn(h, ['BEGIN']);
+  const after = Date.now();
+  const open = h.svc.txState('c1');
+  assert.equal(open.open, true);
+  assert.ok(open.since !== null && open.since >= before && open.since <= after);
+  assert.deepEqual(h.txStates, [{ tabId: 'c1', state: open }]);
+  await runOn(h, ['SELECT n']);
+  assert.equal(h.txStates.length, 1, 'no change, no event');
+  await runOn(h, ['COMMIT'], {});
+  const closed = h.svc.txState('c1');
+  assert.deepEqual({ ...closed, seq: 0 }, { open: false, since: null, manual: false, seq: 0 });
+  assert.ok(closed.seq > open.seq);
+  assert.deepEqual(h.txStates.map((e) => e.state.seq), [1, 2]);
+  assert.equal(h.sessions[0].probes, 0, 'statements that report flags need no probe');
+});
+
+test('a rejected or stopped statement probes once and uses its flags; a lost session is not probed', async () => {
+  const h = setup();
+  await runOn(h, ['SELECT n']);
+  h.sessions[0].tx.inTransaction = true; // what the failing statement left behind
+  await runOn(h, ['SELECT FAIL']);
+  assert.equal(h.sessions[0].probes, 1);
+  assert.equal(h.svc.txState('c1').open, true);
+
+  h.sessions[0].tx.inTransaction = false;
+  await runOn(h, ['SELECT BIG']); // stopped at 501: no flags arrive
+  assert.equal(h.sessions[0].probes, 2);
+  assert.equal(h.svc.txState('c1').open, false);
+
+  await runOn(h, ['SELECT LOST']);
+  assert.equal(h.sessions[0].probes, 2, 'a gone session is not probed');
+});
+
+test('typed SET autocommit flips the reported mode', async () => {
+  const h = setup();
+  await runOn(h, ['SET autocommit = 0']);
+  assert.equal(h.svc.txState('c1').manual, true);
+  assert.equal(h.txStates.at(-1)?.state.manual, true);
+  await runOn(h, ['SET autocommit = 1']);
+  assert.equal(h.svc.txState('c1').manual, false);
+});
+
+test('idle close waits while a transaction is open and resumes once it closes', async () => {
+  const h = setup({ idleMs: 10 });
+  await runOn(h, ['BEGIN']);
+  await pause(40);
+  assert.equal(h.sessions[0].closed, 0, 'not closed while open');
+  await runOn(h, ['COMMIT']);
+  await until(() => h.sessions[0].closed === 1, 1000);
+  assert.deepEqual(h.lost, []);
+});
+
+test('lost: a cancel that destroys the session (no kill by id) while open reports it and closes the state', async () => {
+  const h = setup({ canKill: false });
+  await runOn(h, ['BEGIN']);
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'rs', statements: ['SELECT SLEEP(5)'] }, s);
+  await until(() => h.sessions[0].runs.length === 2);
+  await h.svc.cancel('c1', 'rs');
+  await until(ended(s));
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  assert.equal(h.svc.txState('c1').open, false);
+  assert.equal(h.txStates.at(-1)?.state.open, false);
+});
+
+test('lost: a driver-internal destroy (no onGone) during a statement is caught after the run', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  await runOn(h, ['SELECT LOST']);
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  assert.equal(h.svc.txState('c1').open, false);
+});
+
+test('lost: a probe that fails destroys the session and reports the open transaction', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  h.sessions[0].probeError = new Error('Server did not answer in time');
+  await runOn(h, ['SELECT FAIL']);
+  assert.ok(h.sessions[0].destroyed >= 1);
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  await runOn(h, ['SELECT n']);
+  assert.equal(h.sessions.length, 2, 'the next run opens a fresh session');
+});
+
+test('lost: onGone, closeTab and closeForDataSource while open report it; nothing without a transaction', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  h.sessions[0].lose();
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  assert.equal(h.svc.txState('c1').open, false);
+
+  await runOn(h, ['BEGIN']);
+  await h.svc.closeTab('c1');
+  assert.deepEqual(h.lost, [['c1', 'ds1'], ['c1', 'ds1']]);
+
+  await runOn(h, ['BEGIN'], { tabId: 'c2' });
+  await h.svc.closeForDataSource('ds2');
+  assert.deepEqual(h.lost.at(-1), ['c2', 'ds2']);
+
+  const n = h.lost.length;
+  const events = h.txStates.length;
+  await runOn(h, ['SELECT n']);
+  await h.svc.closeTab('c1');
+  await runOn(h, ['SELECT n'], { tabId: 'c2' });
+  h.sessions.at(-1)!.lose();
+  assert.equal(h.lost.length, n);
+  assert.equal(h.txStates.length, events);
+});
+
+test('closeAll({ quiet: true }) closes an open transaction without reporting it lost', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  await h.svc.closeAll({ quiet: true });
+  assert.deepEqual(h.lost, []);
+  assert.equal(h.svc.txState('c1').open, false);
+  assert.equal(h.txStates.at(-1)?.state.open, false);
+  await runOn(h, ['BEGIN']);
+  await h.svc.closeAll();
+  assert.deepEqual(h.lost, [['c1', 'ds1']]);
+});
+
+test('mode: Manual without a session is recorded; the next session opens with autocommit off', async () => {
+  const h = setup();
+  const ack = await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: true });
+  assert.deepEqual(ack, { ok: true, state: { open: false, since: null, manual: true, seq: 1 } });
+  assert.deepEqual(h.txStates, [{ tabId: 'c1', state: { open: false, since: null, manual: true, seq: 1 } }]);
+  assert.equal(h.opened.length, 0, 'no session opened for it');
+  await runOn(h, ['UPDATE t SET a = 1']);
+  assert.equal(h.inits[0].autocommit, false);
+  assert.equal(h.svc.txState('c1').open, true, 'a write in Manual opens a transaction');
+});
+
+test('mode: Manual on an open session runs SET autocommit = 0 there; Manual survives an idle close', async () => {
+  const h = setup({ idleMs: 20 });
+  await runOn(h, ['SELECT n']);
+  const ack = await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: true });
+  assert.ok(ack.ok && ack.state.manual);
+  assert.equal(h.sessions[0].runs.at(-1)?.sql, 'SET autocommit = 0');
+  await until(() => h.sessions[0].closed === 1, 1000);
+  await runOn(h, ['SELECT n']);
+  assert.deepEqual(h.inits.map((i) => i.autocommit), [true, false]);
+  assert.equal(h.svc.txState('c1').manual, true);
+  // A typed SET autocommit = 0 survives an idle close too (F7).
+  const g = setup({ idleMs: 20 });
+  await runOn(g, ['SET autocommit = 0']);
+  await until(() => g.sessions[0].closed === 1, 1000);
+  await runOn(g, ['SELECT n']);
+  assert.equal(g.inits[1].autocommit, false);
+});
+
+test('mode: refusals: Manual → Auto while open, read-only, busy, other window, unknown or table tab', async () => {
+  const h = setup();
+  await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: true });
+  await runOn(h, ['UPDATE t SET a = 1']);
+  assert.deepEqual(await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: false }), { ok: false, error: MESSAGES.txOpen });
+  assert.equal(h.svc.txState('c1').manual, true);
+
+  h.sources.get('ds2')!.readOnly = true;
+  assert.deepEqual(await h.svc.setTxMode({ tabId: 'c2', windowId: 'w1', manual: true }), { ok: false, error: MESSAGES.txReadOnly });
+
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'rs', statements: ['SELECT SLEEP(5)'] }, s);
+  assert.deepEqual(await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: false }), { ok: false, error: MESSAGES.busy });
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'rollback' }), { ok: false, error: MESSAGES.busy });
+  await until(() => h.sessions[0].runs.length === 2);
+  await h.svc.cancel('c1', 'rs');
+  await until(ended(s));
+
+  h.owners.set('c1', 'w2');
+  assert.deepEqual(await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: false }), { ok: false, error: MESSAGES.otherWindow });
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'rollback' }), { ok: false, error: MESSAGES.otherWindow });
+  assert.deepEqual(await h.svc.setTxMode({ tabId: 'nope', windowId: 'w1', manual: true }), { ok: false, error: MESSAGES.tabNotFound });
+  assert.deepEqual(await h.svc.setTxMode({ tabId: 't1', windowId: 'w1', manual: true }), { ok: false, error: MESSAGES.tabNotFound });
+  assert.deepEqual(await h.svc.endTx({ tabId: 't1', windowId: 'w1', action: 'commit' }), { ok: false, error: MESSAGES.tabNotFound });
+});
+
+test('endTx: Commit on prod asks first, then runs COMMIT; Roll back runs at once; nothing open → no statement', async () => {
+  const h = setup();
+  h.sources.get('ds1')!.color = 'prod';
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit' }), { ok: true, state: h.svc.txState('c1') });
+  await runOn(h, ['BEGIN']);
+  const runs = () => h.sessions[0].runs.map((r) => r.sql);
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit' }), { ok: false, confirm: { target: 'Dev' } });
+  assert.deepEqual(runs(), ['BEGIN']);
+  const ack = await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit', confirmed: true });
+  assert.ok(ack.ok && !ack.state.open);
+  assert.deepEqual(runs(), ['BEGIN', 'COMMIT']);
+
+  await runOn(h, ['BEGIN']);
+  const rb = await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'rollback' });
+  assert.ok(rb.ok && !rb.state.open);
+  assert.deepEqual(runs(), ['BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+
+  // Nothing open: ok, and no statement runs.
+  assert.deepEqual(await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'rollback' }), { ok: true, state: h.svc.txState('c1') });
+  assert.equal(runs().length, 4);
+  assert.deepEqual(h.lost, []);
+});
+
+test('endTx: a server error answers its redacted text; the session stays', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  h.sessions[0].failOn = /^COMMIT$/;
+  const ack = await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit' });
+  assert.ok(!ack.ok && 'error' in ack && /Lock wait/.test(ack.error) && !ack.error.includes(PASSWORD), JSON.stringify(ack));
+  assert.equal(h.sessions[0].probes, 1, 'the failure is followed by a probe');
+  assert.equal(h.svc.txState('c1').open, true);
+  // The tab is free again.
+  h.sessions[0].failOn = null;
+  assert.ok((await h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit' })).ok);
+});
+
+test('transactions() and openTransactions() list console tabs only', async () => {
+  const h = setup();
+  const t = sink();
+  await h.svc.run({ tabId: 't1', windowId: 'w1', runId: 'rt' }, t);
+  await until(ended(t));
+  await runOn(h, ['BEGIN']);
+  await h.svc.setTxMode({ tabId: 'c2', windowId: 'w1', manual: true });
+  const all = h.svc.transactions();
+  assert.deepEqual(Object.keys(all).sort(), ['c1', 'c2']);
+  assert.equal(all.c1.open, true);
+  assert.deepEqual(all.c2, { open: false, since: null, manual: true, seq: 1 });
+  assert.deepEqual(h.svc.openTransactions(), [{ tabId: 'c1', dataSourceId: 'ds1', since: all.c1.since }]);
+});
+
+test('prod: BEGIN / START TRANSACTION ask like COMMIT while a transaction is open (an implicit commit)', async () => {
+  const h = setup();
+  h.sources.get('ds1')!.color = 'prod';
+  const ask = (statements: string[]) => h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r', statements }, sink());
+  // No transaction open: they run without asking.
+  await runOn(h, ['BEGIN']);
+  assert.equal(h.svc.txState('c1').open, true);
+  assert.deepEqual(await ask(['BEGIN']), { ok: false, confirm: { target: 'Dev', statements: ['BEGIN'] } });
+  assert.deepEqual(await ask(['START TRANSACTION']), { ok: false, confirm: { target: 'Dev', statements: ['START TRANSACTION'] } });
+  // Rolling back and savepoints commit nothing: still no question.
+  await runOn(h, ['SAVEPOINT a', 'ROLLBACK TO a', 'RELEASE SAVEPOINT a', 'ROLLBACK']);
+  assert.equal(h.svc.txState('c1').open, false);
+  await runOn(h, ['START TRANSACTION']);
+  await runOn(h, ['ROLLBACK']);
+  // A write earlier in the same run may have opened one.
+  assert.deepEqual(await ask(['BEGIN', 'UPDATE t SET a = 1', 'BEGIN']), {
+    ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1', 'BEGIN'] },
+  });
+});
+
+test('mode: a console on a source made read-only reopens with autocommit on, and reports Auto', async () => {
+  const h = setup();
+  await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: true });
+  h.sources.get('ds1')!.readOnly = true;
+  await runOn(h, ['SELECT n']);
+  assert.deepEqual(h.inits.map((i) => [i.readOnly, i.autocommit]), [[true, true]]);
+  assert.equal(h.svc.txState('c1').manual, false);
 });

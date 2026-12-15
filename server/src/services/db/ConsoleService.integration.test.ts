@@ -191,3 +191,67 @@ test('console integration: 501 cap + Load more, cancel, timeout, read-only, 1 MB
     await meta.close();
   }
 });
+
+test('console integration: transaction state, Manual mode, Roll back, typed BEGIN', { skip: !url, timeout: 60000 }, async () => {
+  const u = new URL(url!);
+  const opts = {
+    host: u.hostname, port: Number(u.port || 3306), user: decodeURIComponent(u.username),
+    password: decodeURIComponent(u.password) || null, tls: 'off' as const, connectTimeoutMs: 10000,
+  };
+  const schema = `argus_it_tx_${process.pid}`;
+  const side = await mysqlDriver.connect(opts);
+  const tabs = new Map<string, DbTab>([
+    ['m', { id: 'm', dataSourceId: 'rw', kind: 'console', title: 'm', createdAt: 0 }],
+    ['a', { id: 'a', dataSourceId: 'rw', kind: 'console', title: 'a', createdAt: 0 }],
+  ]);
+  const lost: string[] = [];
+  const svc = new ConsoleService({
+    driver: mysqlDriver,
+    resolve: (id) => (id === 'rw' ? { ...opts, database: schema } : null),
+    dataSource: (id) => (id === 'rw' ? { id: 'rw', name: 'RW', color: 'none' as const, readOnly: false } : undefined),
+    tab: (id) => tabs.get(id),
+    ownerOf: () => undefined,
+    describe: async () => null,
+    kill: async (_ds, threadId) => { await side.query(`KILL QUERY ${Number(threadId)}`); },
+    onTxLost: (tabId) => { lost.push(tabId); },
+  });
+  const run = async (tabId: string, statements: string[]) => {
+    const s = sink();
+    assert.deepEqual(await svc.run({ tabId, windowId: 'w', runId: `r${Math.random()}`, statements }, s), { ok: true });
+    await until(ended(s), 10000);
+    assert.ok(!s.events.some((e) => e.type === 'error'), JSON.stringify(s.events));
+    return s;
+  };
+  const count = async () => Number(((await side.query(`SELECT COUNT(*) AS c FROM \`${schema}\`.t`)) as Array<{ c: number }>)[0].c);
+  try {
+    await side.query(`CREATE DATABASE \`${schema}\``);
+    await side.query(`CREATE TABLE \`${schema}\`.t (n INT PRIMARY KEY)`);
+
+    // Manual: an INSERT opens a transaction another connection can't see into.
+    const mode = await svc.setTxMode({ tabId: 'm', windowId: 'w', manual: true });
+    assert.ok(mode.ok && mode.state.manual && !mode.state.open);
+    await run('m', ['INSERT INTO t VALUES (1)']);
+    assert.equal(svc.txState('m').open, true);
+    assert.equal(await count(), 0, 'uncommitted: the side connection sees no row');
+    const rb = await svc.endTx({ tabId: 'm', windowId: 'w', action: 'rollback' });
+    assert.ok(rb.ok && !rb.state.open && rb.state.manual, JSON.stringify(rb));
+    const inside = await run('m', ['SELECT COUNT(*) FROM t']);
+    assert.deepEqual(values(inside.events), ['0'], 'rolled back: the row is gone');
+    // A read in Manual opens a transaction too (MySQL sets IN_TRANS); Commit ends it.
+    assert.equal(svc.txState('m').open, true);
+    assert.ok((await svc.endTx({ tabId: 'm', windowId: 'w', action: 'commit' })).ok);
+    assert.equal(svc.txState('m').open, false);
+
+    // Auto + typed BEGIN: open; a typed SET autocommit = 0 then moves the mode.
+    await run('a', ['BEGIN']);
+    assert.equal(svc.txState('a').open, true);
+    assert.equal(svc.txState('a').manual, false);
+    await run('a', ['ROLLBACK', 'SET autocommit = 0']);
+    assert.deepEqual({ open: svc.txState('a').open, manual: svc.txState('a').manual }, { open: false, manual: true });
+    assert.deepEqual(lost, []);
+  } finally {
+    await svc.closeAll({ quiet: true });
+    await side.query(`DROP DATABASE IF EXISTS \`${schema}\``).catch(() => {});
+    await side.close();
+  }
+});
