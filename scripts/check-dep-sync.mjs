@@ -392,3 +392,70 @@ if (headlessVersion && /^6\.0\./.test(headlessVersion)) {
 } else {
   console.log('✔ dep-sync: @xterm/headless patch not applicable (not 6.0.x or not installed)');
 }
+
+// ---------------------------------------------------------------------------
+// Check 5: ssh2 ships without native code.
+// ---------------------------------------------------------------------------
+// ssh2 (Databases SSH tunnel) has two optional native pieces, both built for the
+// system Node at `npm install` and ABI-incompatible with Electron:
+//  - `cpu-features`: the root `overrides` points it at a JS stub
+//    (scripts/stubs/cpu-features), and scripts/postinstall.js removes the
+//    `file:` link npm leaves in node_modules. A symlink out of the tree is what
+//    electron-builder can ship dangling (ruling G11), so only "absent" or a real
+//    directory holding the stub passes.
+//  - lib/protocol/crypto/build: excluded from app.asar in electron-builder's `files`.
+// ssh2 wraps both in try/catch and falls back to pure JS.
+
+const { lstatSync } = await import('node:fs');
+const { createRequire } = await import('node:module');
+const SSH2_BINDING_EXCLUSION = '!node_modules/ssh2/lib/protocol/crypto/build{,/**}';
+const STUB_VERSION = '0.0.0-argus-stub';
+
+const ssh2Problems = [];
+if (!rootDeps.has('ssh2')) {
+  ssh2Problems.push('ssh2 is not in ROOT package.json "dependencies" (the packaged app would not bundle it)');
+}
+
+const cpuFeaturesDir = path.join(repoRoot, 'node_modules', 'cpu-features');
+let cpuStat = null;
+try {
+  cpuStat = lstatSync(cpuFeaturesDir);
+} catch {
+  /* absent: ssh2 runs without it */
+}
+if (cpuStat) {
+  if (cpuStat.isSymbolicLink() || !cpuStat.isDirectory()) {
+    ssh2Problems.push(
+      'node_modules/cpu-features is a symlink (or not a directory); electron-builder can ship it dangling.\n' +
+        '      Run `node scripts/postinstall.js` (or `npm install` without --ignore-scripts) to remove it.',
+    );
+  } else {
+    let version = null;
+    try {
+      version = JSON.parse(readFileSync(path.join(cpuFeaturesDir, 'package.json'), 'utf8')).version;
+    } catch {
+      /* unreadable: reported below */
+    }
+    if (version !== STUB_VERSION) {
+      ssh2Problems.push(
+        `node_modules/cpu-features is version ${version}, not the stub ${STUB_VERSION}: its native addon would ship.\n` +
+          '      Keep the root "overrides" entry for cpu-features and run `npm install`.',
+      );
+    }
+  }
+}
+
+const builderConfig = createRequire(import.meta.url)(path.join(repoRoot, 'electron-builder.config.cjs'));
+if (!Array.isArray(builderConfig.files) || !builderConfig.files.includes(SSH2_BINDING_EXCLUSION)) {
+  ssh2Problems.push(
+    `electron-builder.config.cjs "files" lacks '${SSH2_BINDING_EXCLUSION}': ssh2's Node-ABI binding would ship.`,
+  );
+}
+
+if (ssh2Problems.length > 0) {
+  console.error('✖ dep-sync: ssh2 would ship native code the packaged app cannot load:');
+  for (const p of ssh2Problems) console.error(`    ${p}`);
+  process.exit(1);
+}
+
+console.log(`✔ dep-sync: ssh2 bundled without native code (cpu-features ${cpuStat ? 'stub' : 'absent'}, crypto binding excluded)`);

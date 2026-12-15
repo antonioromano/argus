@@ -33,6 +33,10 @@ module.exports = {
     'client/dist/**',
     'shared/dist/**',
     'node_modules/**',
+    // ssh2's optional crypto binding is built for the system Node at `npm
+    // install` and is ABI-incompatible with Electron; without it ssh2 falls
+    // back to its pure-JS crypto.
+    '!node_modules/ssh2/lib/protocol/crypto/build{,/**}',
     'package.json',
   ],
   // The ripgrep binary (server symbol search) ships inside @vscode/ripgrep's

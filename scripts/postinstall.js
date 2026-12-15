@@ -1,4 +1,4 @@
-import { chmod } from 'fs/promises';
+import { chmod, rm } from 'fs/promises';
 import { platform, arch } from 'os';
 import { join } from 'path';
 import { patchXtermHeadless } from './patch-xterm-headless.mjs';
@@ -22,6 +22,18 @@ async function run() {
     }
   } else if (platform() === 'linux') {
     console.log('node-pty: compiled from source on Linux (no prebuilt needed)');
+  }
+
+  // ssh2's optional `cpu-features` is a native addon built for the system Node,
+  // which Electron cannot load. The root `overrides` points it at a JS stub so
+  // the real package is never fetched or built, but npm installs a `file:`
+  // override as a symlink out of node_modules that electron-builder can ship
+  // dangling. Remove it: ssh2 wraps its require in try/catch and runs without
+  // it. check:deps (Check 5) fails if it comes back.
+  try {
+    await rm(join('node_modules', 'cpu-features'), { recursive: true, force: true });
+  } catch (err) {
+    console.warn(`cpu-features: could not remove the stub link — ${err.message}`);
   }
 
   try {
