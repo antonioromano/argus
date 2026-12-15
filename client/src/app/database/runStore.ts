@@ -61,6 +61,8 @@ export interface PendingConfirm {
   statements: string[];
   /** The console text the script was split from (null when the store was never given one). */
   text: string | null;
+  /** A statement of the run commits the console's open transaction (I4). */
+  commitsOpenTx?: boolean;
 }
 
 export interface RunState {
@@ -274,7 +276,10 @@ export class RunStore {
         return;
       }
       const pendingConfirm = 'confirm' in ack && sent && this.text === textAtRun
-        ? { target: ack.confirm.target, writes: [...ack.confirm.statements], statements: sent, text: textAtRun }
+        ? {
+          target: ack.confirm.target, writes: [...ack.confirm.statements], statements: sent, text: textAtRun,
+          ...(ack.confirm.commitsOpenTx ? { commitsOpenTx: true } : {}),
+        }
         : null;
       this.set({ ...this.state, runId: null, running: false, pendingConfirm });
     });

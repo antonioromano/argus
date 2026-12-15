@@ -56,6 +56,9 @@ const SHEET_STATEMENT_CHARS = 120;
 const RUN_KEY = 'mod+enter';
 const RUN_ALL_KEY = 'mod+shift+enter';
 
+/** The prod question's note when a statement of the run commits the open transaction (I4). */
+const COMMITS_OPEN_TX = 'A transaction is open on this console. This run commits it.';
+
 function confirmMessage(p: PendingConfirm): string {
   const list = p.writes.length > 0 ? p.writes : p.statements;
   const shown = list.slice(0, SHEET_STATEMENTS).map((s) => {
@@ -63,7 +66,8 @@ function confirmMessage(p: PendingConfirm): string {
     return `• ${one.length > SHEET_STATEMENT_CHARS ? `${one.slice(0, SHEET_STATEMENT_CHARS - 1)}…` : one}`;
   });
   const more = list.length - shown.length;
-  return `These statements change data on a prod data source:\n${shown.join('\n')}${more > 0 ? `\nand ${more} more` : ''}`;
+  const commits = p.commitsOpenTx ? `\n\n${COMMITS_OPEN_TX}` : '';
+  return `These statements change data on a prod data source:\n${shown.join('\n')}${more > 0 ? `\nand ${more} more` : ''}${commits}`;
 }
 
 function formatMs(ms: number): string {

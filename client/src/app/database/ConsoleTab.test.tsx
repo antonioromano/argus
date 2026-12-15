@@ -279,6 +279,27 @@ describe('ConsoleTab', () => {
     expect(runCalls()[1]).toMatchObject({ statements: ['UPDATE t SET a = 1'], confirmed: true });
   });
 
+  it('I4: a run that commits the open transaction says so in the sheet', async () => {
+    mocks.get.mockResolvedValue({ text: 'ALTER TABLE t ADD b int;', owner: 'w1' });
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: ['ALTER TABLE t ADD b int'], commitsOpenTx: true } });
+    await settle();
+    const text = document.querySelector('[role="alertdialog"]')!.textContent!;
+    expect(text).toContain('A transaction is open on this console. This run commits it.');
+  });
+
+  it('I4: without commitsOpenTx the sheet says nothing about a transaction', async () => {
+    mocks.get.mockResolvedValue({ text: 'UPDATE t SET a = 1;', owner: 'w1' });
+    render();
+    await settle();
+    act(() => editor().onRun('all', editor().value, null, 0));
+    ackLastRun({ ok: false, confirm: { target: 'prod-db', statements: ['UPDATE t SET a = 1'] } });
+    await settle();
+    expect(document.querySelector('[role="alertdialog"]')!.textContent).not.toContain('transaction');
+  });
+
   it('the sheet lists at most 5 statements, then how many more', async () => {
     const writes = Array.from({ length: 7 }, (_, i) => `DELETE FROM t${i}`);
     mocks.get.mockResolvedValue({ text: writes.join(';\n'), owner: 'w1' });
