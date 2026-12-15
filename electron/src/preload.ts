@@ -238,6 +238,20 @@ contextBridge.exposeInMainWorld('electronDatabases', {
   pickSshKeyFile: () => ipcRenderer.invoke('db:pick-ssh-key'),
 });
 
+// Approval cards for agent writes to prod data sources. Main checks the sender (a focused Argus
+// window's main frame to approve) and that the card belongs to that window.
+contextBridge.exposeInMainWorld('electronDbWrite', {
+  // Inline type imports: a top-level `import type` would make this script a module.
+  list: (): Promise<import('@argus/shared').PendingDbWriteView[]> => ipcRenderer.invoke('dbwrite:list'),
+  approve: (id: string): Promise<import('@argus/shared').DbWriteDecision> => ipcRenderer.invoke('dbwrite:approve', id),
+  deny: (id: string): Promise<void> => ipcRenderer.invoke('dbwrite:deny', id),
+  onChanged: (cb: () => void) => {
+    const l = () => cb();
+    ipcRenderer.on('dbwrite:changed', l);
+    return () => ipcRenderer.off('dbwrite:changed', l);
+  },
+});
+
 // Deep-link launch approvals. Approval/launcher writes are validated in main
 // (sender must be a focused Argus window's main frame).
 contextBridge.exposeInMainWorld('electronLaunch', {

@@ -11,6 +11,7 @@ import { homedir } from 'os';
 import { randomUUID } from 'crypto';
 import { parseLaunchUrl } from './launchLink.js';
 import { createLaunchGate, type LaunchGate, type McpLaunchDecision, type McpRequester } from './launchGate.js';
+import { createDbWriteGate, type DbWriteGate } from './dbWriteGate.js';
 import { systemSettingsUrl } from './systemSettings.js';
 import { appOrigin, isTrustedSender, isSessionId, isRect, isFontPx, isPlainObject, sanitizeShortcuts, menuInvokeTarget, isSettingsPayload, sanitizeLauncherImport, SETTINGS_PAYLOAD_MAX_BYTES, type IpcSenderLike } from './ipcGuards.js';
 import { backupFileName, backupsToPrune, defaultExportName } from './settingsFiles.js';
@@ -704,6 +705,8 @@ function postNotification(payload: NotifPayload, onNativeClick?: () => void): vo
 // Deep-link launches (argus://new, argus://run). Links arriving before the main
 // window has loaded AND session restore has settled are queued, then drained.
 let launchGate: LaunchGate | null = null;
+/** Approval cards for agent writes to prod data sources (MCP db_execute). */
+let dbWriteGate: DbWriteGate | null = null;
 let launchReady = false;
 const pendingLaunchUrls: string[] = [];
 
@@ -1331,7 +1334,7 @@ async function main() {
 
   server.setWindowHooks({
     onCreate: (id: string) => { createAppWindow(id); },
-    onClose: (id: string) => { launchGate?.rehome(id); destroyAppWindow(id); },
+    onClose: (id: string) => { launchGate?.rehome(id); dbWriteGate?.rehome(id); destroyAppWindow(id); },
     onFocus: (id: string) => { focusAppWindow(id); },
   });
   // Secondary red-button close → server deletes the record (sessions merge back
@@ -1351,6 +1354,7 @@ async function main() {
       destroyAppWindow('main');
       adoptAsMain(promotedId);
       launchGate?.rehome(promotedId);
+      dbWriteGate?.rehome(promotedId);
     })().catch(console.error);
   });
 
@@ -1385,10 +1389,32 @@ async function main() {
       );
     },
   });
-  setInterval(() => launchGate?.tick(), 30_000).unref();
+  dbWriteGate = createDbWriteGate({
+    now: () => Date.now(),
+    newId: () => randomUUID(),
+    targetWindow: () => getFocusedWindowId(),
+    changed: (w, reason) => {
+      // A new card must be seen: the agent is waiting on it. Expiry/settle/rehome never steal focus.
+      if (reason === 'added') bringLaunchWindowToFront(w);
+      sendTo(w, 'dbwrite:changed');
+    },
+    notifyIfBackground: (view, w) => {
+      if (BrowserWindow.getFocusedWindow()) return;
+      // Never the statement: it can carry row values, and Notification Center keeps it.
+      postNotification(
+        { id: view.id, title: 'Database write waiting for approval', subtitle: view.dataSourceName, body: `${view.requestedBy} wants to change data`, attributeToApp: true },
+        () => focusAppWindow(dbWriteGate?.windowOf(view.id) ?? 'main'),
+      );
+    },
+  });
+  setInterval(() => { launchGate?.tick(); dbWriteGate?.tick(); }, 30_000).unref();
   // F10: MCP start_session goes through the same gate (card + approval) as a link.
   const setMcpLaunchHook = server.setMcpLaunchHook as (fn: (v: import('@argus/shared').ValidatedLaunch, caller: McpRequester, signal?: AbortSignal) => Promise<McpLaunchDecision>) => void;
   setMcpLaunchHook((v, caller, signal) => launchGate!.request(v, caller, signal));
+  // An agent's write to a prod data source waits on a card here. Without Electron (dev:web) the hook
+  // stays unset and the server refuses such writes.
+  const setMcpDbWriteHook = server.setMcpDbWriteHook as (fn: (req: import('@argus/shared').DbWriteApprovalRequest, signal?: AbortSignal) => Promise<import('@argus/shared').DbWriteDecision>) => void;
+  setMcpDbWriteHook((req, signal) => dbWriteGate!.request(req, signal));
 
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   /** Only an Argus window's main frame may drive launches. Returns its window id. */
@@ -1422,6 +1448,25 @@ async function main() {
     if (!sender || typeof id !== 'string' || !UUID_RE.test(id)) return;
     if (launchGate?.windowOf(id) !== sender) return;
     launchGate.discard(id);
+  });
+  // DB write cards: same sender rules as launches. Approve needs a focused window's main frame;
+  // both approve and deny act only on a card of the sender's own window.
+  ipcMain.handle('dbwrite:list', (e) => {
+    const w = launchSender(e, false);
+    return w && dbWriteGate ? dbWriteGate.list(w) : [];
+  });
+  ipcMain.handle('dbwrite:approve', (e, id: unknown) => {
+    const sender = launchSender(e, true);
+    if (!sender || !dbWriteGate) return refused;
+    if (typeof id !== 'string' || !UUID_RE.test(id)) return { ok: false, error: 'Bad id' };
+    if (dbWriteGate.windowOf(id) !== sender) return refused;
+    return dbWriteGate.approve(id);
+  });
+  ipcMain.handle('dbwrite:deny', (e, id: unknown) => {
+    const sender = launchSender(e, false);
+    if (!sender || typeof id !== 'string' || !UUID_RE.test(id)) return;
+    if (dbWriteGate?.windowOf(id) !== sender) return;
+    dbWriteGate.deny(id);
   });
   ipcMain.handle('launcher:list', (e) => (launchSender(e, false) ? launchService.list() : []));
   ipcMain.handle('launcher:rename', (e, arg: { id: unknown; label: unknown }) => {
