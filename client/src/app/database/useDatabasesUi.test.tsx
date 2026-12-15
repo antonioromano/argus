@@ -9,7 +9,11 @@ import { addRow } from './editModel.js';
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(), remove: vi.fn(), test: vi.fn(), workspace: vi.fn(), open: vi.fn(), close: vi.fn(),
-  connect: vi.fn(), disconnect: vi.fn(), schemas: vi.fn(), update: vi.fn(),
+  connect: vi.fn(), disconnect: vi.fn(), schemas: vi.fn(), update: vi.fn(), pushToast: vi.fn(),
+}));
+vi.mock('../../components/primitives/Toast.js', async (orig) => ({
+  ...(await orig<typeof import('../../components/primitives/Toast.js')>()),
+  pushToast: mocks.pushToast,
 }));
 vi.mock('../../services/api.js', async (orig) => ({
   ...(await orig<typeof import('../../services/api.js')>()),
@@ -76,6 +80,7 @@ beforeEach(() => {
   socket = fakeSocket();
   shown.clear();
   mocks.list.mockReset().mockResolvedValue([]);
+  mocks.pushToast.mockReset();
   mocks.remove.mockReset().mockResolvedValue(undefined);
   mocks.test.mockReset().mockResolvedValue({ ok: true, steps: [], serverVersion: '8.0' });
   mocks.workspace.mockReset().mockResolvedValue(ws([]));
@@ -658,6 +663,31 @@ describe('useDatabasesUi', () => {
       mocks.update.mockImplementation(async (id: string, input: object) => ({ ...saved, ...input, id, reconnected: true }));
       const edits = await editWithPending(() => typeInto('Name', 'Renamed'));
       expect(edits.isDisposed()).toBe(true);
+      // Nobody was asked, so the loss is said.
+      expect(mocks.pushToast).toHaveBeenCalledWith('1 unsaved change was discarded because the connection changed.', 'warn');
+    });
+
+    it('an unpredicted reconnect counts every change it discarded', async () => {
+      mocks.update.mockImplementation(async (id: string, input: object) => ({ ...saved, ...input, id, reconnected: true }));
+      mocks.list.mockResolvedValue([saved]);
+      mocks.workspace.mockResolvedValue(ws([tab('t1')], ['a']));
+      await mount();
+      act(() => ui().surface.showDatabase('t1'));
+      await flush();
+      const edits = shown.get('t1')!.edits!('r1', 0);
+      act(() => edits.update((p) => addRow(addRow(p, 'x'), 'y')));
+      await flush();
+      await menuItem('Edit…');
+      typeInto('Name', 'Renamed');
+      await clickEl(button('Save')!);
+      expect(mocks.pushToast).toHaveBeenCalledWith('2 unsaved changes were discarded because the connection changed.', 'warn');
+    });
+
+    it('no toast when the reconnect was asked about first', async () => {
+      mocks.update.mockImplementation(async (id: string, input: object) => ({ ...saved, ...input, id, reconnected: true }));
+      await editWithPending(() => typeInto('Host', 'other.local'));
+      await clickEl(sheetButton('Discard changes'));
+      expect(mocks.pushToast).not.toHaveBeenCalledWith(expect.stringContaining('discarded'), 'warn');
     });
   });
 

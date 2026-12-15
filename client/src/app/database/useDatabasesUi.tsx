@@ -91,6 +91,10 @@ const treeStoreFor = (id: string) => new SchemaTreeStore({
  * Closing a tab, Disconnect and turning the beta off ask first while those tabs hold changes;
  * the delete confirmation says how many are lost.
  */
+/** A save the client didn't expect to reconnect did: the changes it dropped weren't asked about. */
+const discardedMessage = (n: number): string =>
+  (n === 1 ? '1 unsaved change was discarded' : `${n} unsaved changes were discarded`) + ' because the connection changed.';
+
 export function useDatabasesUi(
   enabled: boolean,
   socket: Socket<ServerToClientEvents, ClientToServerEvents>,
@@ -356,19 +360,24 @@ export function useDatabasesUi(
   useEffect(() => { sourcesRef.current = dataSources; });
   const updateSource = useCallback((id: string, input: DataSourceInput) => new Promise<DataSourceView | null>((resolve, reject) => {
     const before = sourcesRef.current.find((d) => d.id === id);
-    const save = async () => {
+    /** `asked`: the user agreed to lose the changes first; otherwise a reconnect is said after. */
+    const save = async (asked: boolean) => {
       const { reconnected, ...ds } = await update(id, input);
       dropStore(id);
-      if (reconnected) dropSourceRuns(id);
+      if (reconnected) {
+        const lost = asked ? 0 : pendingOf(sourceTabIds(id));
+        dropSourceRuns(id);
+        if (lost > 0) pushToast(discardedMessage(lost), 'warn');
+      }
       return ds;
     };
-    if (before && !saveReconnects(before, input)) { save().then(resolve, reject); return; }
-    guard(() => { save().then(resolve, reject); }, {
+    if (before && !saveReconnects(before, input)) { save(false).then(resolve, reject); return; }
+    guard(() => { save(true).then(resolve, reject); }, {
       ...scopeOf(() => sourceTabIds(id)),
       message: RECONNECT_MESSAGE,
       onCancel: () => resolve(null),
     });
-  }), [update, dropStore, dropSourceRuns, guard, scopeOf, sourceTabIds]);
+  }), [update, dropStore, dropSourceRuns, pendingOf, guard, scopeOf, sourceTabIds]);
 
   const openNew = useCallback(() => setSheet((p) => ({ opening: (p?.opening ?? 0) + 1 })), []);
   const openEdit = useCallback((ds: DataSourceView) => setSheet((p) => ({ initial: ds, opening: (p?.opening ?? 0) + 1 })), []);
