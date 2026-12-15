@@ -29,6 +29,7 @@ import { buildCaskCurrentCheck, buildPhase1Script, buildPhase2Script } from './b
 import { decideQuitConfirmation } from './quitPolicy.js';
 import type { QuitSummary } from './quitPolicy.js';
 import { quitTxPrompt, windowCloseTxPrompt, type OpenDbTx } from './dbTxPrompt.js';
+import { createQuitAsker } from './quitAsker.js';
 import {
   createAppWindow, destroyAppWindow, focusAppWindow, getAppWindow, getMainWindow,
   getFocusedWindowId, setKeyOverlayOwners, showWindow, saveAllWindowStates, setSecondaryCloseHandler,
@@ -1738,9 +1739,10 @@ function killTmuxServerBestEffort(): void {
 // Shows a quit-confirmation dialog attached to the main window when it's actually
 // visible; otherwise the window is hidden (closed to tray/dock) and parenting to it
 // would show the sheet on an invisible window, making ⌘Q appear to do nothing.
-function showQuitDialog(opts: Electron.MessageBoxOptions) {
+// `parentless` (a window-close reminder is up) never queues the quit sheet behind it.
+function showQuitDialog(opts: Electron.MessageBoxOptions, parentless = false) {
   const win = getMainWindow();
-  if (win && !win.isDestroyed() && win.isVisible()) {
+  if (!parentless && win && !win.isDestroyed() && win.isVisible()) {
     return dialog.showMessageBox(win, opts);
   }
   app.focus({ steal: true });
@@ -1781,12 +1783,17 @@ async function confirmWindowClose(windowId: string): Promise<boolean> {
 }
 
 let quitting = false;
-// A quit dialog is up: another ⌘Q meanwhile shows no second one.
-let quitAsking = false;
+// Every quit dialog goes through it: another ⌘Q while one is up shows no second one, and Cancel
+// disarms Quit & Stop All and the quitting flag the updater sets, so the app is back to normal.
+const quitAsker = createQuitAsker({
+  show: showQuitDialog,
+  closeReminderUp: () => windowCloseAsking.size > 0,
+  resetQuit: () => { setStopAllOnQuit(false); setAppQuitting(false); },
+});
 app.on('before-quit', (e) => {
   if (quitting) return;
   e.preventDefault();
-  if (quitAsking) return;
+  if (quitAsker.asking) return;
 
   // Open console transactions ask first: Cancel keeps the app before any other dialog.
   const txOpts = quitTxPrompt(openDbTransactions());
@@ -1794,14 +1801,9 @@ app.on('before-quit', (e) => {
     askAboutSessionsAndQuit();
     return;
   }
-  quitAsking = true;
-  showQuitDialog(txOpts)
-    .then((r) => {
-      quitAsking = false;
-      if (r.response === 0) return; // Cancel — stay open, transactions untouched.
-      askAboutSessionsAndQuit();
-    })
-    .catch((err) => { quitAsking = false; console.error(err); askAboutSessionsAndQuit(); });
+  void quitAsker.ask(txOpts).then(({ go }) => {
+    if (go) askAboutSessionsAndQuit(); // Cancel — stay open, transactions untouched.
+  });
 });
 
 /** The session confirmations (stop-all / direct), then shutdown and quit. */
@@ -1871,15 +1873,11 @@ function askAboutSessionsAndQuit(): void {
       checkboxLabel: "Don't ask again",
       checkboxChecked: false,
     };
-    quitAsking = true;
-    showQuitDialog(opts)
-      .then((r) => {
-        quitAsking = false;
-        if (r.response === 0) return; // Cancel — stay open, sessions untouched.
-        if (r.checkboxChecked) setConfirmExitOnQuit?.(false).catch(console.error);
-        proceed();
-      })
-      .catch((err) => { quitAsking = false; console.error(err); proceed(); });
+    void quitAsker.ask(opts).then(({ go, checkboxChecked }) => {
+      if (!go) return; // Cancel — stay open, sessions untouched.
+      if (checkboxChecked) setConfirmExitOnQuit?.(false).catch(console.error);
+      proceed();
+    });
     return;
   }
 
@@ -1898,15 +1896,11 @@ function askAboutSessionsAndQuit(): void {
       checkboxLabel: "Don't ask again",
       checkboxChecked: false,
     };
-    quitAsking = true;
-    showQuitDialog(opts)
-      .then((r) => {
-        quitAsking = false;
-        if (r.response === 0) return; // Cancel — stay open, sessions untouched.
-        if (r.checkboxChecked) setConfirmQuitDirectSessions?.(false).catch(console.error);
-        proceed();
-      })
-      .catch((err) => { quitAsking = false; console.error(err); proceed(); });
+    void quitAsker.ask(opts).then(({ go, checkboxChecked }) => {
+      if (!go) return; // Cancel — stay open, sessions untouched.
+      if (checkboxChecked) setConfirmQuitDirectSessions?.(false).catch(console.error);
+      proceed();
+    });
     return;
   }
 

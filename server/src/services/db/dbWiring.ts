@@ -19,6 +19,9 @@ import { withTunnel } from './ssh/withTunnel.js';
 import type { SshTunnel, SshTunnelConfig } from './ssh/SshTunnel.js';
 import type { SshTunnelError } from './ssh/errors.js';
 
+/** Stands in for a data source's name when neither the saved source nor the open snapshot has one. */
+export const UNKNOWN_DATA_SOURCE = 'a data source';
+
 /** Quit waits at most this long for consoles, exports, changesets, agent statements and pools, together. */
 export const QUIT_DEADLINE_MS = 5000;
 
@@ -279,8 +282,8 @@ export function createDbWiring(deps: DbWiringDeps): {
     const out: { dataSourceName: string; windowId: string | null }[] = [];
     for (const { tabId, dataSourceId } of consoles.openTransactions()) {
       const opened = txOpenedOn.get(tabId);
-      const dataSourceName = deps.dataSource(dataSourceId)?.name ?? opened?.dataSourceName;
-      if (dataSourceName === undefined) continue;
+      // Never dropped: quit must still warn about a transaction it can't name.
+      const dataSourceName = deps.dataSource(dataSourceId)?.name ?? opened?.dataSourceName ?? UNKNOWN_DATA_SOURCE;
       const owner = consoleText.ownerOf(tabId) ?? opened?.windowId;
       out.push({ dataSourceName, windowId: owner !== undefined && deps.isLiveWindow(owner) ? owner : null });
     }

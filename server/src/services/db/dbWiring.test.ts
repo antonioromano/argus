@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DataSource, DbResultEvent, DbTab, DbTxEvent, DbTxLost, DbTxState } from '@argus/shared';
-import { createDbWiring } from './dbWiring.js';
+import { createDbWiring, UNKNOWN_DATA_SOURCE } from './dbWiring.js';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import type { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
@@ -869,4 +869,12 @@ test('wiring: openTransactions is empty while the beta is off (F16)', async () =
   assert.equal(h.w.openTransactions().length, 1);
   h.setEnabled(false);
   assert.deepEqual(h.w.openTransactions(), []);
+});
+
+test('wiring: openTransactions keeps a transaction it cannot name, under a placeholder, so quit still warns', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoles.openTransactions = () => [{ tabId, dataSourceId: 'gone', since: 1 }];
+  assert.deepEqual(h.w.openTransactions(), [{ dataSourceName: UNKNOWN_DATA_SOURCE, windowId: null }]);
+  assert.equal(UNKNOWN_DATA_SOURCE, 'a data source');
 });
