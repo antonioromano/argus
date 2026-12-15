@@ -41,6 +41,7 @@ import type { DbExportHost } from './services/db/export/ExportService.js';
 import { connectOptionsFor, sshTargetFor } from './services/db/connectOptions.js';
 import { DbTabStore } from './persistence/DbTabStore.js';
 import { DbConsoleStore } from './persistence/DbConsoleStore.js';
+import { DbHistoryStore } from './persistence/DbHistoryStore.js';
 import { DB_LOCAL_ROOM } from './socket/rooms.js';
 import { createActivityRoutes } from './routes/activity.js';
 import { cleanupOldHandoffs, typeWhenReady } from './services/handoff.js';
@@ -612,6 +613,7 @@ const dbWiring = createDbWiring({
   dataSource: (id) => dataSourceService.get(id),
   tabStore: new DbTabStore(path.join(dataDir, 'dbtabs.json')),
   consoleStore: new DbConsoleStore(path.join(dataDir, 'dbconsoles.json')),
+  historyStore: new DbHistoryStore(path.join(dataDir, 'dbhistory.json')),
   exportHost: () => _dbExportHost,
 });
 app.use('/api/databases', createDatabaseRoutes({
@@ -626,6 +628,7 @@ app.use('/api/databases', createDatabaseRoutes({
   exports: dbWiring.exports,
   changes: dbWiring.changes,
   tunnels: dbWiring.tunnels,
+  history: dbWiring.history,
   onDataSourcesChanged: dbWiring.notifyChanged,
 }));
 // Pass the mutable options object directly so the filesystem route reads the current

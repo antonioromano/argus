@@ -1,7 +1,7 @@
 import express, { Router, type Response } from 'express';
 import type {
   DataSource, DataSourceInput, DataSourceListResponse, DataSourceUpdateResponse, DbCellRequest, DbConnectionState, DbObjectKind, DbOpenTabRequest,
-  DbWorkspace, TestConnectionResult,
+  DbHistoryResponse, DbWorkspace, TestConnectionResult,
 } from '@argus/shared';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { isExposedRequest } from '../middleware/exposure.js';
@@ -11,6 +11,7 @@ import { effectiveTlsMode } from '../services/db/tls.js';
 import type { DataSourceService } from '../services/db/DataSourceService.js';
 import { DbConnectError, SECRET_UNAVAILABLE_MESSAGE, type ConnectionManager } from '../services/db/ConnectionManager.js';
 import type { DbTabService } from '../services/db/DbTabService.js';
+import type { DbHistoryService } from '../services/db/DbHistoryService.js';
 import * as realIntrospect from '../services/db/introspect.js';
 import type { ConsoleTextService } from '../services/db/ConsoleTextService.js';
 import type { ConsoleService } from '../services/db/ConsoleService.js';
@@ -44,6 +45,8 @@ export interface DatabaseRouteDeps {
    * first, so a use() during the close dials a fresh one, and ends the detached ones last.
    */
   tunnels: Pick<TunnelManager, 'detach'>;
+  /** Agent statement history: read per source, and removed with its source. */
+  history: Pick<DbHistoryService, 'ready' | 'list' | 'removeForDataSource'>;
   /** Defaults to `services/db/introspect`; tests pass fakes. */
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   /** After a successful create / update / delete; production wires the gated `db:changed`. */
@@ -180,7 +183,7 @@ export function sameTarget(a: DataSource, b: DataSource): boolean {
  */
 export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   const router = Router();
-  const { service, connections, tabs, consoleText, consoles, exports, changes, tunnels } = deps;
+  const { service, connections, tabs, consoleText, consoles, exports, changes, tunnels, history } = deps;
   // Consoles, exports and changesets stop first, so their KILL QUERY still finds the pool open (it never
   // reopens one on a close path); then the pool closes, and its SSH tunnels last (G5). A dropped socket
   // is the backstop. An edit that changes `connectTimeoutMs` lands here too (needsReconnect compares
@@ -439,6 +442,8 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     }
     await closeDataSource(req.params.id);
     await removeTabsOf(req.params.id);
+    // Best effort: the source is already gone, so a failed history write is logged, not a 500.
+    await history.removeForDataSource(req.params.id).catch((err) => console.warn('[databases] history cleanup failed:', err));
     dataSourcesChanged();
     res.status(204).end();
   }));
@@ -510,6 +515,14 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     } catch (err) {
       sendDbError(res, err);
     }
+  }));
+
+  // Agent statement history of one source, newest first (redacted when it was recorded).
+  router.get('/:id/history', asyncHandler(async (req, res) => {
+    if (!known(res, req.params.id)) return;
+    await history.ready();
+    const body: DbHistoryResponse = { entries: history.list(req.params.id) };
+    res.json(body);
   }));
 
   // Explorer reads. All go through connections.use (never acquire) so the idle

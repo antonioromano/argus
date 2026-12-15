@@ -4,6 +4,8 @@ import type { DbResultEvent, DbTab } from '@argus/shared';
 import { createDbWiring } from './dbWiring.js';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
+import type { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
+import { DbHistoryService } from './DbHistoryService.js';
 import type { DbConnectOptions, DbPool, DbRunOutcome, DbSession } from './drivers/types.js';
 import { PassThrough, type Duplex } from 'node:stream';
 import type { SshTunnel, SshTunnelConfig } from './ssh/SshTunnel.js';
@@ -28,6 +30,7 @@ function harness() {
     dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
   });
   return {
     w,
@@ -158,6 +161,7 @@ function runningHarness() {
     dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
   });
   return { w, setEnabled: (v: boolean) => { enabled = v; }, poolsOpened: () => poolsOpened, queries };
 }
@@ -308,6 +312,7 @@ test("exports uses the wiring's driver", async () => {
     dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
     exportHost: () => ({ pickSavePath: async (o) => `/tmp/never-written/${o.defaultName}`, reveal: () => {} }),
     openWriter: (p) => ({
       begin: async () => { written.push(p); }, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0,
@@ -358,6 +363,7 @@ test("changes uses the wiring's driver", async () => {
     dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
     tabStore: { load: async () => [], save: async () => {} } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
   });
   const r = await w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
   assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
@@ -470,6 +476,7 @@ function tunneledHarness(o: { hangSessions?: boolean } = {}) {
     dataSource: (id) => (id === 'ds1' ? { id, name: 'One', color: 'none', readOnly: false } : undefined),
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
     exportHost: () => ({ pickSavePath: async (p) => `/tmp/never-written/${p.defaultName}`, reveal: () => {} }),
     openWriter: () => ({ begin: async () => {}, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0 }),
     renameExport: async () => {},
@@ -606,4 +613,21 @@ test("onLost closes that source's pool, sessions, exports and changesets and emi
 test('the wiring owns the TunnelManager and returns it', () => {
   const h = tunneledHarness();
   assert.ok(h.w.tunnels instanceof TunnelManager);
+});
+
+test('the wiring builds the statement history over the given store', async () => {
+  let saved: unknown[] = [];
+  const w = createDbWiring({
+    isEnabled: () => true,
+    emitChanged: () => {},
+    driver: { openPool: async () => { throw new Error('no pools'); }, openSession: async () => { throw new Error('no sessions'); } },
+    resolve: () => null,
+    dataSource: () => undefined,
+    tabStore: { load: async () => [], save: async () => {} } as unknown as DbTabStore,
+    consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    historyStore: { load: async () => saved, save: async (e: unknown[]) => { saved = e; } } as unknown as DbHistoryStore,
+  });
+  assert.ok(w.history instanceof DbHistoryService);
+  await w.history.append({ dataSourceId: 'ds1', source: 'agent', sessionId: 's', sessionName: 'S', sql: 'SELECT 1', kind: 'read', outcome: 'ok' });
+  assert.equal(saved.length, 1);
 });

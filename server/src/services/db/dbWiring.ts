@@ -1,10 +1,12 @@
 import type { DataSource } from '@argus/shared';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
+import type { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
 import { ConnectionManager } from './ConnectionManager.js';
 import { DbTabService } from './DbTabService.js';
 import { ConsoleService } from './ConsoleService.js';
 import { ConsoleTextService } from './ConsoleTextService.js';
+import { DbHistoryService } from './DbHistoryService.js';
 import { describeTable } from './introspect.js';
 import { fetchCellValue } from './cellValue.js';
 import { KILL_TIMEOUT_MS } from './limits.js';
@@ -30,6 +32,8 @@ export interface DbWiringDeps {
   dataSource: (id: string) => Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'> | undefined;
   tabStore: DbTabStore;
   consoleStore: DbConsoleStore;
+  /** Agent statement history (`dbhistory.json`). */
+  historyStore: DbHistoryStore;
   /** The save dialog and Reveal in Finder, injected by Electron main (`setDbExportHost`); undefined → 501. */
   exportHost?: () => DbExportHost | undefined;
   /** Tests only: the export file writer. */
@@ -58,6 +62,8 @@ export function createDbWiring(deps: DbWiringDeps): {
   exports: ExportService;
   /** Grid edits (`POST /:id/changes`), one transaction per Submit. */
   changes: ChangesetService;
+  /** Agent statement history, per data source (redacted, capped). */
+  history: DbHistoryService;
   /** The SSH tunnels every service connects through. Only the wiring and the data source routes close them. */
   tunnels: TunnelManager;
   applyBeta: () => Promise<void>;
@@ -97,6 +103,7 @@ export function createDbWiring(deps: DbWiringDeps): {
   const describe = (id: string, schema: string, table: string) => connections.use(id, (pool) => describeTable(pool, schema, table));
   const tabs = new DbTabService({ store: deps.tabStore, onChange: changed });
   const consoleText = new ConsoleTextService({ store: deps.consoleStore, onChange: changed, tabs });
+  const history = new DbHistoryService({ store: deps.historyStore });
   const consoles = new ConsoleService({
     driver,
     resolve: deps.resolve,
@@ -191,5 +198,5 @@ export function createDbWiring(deps: DbWiringDeps): {
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await closeAll();
   };
-  return { connections, tabs, consoleText, consoles, exports, changes, tunnels, applyBeta, closeAll, quit, notifyChanged: changed };
+  return { connections, tabs, consoleText, history, consoles, exports, changes, tunnels, applyBeta, closeAll, quit, notifyChanged: changed };
 }

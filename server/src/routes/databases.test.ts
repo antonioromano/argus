@@ -29,6 +29,9 @@ import type { TestSecrets } from '../services/db/testConnection.js';
 import { TunnelManager } from '../services/db/ssh/TunnelManager.js';
 import type { SshTunnel } from '../services/db/ssh/SshTunnel.js';
 import { PassThrough, type Duplex } from 'node:stream';
+import type { DbHistoryEntry } from '@argus/shared';
+import { DbHistoryService } from '../services/db/DbHistoryService.js';
+import type { DbHistoryStore } from '../persistence/DbHistoryStore.js';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
@@ -185,6 +188,15 @@ let changeCalls: Array<{ id: string; req: DbChangesetRequest }> = [];
 let changeCloses: string[] = [];
 let changesAnswer: () => Promise<ChangesetOutcome> = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
 
+// Statement history: a real DbHistoryService over an in-memory store; removals are recorded.
+let historyDisk: DbHistoryEntry[] = [];
+let historyRemovals: string[] = [];
+let historyHits = 0;
+const newHistory = () => new DbHistoryService({
+  store: { load: async () => [...historyDisk], save: async (e: DbHistoryEntry[]) => { historyDisk = [...e]; } } as unknown as DbHistoryStore,
+});
+let historySvc = newHistory();
+
 /** What the fake testConnection answers. */
 let testAnswer: (ds: DataSource) => TestConnectionResult = () => ({ ok: true, steps: [], serverVersion: '8.0' });
 
@@ -259,6 +271,11 @@ before(async () => {
         return { close: async () => { tunnelCloses.push(id); closeLog.push('tunnels'); await real?.close(); } };
       },
     },
+    history: {
+      ready: () => historySvc.ready(),
+      list: (id, limit) => { historyHits++; return historySvc.list(id, limit); },
+      removeForDataSource: async (id) => { historyRemovals.push(id); await historySvc.removeForDataSource(id); },
+    },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
   }));
@@ -283,6 +300,7 @@ beforeEach(async () => {
   exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = []; exportFail = null;
   exportStatement = { dataSourceId: 'abc', sql: 'SELECT n FROM app.t', params: [] };
   changeCalls = []; changeCloses = [];
+  historyDisk = []; historyRemovals = []; historyHits = 0; historySvc = newHistory();
   changesAnswer = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
 });
 
@@ -308,6 +326,7 @@ const ROUTES: Array<[string, string, unknown?]> = [
   ['GET', '/exports/e1'], ['DELETE', '/exports/e1'], ['POST', '/exports/e1/reveal'],
   // `confirmed: true` in the body never gets a request past the gates.
   ['POST', '/abc/changes', { schema: 'app', table: 't1', changes: [{ op: 'delete', key: { id: 1 } }], confirmed: true }],
+  ['GET', '/abc/history'],
 ];
 
 test('flag off → 404 on every route', async () => {
@@ -628,6 +647,49 @@ test('delete removes its tabs', async () => {
   const ws = await (await call('GET', '/workspace')).json();
   assert.deepEqual(ws.tabs.map((t: DbTab) => t.dataSourceId), ['other']);
   assert.deepEqual(ws.connections, []);
+});
+
+test('delete removes its statement history, and only its own', async () => {
+  saved();
+  saved('other');
+  await historySvc.append({ dataSourceId: 'abc', source: 'agent', sessionId: 's', sessionName: 'S', sql: 'SELECT 1', kind: 'read', outcome: 'ok' });
+  await historySvc.append({ dataSourceId: 'other', source: 'agent', sessionId: 's', sessionName: 'S', sql: 'SELECT 2', kind: 'read', outcome: 'ok' });
+  assert.equal((await call('DELETE', '/abc')).status, 204);
+  assert.deepEqual(historyRemovals, ['abc']);
+  assert.deepEqual(historyDisk.map((e) => e.dataSourceId), ['other']);
+  // A delete of an unknown source touches no history.
+  assert.equal((await call('DELETE', '/missing')).status, 404);
+  assert.deepEqual(historyRemovals, ['abc']);
+});
+
+test('GET /:id/history: newest first for a known source, 404 for an unknown one', async () => {
+  saved();
+  saved('other');
+  for (const [ds, sql] of [['abc', 'SELECT 1'], ['other', 'SELECT 2'], ['abc', 'SELECT 3']]) {
+    await historySvc.append({ dataSourceId: ds, source: 'agent', sessionId: 's', sessionName: 'S', sql, kind: 'read', outcome: 'ok' });
+  }
+  const res = await call('GET', '/abc/history');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(Object.keys(body), ['entries']);
+  assert.deepEqual(body.entries.map((e: DbHistoryEntry) => e.sql), ['SELECT 3', 'SELECT 1']);
+  assert.equal((await call('GET', '/missing/history')).status, 404);
+  assert.equal((await call('GET', '/bad%20id/history')).status, 404);
+  assert.equal(historyHits, 1, 'an unknown source never reaches the history');
+});
+
+test('GET /:id/history behind the gates: exposure 403 before the beta 404, no secret 403, beta off 404', async () => {
+  saved();
+  enabled = false;
+  const exposed = await call('GET', '/abc/history', undefined, { 'x-forwarded-for': '1.2.3.4' });
+  assert.equal(exposed.status, 403);
+  assert.deepEqual(await exposed.json(), { error: FORBIDDEN });
+  assert.equal((await call('GET', '/abc/history')).status, 404);
+  enabled = true;
+  const noSecret = await call('GET', '/abc/history', undefined, {}, false);
+  assert.equal(noSecret.status, 403);
+  assert.deepEqual(await noSecret.json(), { error: RENDERER_ONLY });
+  assert.equal(historyHits, 0);
 });
 
 test('a delete whose tab cleanup failed leaves no orphan: /workspace prunes tabs of unknown sources', async () => {

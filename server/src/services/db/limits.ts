@@ -59,3 +59,5 @@ export const AGENT_TIMEOUT_MS = CONSOLE_TIMEOUT_MS;
 export const DB_HISTORY_MAX_PER_SOURCE = 500;
 /** A history entry's SQL, in characters (longer text is cut). */
 export const DB_HISTORY_SQL_MAX_CHARS = 10000;
+/** A history entry's error text, in characters (longer text is cut). */
+export const DB_HISTORY_ERROR_MAX_CHARS = 1000;
