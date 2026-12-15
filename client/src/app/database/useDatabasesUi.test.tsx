@@ -66,14 +66,15 @@ const ws = (tabs: DbTab[], connected: string[] = []): DbWorkspace => ({
 });
 
 function fakeSocket() {
-  const handlers = new Map<string, Set<() => void>>();
+  type Fn = (...args: unknown[]) => void;
+  const handlers = new Map<string, Set<Fn>>();
   return {
     connected: true,
     emit: vi.fn(),
     listeners: (ev: string) => handlers.get(ev)?.size ?? 0,
-    on: (ev: string, fn: () => void) => { if (!handlers.has(ev)) handlers.set(ev, new Set()); handlers.get(ev)!.add(fn); },
-    off: (ev: string, fn: () => void) => { handlers.get(ev)?.delete(fn); },
-    fire: (ev: string) => { for (const fn of [...(handlers.get(ev) ?? [])]) fn(); },
+    on: (ev: string, fn: Fn) => { if (!handlers.has(ev)) handlers.set(ev, new Set()); handlers.get(ev)!.add(fn); },
+    off: (ev: string, fn: Fn) => { handlers.get(ev)?.delete(fn); },
+    fire: (ev: string, ...args: unknown[]) => { for (const fn of [...(handlers.get(ev) ?? [])]) fn(...args); },
   };
 }
 let socket = fakeSocket();
@@ -536,6 +537,25 @@ describe('useDatabasesUi', () => {
     expect(await disposed(store)).toBe(true);
     await mount(true);
     expect(socket.listeners('db:result')).toBe(1);
+  });
+
+  it('agent activity toasts while enabled', async () => {
+    await mount();
+    act(() => socket.fire('db:agent-activity', { dataSourceName: 'Prod DB', sessionName: 'worker', affectedRows: 3 }));
+    expect(mocks.pushToast).toHaveBeenCalledWith('worker changed 3 rows in Prod DB', 'ok');
+    act(() => socket.fire('db:agent-activity', { dataSourceName: 'Prod DB', sessionName: 'worker', affectedRows: 1 }));
+    expect(mocks.pushToast).toHaveBeenCalledWith('worker changed 1 row in Prod DB', 'ok');
+  });
+
+  it('no agent activity listener while the beta is off', async () => {
+    await mount(false);
+    expect(socket.listeners('db:agent-activity')).toBe(0);
+    await mount(true);
+    expect(socket.listeners('db:agent-activity')).toBe(1);
+    await mount(false);
+    expect(socket.listeners('db:agent-activity')).toBe(0);
+    act(() => socket.fire('db:agent-activity', { dataSourceName: 'Prod DB', sessionName: 'worker', affectedRows: 3 }));
+    expect(mocks.pushToast).not.toHaveBeenCalledWith('worker changed 3 rows in Prod DB', 'ok');
   });
 
   it('unmounting removes the db:result listener', async () => {

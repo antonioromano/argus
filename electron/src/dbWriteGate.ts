@@ -7,6 +7,10 @@ import type { DbWriteApprovalRequest, DbWriteDecision, PendingDbWriteView } from
  * every prod write is approved on its own.
  */
 export const DB_WRITE_LIMITS = { maxPending: 3, expiryMs: 600_000 } as const;
+/** The renderer arms Run this long after a card appears (client PendingLaunchCard's arming, the
+ *  same value, pinned by check-dep-sync). Main refuses an earlier approve too, so a renderer that
+ *  skips its arming still can't turn a stray click into a prod write. */
+export const START_DELAY_MS = 1000;
 
 export const DB_WRITE_MESSAGES = {
   denied: 'The user denied this statement in Argus.',
@@ -14,15 +18,16 @@ export const DB_WRITE_MESSAGES = {
   cancelled: 'Cancelled.',
   tooMany: 'Too many database writes are waiting for approval in Argus.',
   noSuch: 'No such pending write',
+  tooSoon: 'Too soon to approve: the request just arrived.',
 } as const;
 
 export interface DbWriteGateDeps {
   now(): number;
   newId(): string;
   targetWindow(): string;
-  /** Pending cards of `windowId` changed. `added` = a card appeared (main may bring the
-   *  window forward); `updated` = settled, expired, withdrawn, rehomed (never steals focus). */
-  changed(windowId: string, reason: 'added' | 'updated'): void;
+  /** Pending cards of `windowId` changed. `added` = a card appeared; `expired` = `view` left
+   *  because nobody answered it in time (tick); `updated` = approved, denied, withdrawn, rehomed. */
+  changed(windowId: string, reason: 'added' | 'updated' | 'expired', view?: PendingDbWriteView): void;
   notifyIfBackground(view: PendingDbWriteView, windowId: string): void;
 }
 
@@ -43,12 +48,13 @@ export function createDbWriteGate(deps: DbWriteGateDeps): DbWriteGate {
   const entries = new Map<string, Entry>();
 
   /** Removes the card and answers its waiter. False when it was already settled. */
-  const settle = (id: string, d: DbWriteDecision): boolean => {
+  const settle = (id: string, d: DbWriteDecision, expired = false): boolean => {
     const e = entries.get(id);
     if (!e) return false;
     entries.delete(id);
     e.resolve(d);
-    deps.changed(e.windowId, 'updated');
+    if (expired) deps.changed(e.windowId, 'expired', { ...e.view });
+    else deps.changed(e.windowId, 'updated');
     return true;
   };
   const isExpired = (e: Entry) => deps.now() - e.view.receivedAt > DB_WRITE_LIMITS.expiryMs;
@@ -80,6 +86,8 @@ export function createDbWriteGate(deps: DbWriteGateDeps): DbWriteGate {
     approve(id) {
       const e = entries.get(id);
       if (!e) return { ok: false, error: DB_WRITE_MESSAGES.noSuch };
+      // Not yet armed: refused, the card stays (the renderer's Run is disabled this long anyway).
+      if (deps.now() - e.view.receivedAt < START_DELAY_MS) return { ok: false, error: DB_WRITE_MESSAGES.tooSoon };
       // Past its time but not yet ticked: the card is stale, the agent hears it expired.
       if (isExpired(e)) {
         settle(id, { ok: false, error: DB_WRITE_MESSAGES.expired });
@@ -94,7 +102,7 @@ export function createDbWriteGate(deps: DbWriteGateDeps): DbWriteGate {
     },
 
     tick() {
-      for (const [id, e] of [...entries]) if (isExpired(e)) settle(id, { ok: false, error: DB_WRITE_MESSAGES.expired });
+      for (const [id, e] of [...entries]) if (isExpired(e)) settle(id, { ok: false, error: DB_WRITE_MESSAGES.expired }, true);
     },
 
     windowOf: (id) => entries.get(id)?.windowId,

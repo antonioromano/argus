@@ -2265,6 +2265,9 @@ export type DbWriteDecision = { ok: true } | { ok: false; error: string };
 export interface PendingDbWriteView {
   id: string; dataSourceName: string; target: string; statement: string; requestedBy: string; receivedAt: number;
 }
+/** Payload of main's `dbwrite:changed` hint. `expired`: a card left because nobody answered it in
+ *  time (not an approve, deny or abort), so the window can say so. */
+export interface DbWriteChangedHint { expired?: { id: string; requestedBy: string } }
 export type DbHistoryOutcome = 'ok' | 'error' | 'denied';
 export interface DbHistoryEntry {
   id: string; dataSourceId: string; at: number;

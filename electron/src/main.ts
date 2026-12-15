@@ -12,6 +12,7 @@ import { randomUUID } from 'crypto';
 import { parseLaunchUrl } from './launchLink.js';
 import { createLaunchGate, type LaunchGate, type McpLaunchDecision, type McpRequester } from './launchGate.js';
 import { createDbWriteGate, type DbWriteGate } from './dbWriteGate.js';
+import { dbWriteChanged } from './dbWriteAttention.js';
 import { systemSettingsUrl } from './systemSettings.js';
 import { appOrigin, isTrustedSender, isSessionId, isRect, isFontPx, isPlainObject, sanitizeShortcuts, menuInvokeTarget, isSettingsPayload, sanitizeLauncherImport, SETTINGS_PAYLOAD_MAX_BYTES, type IpcSenderLike } from './ipcGuards.js';
 import { backupFileName, backupsToPrune, defaultExportName } from './settingsFiles.js';
@@ -1393,11 +1394,13 @@ async function main() {
     now: () => Date.now(),
     newId: () => randomUUID(),
     targetWindow: () => getFocusedWindowId(),
-    changed: (w, reason) => {
-      // A new card must be seen: the agent is waiting on it. Expiry/settle/rehome never steal focus.
-      if (reason === 'added') bringLaunchWindowToFront(w);
-      sendTo(w, 'dbwrite:changed');
-    },
+    // Never steals focus (agent-initiated): a dock bounce in the background plus the notification
+    // below. An expiry carries who asked, for the window's toast.
+    changed: dbWriteChanged({
+      send: (w, hint) => sendTo(w, 'dbwrite:changed', hint),
+      appFocused: () => BrowserWindow.getFocusedWindow() !== null,
+      requestAttention: () => { if (process.platform === 'darwin') app.dock?.bounce('informational'); },
+    }),
     notifyIfBackground: (view, w) => {
       if (BrowserWindow.getFocusedWindow()) return;
       // Never the statement: it can carry row values, and Notification Center keeps it.

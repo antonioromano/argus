@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DbWriteApprovalRequest, DbWriteDecision } from '@argus/shared';
-import { createDbWriteGate, DB_WRITE_LIMITS, type DbWriteGateDeps } from './dbWriteGate.js';
+import { createDbWriteGate, DB_WRITE_LIMITS, START_DELAY_MS, type DbWriteGateDeps } from './dbWriteGate.js';
 
 const REQ = (over: Partial<DbWriteApprovalRequest> = {}): DbWriteApprovalRequest => ({
   dataSourceId: 'ds-1', dataSourceName: 'Prod DB', target: 'app (db.example.com/app)',
@@ -18,7 +18,7 @@ function make(over: Partial<DbWriteGateDeps> = {}) {
     now: () => t,
     newId: () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
     targetWindow: () => target,
-    changed: (w, reason) => log.push(`changed:${w}:${reason}`),
+    changed: (w, reason, v) => log.push(`changed:${w}:${reason}${v ? `:${v.requestedBy}` : ''}`),
     notifyIfBackground: (v, w) => log.push(`notify:${w}:${v.id}`),
     ...over,
   };
@@ -63,9 +63,10 @@ test('list returns copies, not the live views', async () => {
 });
 
 test('approve resolves ok and removes the card', async () => {
-  const { gate, log } = make();
+  const { gate, log, advance } = make();
   const p = gate.request(REQ());
   const id = gate.list('main')[0].id;
+  advance(START_DELAY_MS);
   assert.deepEqual(gate.approve(id), { ok: true });
   assert.deepEqual(await p, { ok: true });
   assert.deepEqual(gate.list('main'), []);
@@ -108,9 +109,10 @@ test('an already-aborted signal resolves at once with no card', async () => {
 });
 
 test('abort after approve changes nothing', async () => {
-  const { gate, log } = make();
+  const { gate, log, advance } = make();
   const ac = new AbortController();
   const p = gate.request(REQ(), ac.signal);
+  advance(START_DELAY_MS);
   gate.approve(gate.list('main')[0].id);
   const before = log.length;
   ac.abort();
@@ -131,7 +133,40 @@ test('expiry: tick removes the card and refuses', async () => {
   gate.tick();
   assert.deepEqual(await p, { ok: false, error: 'Nobody approved this statement in time.' });
   assert.deepEqual(gate.list('main'), []);
-  assert.ok(log.includes('changed:main:updated'));
+  // The renderer toasts an expiry, so main says which card expired and who asked.
+  assert.ok(log.includes('changed:main:expired:worker'));
+  assert.ok(!log.includes('changed:main:updated'));
+});
+
+test('approve before the card has been up START_DELAY_MS is refused and the card stays', async () => {
+  const { gate, log, advance } = make();
+  const box = track(gate.request(REQ()));
+  const id = gate.list('main')[0].id;
+  advance(START_DELAY_MS - 1);
+  const before = log.length;
+  assert.deepEqual(gate.approve(id), { ok: false, error: 'Too soon to approve: the request just arrived.' });
+  await flush();
+  assert.equal(box.value, undefined, 'the waiter is not answered');
+  assert.equal(gate.list('main').length, 1);
+  assert.equal(log.length, before, 'nothing changed');
+  advance(1);
+  assert.deepEqual(gate.approve(id), { ok: true });
+  await flush();
+  assert.deepEqual(box.value, { ok: true });
+});
+
+test('deny, abort and an approve past expiry are not reported as expired', async () => {
+  const { gate, log, advance } = make();
+  void gate.request(REQ());
+  gate.deny(gate.list('main')[0].id);
+  const ac = new AbortController();
+  void gate.request(REQ(), ac.signal);
+  ac.abort();
+  void gate.request(REQ());
+  advance(DB_WRITE_LIMITS.expiryMs + 1);
+  gate.approve(gate.list('main')[0].id);
+  await flush();
+  assert.equal(log.filter((l) => l.includes(':expired')).length, 0);
 });
 
 test('expiry: approve after the expiry time but before tick refuses and resolves the waiter', async () => {

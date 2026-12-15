@@ -245,8 +245,9 @@ contextBridge.exposeInMainWorld('electronDbWrite', {
   list: (): Promise<import('@argus/shared').PendingDbWriteView[]> => ipcRenderer.invoke('dbwrite:list'),
   approve: (id: string): Promise<import('@argus/shared').DbWriteDecision> => ipcRenderer.invoke('dbwrite:approve', id),
   deny: (id: string): Promise<void> => ipcRenderer.invoke('dbwrite:deny', id),
-  onChanged: (cb: () => void) => {
-    const l = () => cb();
+  // The hint names a card that expired (main's tick), so the window can toast it; else undefined.
+  onChanged: (cb: (hint?: import('@argus/shared').DbWriteChangedHint) => void) => {
+    const l = (_e: unknown, hint?: import('@argus/shared').DbWriteChangedHint) => cb(hint);
     ipcRenderer.on('dbwrite:changed', l);
     return () => ipcRenderer.off('dbwrite:changed', l);
   },

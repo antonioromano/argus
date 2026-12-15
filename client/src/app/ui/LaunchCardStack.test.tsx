@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { PendingLaunchView } from '@argus/shared';
+import type { PendingDbWriteView, PendingLaunchView } from '@argus/shared';
 import {
   registerOverlay, setSuppressionTransport, resetOverlayRegistryForTests,
 } from '../../hooks/nativeOverlayRegistry.js';
@@ -15,9 +15,13 @@ const view: PendingLaunchView = {
   warnings: [], state: 'pending', receivedAt: 0, canSaveAsLauncher: true,
 };
 const view2: PendingLaunchView = { ...view, id: 'id-2', agent: 'codex', folder: '/tmp/newest', receivedAt: 5 };
+const dbw = (id: string, receivedAt: number, requestedBy = 'worker'): PendingDbWriteView => ({
+  id, dataSourceName: 'Prod DB', target: 'app (h/app)', statement: `DELETE FROM t -- ${id}`, requestedBy, receivedAt,
+});
 
 let container: HTMLDivElement; let root: Root;
 let pending: PendingLaunchView[];
+let writes: PendingDbWriteView[];
 let roCallback: (() => void) | null = null;
 const disconnect = vi.fn();
 let hidden: string[]; let shown: string[];
@@ -26,7 +30,7 @@ let stackRect = { x: 600, y: 64, width: 460, height: 300 };
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  roCallback = null; disconnect.mockClear(); pending = [view];
+  roCallback = null; disconnect.mockClear(); pending = [view]; writes = [];
   stackRect = { x: 600, y: 64, width: 460, height: 300 };
   resetOverlayRegistryForTests();
   hidden = []; shown = [];
@@ -39,11 +43,15 @@ beforeEach(() => {
   (window as unknown as { electronLaunch: unknown }).electronLaunch = {
     list: async () => pending, onChanged: () => () => {}, onToast: () => () => {}, approve: async () => ({ ok: true }), discard: async () => {},
   };
+  (window as unknown as { electronDbWrite: unknown }).electronDbWrite = {
+    list: async () => writes, onChanged: () => () => {}, approve: async () => ({ ok: true }), deny: async () => {},
+  };
   container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
 });
 afterEach(() => {
   act(() => root.unmount()); container.remove();
   delete (window as unknown as { electronLaunch?: unknown }).electronLaunch;
+  delete (window as unknown as { electronDbWrite?: unknown }).electronDbWrite;
   vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers();
 });
 
@@ -105,5 +113,48 @@ describe('LaunchCardStack', () => {
     act(() => root.unmount());
     expect(() => focusPendingLaunch()).not.toThrow();
     root = createRoot(container);
+  });
+
+  describe('DB write cards', () => {
+    const dbCards = () => [...container.querySelectorAll('[data-testid="dbwrite-card"]')];
+    const launchCards = () => [...container.querySelectorAll('[data-testid="launch-card"]')];
+
+    it('renders DB cards even with no pending launches', async () => {
+      pending = []; writes = [dbw('w1', 3)];
+      await act(async () => { root.render(<LaunchCardStack />); });
+      expect(dbCards()).toHaveLength(1);
+      expect(launchCards()).toHaveLength(0);
+    });
+
+    it('renders nothing when both lists are empty', async () => {
+      pending = []; writes = [];
+      await act(async () => { root.render(<LaunchCardStack />); });
+      expect(container.innerHTML).toBe('');
+    });
+
+    it('DB cards go first, oldest first, and share the visible cap with launches', async () => {
+      pending = [view]; writes = [dbw('w2', 9), dbw('w1', 3)];
+      await act(async () => { root.render(<LaunchCardStack />); });
+      const cards = [...container.querySelectorAll('[data-testid="dbwrite-card"], [data-testid="launch-card"]')];
+      expect(cards).toHaveLength(2);
+      expect(cards.map((c) => c.getAttribute('data-testid'))).toEqual(['dbwrite-card', 'dbwrite-card']);
+      expect(cards[0].textContent).toContain('-- w1');
+      expect(container.textContent).toContain('+1 more');
+    });
+
+    it('announces the newest DB card by who asked', async () => {
+      pending = [view]; writes = [dbw('w1', 99, 'migrator')];
+      await act(async () => { root.render(<LaunchCardStack />); });
+      const live = container.querySelectorAll('[aria-live="assertive"]');
+      expect(live).toHaveLength(1);
+      expect(live[0].textContent).toBe('Database write request from migrator');
+    });
+
+    it('keeps native overlays hidden under a stack of only DB cards', async () => {
+      pending = []; writes = [dbw('w1', 3)];
+      registerOverlay('under', { x: 700, y: 100, width: 200, height: 200 });
+      await act(async () => { root.render(<LaunchCardStack />); });
+      expect(hidden).toEqual(['under']);
+    });
   });
 });

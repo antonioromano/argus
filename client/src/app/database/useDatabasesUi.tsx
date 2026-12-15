@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Database, SquareTerminal } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
 import type {
-  ClientToServerEvents, DataSourceInput, DataSourceView, DbOpenTabRequest, DbTab, ServerToClientEvents,
+  ClientToServerEvents, DataSourceInput, DataSourceView, DbAgentActivity, DbOpenTabRequest, DbTab, ServerToClientEvents,
 } from '@argus/shared';
 import { useDataSources } from '../../hooks/useDataSources.js';
 import { useDbWorkspace } from '../../hooks/useDbWorkspace.js';
@@ -209,6 +209,17 @@ export function useDatabasesUi(
       return next;
     });
   }, [connected, connecting, connectErrors]);
+
+  // An agent's write that ran (MCP db_execute): one toast per write. Listening only while the
+  // beta is on; the server emits nothing while it is off either.
+  useEffect(() => {
+    if (!enabled) return;
+    const onActivity = (a: DbAgentActivity) => {
+      pushToast(`${a.sessionName} changed ${a.affectedRows === 1 ? '1 row' : `${a.affectedRows} rows`} in ${a.dataSourceName}`, 'ok');
+    };
+    socket.on('db:agent-activity', onActivity);
+    return () => { socket.off('db:agent-activity', onActivity); };
+  }, [enabled, socket]);
 
   // ---- run stores, one registry per window while enabled ----
   const [registry, setRegistry] = useState<DbRunRegistry | null>(null);
