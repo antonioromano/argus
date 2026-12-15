@@ -38,32 +38,38 @@ export function Segmented<T extends string>({
       {options.map((o) => {
         const on = o.value === value;
         return (
+          // L1: a disabled button gets no hover in Electron, so its hint could never show. Each
+          // option sits in a wrapper that is always there (toggling `disabled` never remounts the
+          // button or drops its focus); the disabled button lets the pointer through to it.
           <Tooltip key={o.value} content={o.title}>
-            <button
-              key={o.value}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              disabled={disabled}
-              onClick={() => onChange(o.value)}
-              style={{
-                all: 'unset',
-                cursor: disabled ? 'not-allowed' : 'pointer',
-                opacity: disabled ? 0.5 : 1,
-                padding: compact ? 'var(--s-1-5) var(--s-2)' : 'var(--s-1-5) var(--s-3)',
-                minWidth: compact ? 0 : 64,
-                textAlign: 'center',
-                boxSizing: 'border-box',
-                background: on ? 'var(--accent-bg)' : 'var(--bg-1)',
-                border: `1px solid ${on ? 'var(--accent-edge)' : 'var(--line-2)'}`,
-                borderRadius: 'var(--r-2)',
-                fontSize: 'var(--t-sm)',
-                color: on ? 'var(--accent)' : 'var(--fg-1)',
-                transition: 'background var(--dur-fast), border-color var(--dur-fast)',
-              }}
-            >
-              {o.label}
-            </button>
+            <span style={{ display: 'inline-flex', cursor: disabled ? 'not-allowed' : undefined }}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={on}
+                aria-description={o.title}
+                disabled={disabled}
+                onClick={() => onChange(o.value)}
+                style={{
+                  all: 'unset',
+                  cursor: disabled ? 'not-allowed' : 'pointer',
+                  pointerEvents: disabled ? 'none' : undefined,
+                  opacity: disabled ? 0.5 : 1,
+                  padding: compact ? 'var(--s-1-5) var(--s-2)' : 'var(--s-1-5) var(--s-3)',
+                  minWidth: compact ? 0 : 64,
+                  textAlign: 'center',
+                  boxSizing: 'border-box',
+                  background: on ? 'var(--accent-bg)' : 'var(--bg-1)',
+                  border: `1px solid ${on ? 'var(--accent-edge)' : 'var(--line-2)'}`,
+                  borderRadius: 'var(--r-2)',
+                  fontSize: 'var(--t-sm)',
+                  color: on ? 'var(--accent)' : 'var(--fg-1)',
+                  transition: 'background var(--dur-fast), border-color var(--dur-fast)',
+                }}
+              >
+                {o.label}
+              </button>
+            </span>
           </Tooltip>
         );
       })}
