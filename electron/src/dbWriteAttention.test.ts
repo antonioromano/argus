@@ -54,5 +54,7 @@ test('main wires DB write cards through dbWriteChanged, not bringLaunchWindowToF
   const end = src.indexOf('\n  });', start);
   const block = src.slice(start, end);
   assert.match(block, /changed: dbWriteChanged\(/);
-  assert.doesNotMatch(block, /bringLaunchWindowToFront|app\.focus|focusAppWindow\(w\)/);
+  assert.doesNotMatch(block, /bringLaunchWindowToFront|app\.focus|focusAppWindow\(w\)|showWindow\(/);
+  // Any `.focus(` call except the notification's click handler (a user action) is banned.
+  assert.doesNotMatch(block.replace(/\(\) => focusAppWindow\(dbWriteGate\?\.windowOf\(view\.id\) \?\? 'main'\)/, ''), /\.focus\(|focusAppWindow\(/);
 });

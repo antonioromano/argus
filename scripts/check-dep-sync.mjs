@@ -174,6 +174,7 @@ const DUPLICATED_CONSTS = [
   { name: 'DOCS_URL', shared: 'client/src/constants/docs.ts', server: 'electron/src/helpLinks.ts' },
   // Approval cards arm Run this long; main refuses an earlier DB write approve.
   { name: 'START_DELAY_MS', shared: 'client/src/app/ui/useArming.ts', server: 'electron/src/dbWriteGate.ts' },
+  { name: 'NO_SUCH_PENDING_WRITE', shared: 'client/src/hooks/useDbWriteApprovals.ts', server: 'electron/src/dbWriteGate.ts' },
   // Databases console: the renderer refuses a run past the server's limits with the server's words.
   { name: 'MAX_STATEMENTS_PER_RUN', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
   { name: 'CONSOLE_TEXT_MAX_BYTES', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },

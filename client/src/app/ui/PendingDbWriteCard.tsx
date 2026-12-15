@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import type { DbWriteDecision, PendingDbWriteView } from '@argus/shared';
 import { Button, Row, Stack, Text } from '../../components/primitives/index.js';
+import { NO_SUCH_PENDING_WRITE } from '../../hooks/useDbWriteApprovals.js';
 import { toastError } from '../../errors/toastError.js';
-import { useArming } from './useArming.js';
+import { START_DELAY_MS, useArming } from './useArming.js';
 
 interface Props {
   view: PendingDbWriteView;
@@ -26,7 +27,8 @@ export function PendingDbWriteCard({ view, index = 0, onApprove, onDeny }: Props
     setBusy(true);
     try {
       const res = await onApprove(view.id);
-      if (!res.ok) toastError(new Error(res.error), 'Couldn’t approve the database write');
+      // Already gone (it expired a moment ago): the expiry toast says so; a second one would only confuse.
+      if (!res.ok && res.error !== NO_SUCH_PENDING_WRITE) toastError(new Error(res.error), 'Couldn’t approve the database write');
     } catch (err) {
       toastError(err, 'Couldn’t approve the database write');
     } finally {
@@ -65,8 +67,26 @@ export function PendingDbWriteCard({ view, index = 0, onApprove, onDeny }: Props
       </Stack>
       <Row justify="end" gap={2} style={{ borderTop: '1px solid var(--line-2)', padding: 'var(--s-3) var(--s-4)' }}>
         <Button variant="secondary" onClick={() => void onDeny(view.id)}>Deny</Button>
-        <Button variant="danger" disabled={!armed} loading={busy} onClick={() => void run()}>Run</Button>
+        {/* As the launch card's Start: aria-disabled (still focusable, so re-arming on window focus
+            never drops keyboard focus), an arming bar, and the isArmed() guard in run(). */}
+        <button
+          data-testid="dbwrite-run"
+          type="button"
+          aria-disabled={!armed || busy}
+          onClick={() => void run()}
+          style={{
+            position: 'relative', overflow: 'hidden', padding: 'var(--s-1) var(--s-4)', borderRadius: 'var(--r-3)',
+            border: '1px solid color-mix(in srgb, var(--danger) 33%, transparent)', background: 'var(--danger-bg)', color: 'var(--danger)',
+            cursor: armed && !busy ? 'pointer' : 'not-allowed', opacity: armed && !busy ? 1 : 0.6,
+          }}
+        >
+          Run
+          {!armed && !busy && (
+            <span data-testid="dbwrite-arm-bar" aria-hidden="true" style={{ position: 'absolute', left: 0, bottom: 0, height: 2, background: 'var(--danger)', animation: `launch-arm ${START_DELAY_MS}ms linear forwards` }} />
+          )}
+        </button>
       </Row>
+      <style>{'@keyframes launch-arm { from { width: 0 } to { width: 100% } }'}</style>
     </div>
   );
 }

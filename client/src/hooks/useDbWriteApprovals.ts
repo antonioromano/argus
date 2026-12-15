@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import type { DbWriteChangedHint, DbWriteDecision, PendingDbWriteView } from '@argus/shared';
 import { pushToast } from '../components/primitives/Toast.js';
 
+/** Main's answer to approving a card it no longer holds (electron dbWriteGate; check-dep-sync pins it). */
+export const NO_SUCH_PENDING_WRITE = 'No such pending write';
+
 /** Agent writes to prod data sources waiting for THIS window's approval. State lives in Electron
  *  main; `dbwrite:changed` is a hint to re-read it (like useLaunches). A hint naming an expired
  *  card toasts it: the card just vanished and the agent was told nobody answered. */

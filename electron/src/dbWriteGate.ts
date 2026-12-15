@@ -12,12 +12,15 @@ export const DB_WRITE_LIMITS = { maxPending: 3, expiryMs: 600_000 } as const;
  *  skips its arming still can't turn a stray click into a prod write. */
 export const START_DELAY_MS = 1000;
 
+/** The renderer matches this to skip an error toast (the card expired; its own toast explains). */
+export const NO_SUCH_PENDING_WRITE = 'No such pending write';
+
 export const DB_WRITE_MESSAGES = {
   denied: 'The user denied this statement in Argus.',
   expired: 'Nobody approved this statement in time.',
   cancelled: 'Cancelled.',
   tooMany: 'Too many database writes are waiting for approval in Argus.',
-  noSuch: 'No such pending write',
+  noSuch: NO_SUCH_PENDING_WRITE,
   tooSoon: 'Too soon to approve: the request just arrived.',
 } as const;
 

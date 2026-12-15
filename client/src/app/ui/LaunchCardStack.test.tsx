@@ -6,7 +6,7 @@ import {
   registerOverlay, setSuppressionTransport, resetOverlayRegistryForTests,
 } from '../../hooks/nativeOverlayRegistry.js';
 import { LaunchCardStack } from './LaunchCardStack.js';
-import { focusPendingLaunch } from './launchFocus.js';
+import { focusPendingLaunch, hasPendingLaunch } from './launchFocus.js';
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
@@ -37,7 +37,7 @@ beforeEach(() => {
   setSuppressionTransport({ hide: (id) => hidden.push(id), show: (id) => shown.push(id) });
   vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { roCallback = cb; } observe() {} unobserve() {} disconnect = disconnect; });
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const r = this.getAttribute('aria-label') === 'Pending launches' ? stackRect : { x: 0, y: 0, width: 0, height: 0 };
+    const r = this.getAttribute('aria-label') === 'Pending approvals' ? stackRect : { x: 0, y: 0, width: 0, height: 0 };
     return { ...r, top: r.y, left: r.x, right: r.x + r.width, bottom: r.y + r.height, toJSON() {} } as DOMRect;
   });
   (window as unknown as { electronLaunch: unknown }).electronLaunch = {
@@ -87,7 +87,7 @@ describe('LaunchCardStack', () => {
 
   it('caps its height to the viewport and scrolls', async () => {
     await act(async () => { root.render(<LaunchCardStack />); });
-    const stack = container.querySelector('[aria-label="Pending launches"]') as HTMLElement;
+    const stack = container.querySelector('[aria-label="Pending approvals"]') as HTMLElement;
     // jsdom reorders calc terms, so assert the parts
     expect(stack.style.maxHeight).toContain('100vh');
     expect(stack.style.maxHeight).toContain('64px');
@@ -97,7 +97,7 @@ describe('LaunchCardStack', () => {
   it('M9: the assertive live region announces only the newest card, not the whole stack', async () => {
     pending = [view, view2];
     await act(async () => { root.render(<LaunchCardStack />); });
-    const stack = container.querySelector('[aria-label="Pending launches"]') as HTMLElement;
+    const stack = container.querySelector('[aria-label="Pending approvals"]') as HTMLElement;
     expect(stack.getAttribute('aria-live')).toBeNull();
     const live = container.querySelectorAll('[aria-live="assertive"]');
     expect(live).toHaveLength(1);
@@ -155,6 +155,22 @@ describe('LaunchCardStack', () => {
       registerOverlay('under', { x: 700, y: 100, width: 200, height: 200 });
       await act(async () => { root.render(<LaunchCardStack />); });
       expect(hidden).toEqual(['under']);
+    });
+
+    it('File → Review Pending Launch reaches a DB card, and the palette row sees it', async () => {
+      pending = []; writes = [dbw('w1', 3)];
+      await act(async () => { root.render(<LaunchCardStack />); });
+      expect(hasPendingLaunch()).toBe(true);
+      act(() => focusPendingLaunch());
+      const focused = document.activeElement as HTMLElement;
+      expect(focused.tagName).toBe('BUTTON');
+      expect(focused.closest('[data-testid="dbwrite-card"]')).not.toBeNull();
+    });
+
+    it('no cards: nothing to review', async () => {
+      pending = []; writes = [];
+      await act(async () => { root.render(<LaunchCardStack />); });
+      expect(hasPendingLaunch()).toBe(false);
     });
   });
 });

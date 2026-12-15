@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { PendingDbWriteView } from '@argus/shared';
 import { PendingDbWriteCard } from './PendingDbWriteCard.js';
 import { START_DELAY_MS } from './useArming.js';
+import { NO_SUCH_PENDING_WRITE } from '../../hooks/useDbWriteApprovals.js';
 
 const toast = vi.hoisted(() => ({ toastError: vi.fn() }));
 vi.mock('../../errors/toastError.js', () => ({ toastError: toast.toastError }));
@@ -30,6 +31,8 @@ async function render(view: Partial<PendingDbWriteView> = {}, h: { onApprove?: M
 }
 const q = (sel: string) => container.querySelector(sel) as HTMLElement;
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === label) as HTMLButtonElement;
+const runBtn = () => q('[data-testid="dbwrite-run"]') as HTMLButtonElement;
+const armingBar = () => runBtn().querySelector('[data-testid="dbwrite-arm-bar"]');
 const arm = async () => { await act(async () => { vi.advanceTimersByTime(START_DELAY_MS); }); };
 
 describe('PendingDbWriteCard', () => {
@@ -49,30 +52,48 @@ describe('PendingDbWriteCard', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
-  it('Run is disabled for the delay, then calls onApprove(id)', async () => {
+  it('Run is aria-disabled with an arming bar for the delay, then calls onApprove(id)', async () => {
     const { onApprove } = await render();
-    expect(button('Run').disabled).toBe(true);
-    await act(async () => { button('Run').click(); });
+    expect(runBtn().textContent).toBe('Run');
+    expect(runBtn().type).toBe('button');
+    expect(runBtn().getAttribute('aria-disabled')).toBe('true');
+    // Still focusable and in the tab order while arming (not the `disabled` attribute).
+    expect(runBtn().disabled).toBe(false);
+    runBtn().focus();
+    expect(document.activeElement).toBe(runBtn());
+    expect(armingBar()).not.toBeNull();
+    expect((armingBar() as HTMLElement).style.animation).toContain(`${START_DELAY_MS}ms`);
+    await act(async () => { runBtn().click(); });
     expect(onApprove).not.toHaveBeenCalled();
     await arm();
-    expect(button('Run').disabled).toBe(false);
-    expect(document.activeElement).not.toBe(button('Run'));
-    await act(async () => { button('Run').click(); });
+    expect(runBtn().getAttribute('aria-disabled')).toBe('false');
+    expect(armingBar()).toBeNull();
+    await act(async () => { runBtn().click(); });
     expect(onApprove).toHaveBeenCalledWith('w-1');
   });
 
-  it('Run re-arms when the card moves and when the window regains focus', async () => {
+  it('Run is never autofocused', async () => {
+    await render();
+    await arm();
+    expect(document.activeElement).not.toBe(runBtn());
+  });
+
+  it('Run re-arms when the card moves and when the window regains focus, keeping keyboard focus', async () => {
     const h = { onApprove: vi.fn(async () => ({ ok: true })), onDeny: vi.fn(), index: 0 };
     await render({}, h);
     await arm();
     await render({}, { ...h, index: 1 });
-    expect(button('Run').disabled).toBe(true);
+    expect(runBtn().getAttribute('aria-disabled')).toBe('true');
     await arm();
-    expect(button('Run').disabled).toBe(false);
+    expect(runBtn().getAttribute('aria-disabled')).toBe('false');
+    runBtn().focus();
     await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(button('Run').disabled).toBe(true);
+    expect(runBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(runBtn());
+    await act(async () => { runBtn().click(); });
+    expect(h.onApprove).not.toHaveBeenCalled();
     await arm();
-    expect(button('Run').disabled).toBe(false);
+    expect(runBtn().getAttribute('aria-disabled')).toBe('false');
   });
 
   it('Deny calls onDeny(id) at once', async () => {
@@ -95,9 +116,18 @@ describe('PendingDbWriteCard', () => {
     const onApprove = vi.fn(async () => ({ ok: false, error: 'Nobody approved this statement in time.' }));
     await render({}, { onApprove });
     await arm();
-    await act(async () => { button('Run').click(); });
+    await act(async () => { runBtn().click(); });
     expect(toast.toastError).toHaveBeenCalledTimes(1);
     const [err] = toast.toastError.mock.calls[0];
     expect((err as Error).message).toBe('Nobody approved this statement in time.');
+  });
+
+  it('approving a card that is already gone shows no error toast (the expiry toast explains it)', async () => {
+    const onApprove = vi.fn(async () => ({ ok: false, error: NO_SUCH_PENDING_WRITE }));
+    await render({}, { onApprove });
+    await arm();
+    await act(async () => { runBtn().click(); });
+    expect(onApprove).toHaveBeenCalled();
+    expect(toast.toastError).not.toHaveBeenCalled();
   });
 });

@@ -12,14 +12,15 @@ export function registerLaunchStack(el: HTMLElement | null): () => void {
   return () => { if (mountedStack === el) mountedStack = null; };
 }
 
-const PENDING = '[data-testid="launch-prompt"], [data-testid="launch-card"] button';
+// Launch cards and agent DB write cards (both live in the stack); the first match in DOM order.
+const PENDING = '[data-testid="launch-prompt"], [data-testid="launch-card"] button, [data-testid="dbwrite-card"] button';
 
-/** Focus the newest pending launch's first control, if a stack is showing one. */
+/** Focus the first pending card's first control (a DB write or a launch), if a stack is showing one. */
 export function focusPendingLaunch(): void {
   mountedStack?.querySelector<HTMLElement>(PENDING)?.focus();
 }
 
-/** Whether a stack is showing a launch to review (gates the palette's row). */
+/** Whether a stack is showing a launch or DB write to review (gates the palette's row). */
 export function hasPendingLaunch(): boolean {
   return !!mountedStack?.querySelector(PENDING);
 }

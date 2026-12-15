@@ -57,7 +57,7 @@ export function LaunchCardStack() {
   return (
     <div
       ref={ref}
-      aria-label="Pending launches"
+      aria-label="Pending approvals"
       style={{ position: 'fixed', top: STACK_TOP, right: 16, zIndex: 'var(--z-pop)' as unknown as number, display: 'flex', flexDirection: 'column', gap: 'var(--s-2)', maxHeight: `calc(100vh - ${STACK_TOP}px - 16px)`, overflowY: 'auto' }}
     >
       <SuppressUnder stack={ref} />
