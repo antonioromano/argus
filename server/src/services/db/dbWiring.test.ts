@@ -583,11 +583,19 @@ test("onLost closes that source's pool, sessions, exports and changesets and emi
   spy('exports', h.w.exports as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
   spy('changes', h.w.changes as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
   spy('connections', h.w.connections as unknown as Record<'close', (id: string) => Promise<void>>, 'close');
+  const detach = h.w.tunnels.detach.bind(h.w.tunnels);
+  h.w.tunnels.detach = (id: string) => {
+    calls.push(`detach:${id}`);
+    const d = detach(id);
+    return { close: async () => { calls.push(`tunnels:${id}`); await d.close(); } };
+  };
   const before = h.emitted();
   h.tunnels.made[0].lose();
   await until(() => h.emitted() > before);
-  assert.deepEqual([...calls].sort(), ['changes:ds1', 'connections:ds1', 'consoles:ds1', 'exports:ds1']);
-  assert.equal(calls.at(-1), 'connections:ds1', 'the pool closes after the sessions stop');
+  // Detached first (a use() meanwhile dials afresh), stops together, then the pool, the tunnels last.
+  assert.equal(calls[0], 'detach:ds1');
+  assert.deepEqual([...calls.slice(1, 4)].sort(), ['changes:ds1', 'consoles:ds1', 'exports:ds1']);
+  assert.deepEqual(calls.slice(4), ['connections:ds1', 'tunnels:ds1']);
   assert.deepEqual(h.w.connections.state(), []);
   await until(() => h.w.exports.status(exportId)?.state !== 'running');
   assert.equal(h.w.exports.status(exportId)?.state, 'error');

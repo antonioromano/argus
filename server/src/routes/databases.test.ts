@@ -25,6 +25,9 @@ import type { DbChangesetRequest } from '@argus/shared';
 import { DbConnectError as ChangesDbError } from '../services/db/ConnectionManager.js';
 import type { ChangesetOutcome } from '../services/db/ChangesetService.js';
 import type { TestSecrets } from '../services/db/testConnection.js';
+import { TunnelManager } from '../services/db/ssh/TunnelManager.js';
+import type { SshTunnel } from '../services/db/ssh/SshTunnel.js';
+import { PassThrough, type Duplex } from 'node:stream';
 
 const PASSWORD = 'hunter2-very-secret';
 const FORBIDDEN = 'Databases are only available on this Mac.';
@@ -45,6 +48,11 @@ let stored: Record<string, string | null> = {};
 let storedPassphrase: Record<string, string | null> = {};
 let storedKey: Record<string, string | null> = {};
 let tunnelCloses: string[] = [];
+let tunnelDetaches: string[] = [];
+/** Set by a test to use a real TunnelManager in place of the recording fake. */
+let realTunnels: TunnelManager | null = null;
+/** Runs inside `connections.close`, between the route's awaits. */
+let onPoolClose: ((id: string) => Promise<void>) | null = null;
 
 const service = {
   ready: async () => {},
@@ -70,8 +78,12 @@ const service = {
     return had;
   },
   resolveSecrets: (id: string) => ({ password: stored[id] ?? null, sshPassphrase: storedPassphrase[id] ?? null }),
-  readArgusKey: (id: string) => storedKey[id] ?? null,
+  readArgusKey: (id: string): string | null => {
+    if (keyReadFails) throw new Error('User interaction is not allowed. (-25308) KEYCHAIN-RAW-DETAIL');
+    return storedKey[id] ?? null;
+  },
 };
+let keyReadFails = false;
 
 // Real ConnectionManager over a fake driver, so redaction and close are the real ones.
 let connectError: ((o: DbConnectOptions) => Error) | null = null;
@@ -192,7 +204,7 @@ before(async () => {
       acquire: (id) => connections.acquire(id),
       use: (id, fn) => connections.use(id, fn),
       state: () => connections.state(),
-      close: async (id) => { closedIds.push(id); closeLog.push('pool'); await connections.close(id); },
+      close: async (id) => { closedIds.push(id); closeLog.push('pool'); await onPoolClose?.(id); await connections.close(id); },
     },
     tabs: {
       ready: () => tabSvc.ready(),
@@ -238,7 +250,13 @@ before(async () => {
         closeLog.push('changes');
       },
     },
-    tunnels: { closeFor: async (id) => { tunnelCloses.push(id); closeLog.push('tunnels'); } },
+    tunnels: {
+      detach: (id) => {
+        tunnelDetaches.push(id);
+        const real = realTunnels?.detach(id);
+        return { close: async () => { tunnelCloses.push(id); closeLog.push('tunnels'); await real?.close(); } };
+      },
+    },
     introspect,
     onDataSourcesChanged: () => { dsChanged++; },
   }));
@@ -252,6 +270,7 @@ after(async () => {
 });
 beforeEach(async () => {
   enabled = true; items = []; tested = []; stored = {}; storedPassphrase = {}; storedKey = {}; tunnelCloses = [];
+  tunnelDetaches = []; realTunnels = null; onPoolClose = null; keyReadFails = false;
   testAnswer = () => ({ ok: true, steps: [], serverVersion: '8.0' });
   await connections.closeAll();
   connections = newConnections(); connectError = null; opened = []; poolsClosed = 0; closedIds = [];
@@ -1173,7 +1192,44 @@ test('close paths stop consoles and exports before the pool closes (their KILL s
   assert.deepEqual(log.slice(-2), ['pool', 'tunnels'], 'delete: the tunnel closes last');
   assert.deepEqual([...log].sort(), ['changes', 'consoles', 'exports', 'pool', 'tunnels']);
   assert.deepEqual(tunnelCloses, ['abc', 'abc', 'abc']);
+  assert.deepEqual(tunnelDetaches, ['abc', 'abc', 'abc']);
   assert.deepEqual(changeCloses, ['abc', 'abc', 'abc'], 'disconnect, PUT and delete each stop the changesets');
+});
+
+test('close paths detach the tunnels first: a use() between the awaits dials a fresh tunnel that stays open', async () => {
+  saved();
+  const made: Array<{ closes: number }> = [];
+  realTunnels = new TunnelManager({
+    idleMs: 60000,
+    open: () => {
+      const t = { closes: 0 };
+      made.push(t);
+      return {
+        connect: async () => ({ reachedMs: 1, authMs: 1 }),
+        stream: (): Duplex => new PassThrough(),
+        close: async () => { t.closes++; },
+      } as unknown as SshTunnel;
+    },
+  });
+  const target = {
+    dataSourceId: 'abc', shareKey: 'abc|bastion', host: 'bastion', port: 22, user: 'u',
+    hostKeyFingerprint: 'SHA256:a', loadKey: async () => 'K', passphrase: null,
+  };
+  (await realTunnels.acquire(target, 1000)).release();
+  assert.equal(made.length, 1);
+  for (const [m, p, b] of [['POST', '/abc/disconnect'], ['PUT', '/abc', input({ host: 'other.local' })]] as const) {
+    let lease: Awaited<ReturnType<TunnelManager['acquire']>> | null = null;
+    const before = made.length;
+    // A pool opened while the source is closing (a use() that lands between the awaits).
+    onPoolClose = async () => { lease = await realTunnels!.acquire(target, 1000); };
+    assert.equal((await call(m, p, b)).status, m === 'PUT' ? 200 : 204);
+    onPoolClose = null;
+    assert.equal(made.length, before + 1, `${m} ${p}: the use() got a fresh tunnel`);
+    assert.equal(made[before - 1].closes, 1, `${m} ${p}: the old tunnel closed`);
+    assert.equal(made[before].closes, 0, `${m} ${p}: the fresh tunnel stays open`);
+    lease!.release();
+  }
+  await realTunnels.closeAll();
 });
 
 test('delete and disconnect close the data source\'s exports', async () => {
@@ -1321,8 +1377,9 @@ test('POST /:id/changes accepts a body over the app-wide 1 MB limit', async () =
       assert.ok(!Object.hasOwn(ds.ssh, 'publicKey'), 'no publicKey');
       assert.deepEqual(Object.keys(ds.ssh).sort(), ['host', 'hostKeyFingerprint', 'keySource', 'port', 'user']);
       assert.ok(!Object.hasOwn(ds, 'regenerateSshKey'));
-      // The saved key is still the one sent: publicKey is not part of the target.
-      assert.equal(secretsOf().sshKey, KEY);
+      // The saved key is still the one sent: publicKey is not part of the target. A top-level
+      // regenerateSshKey asks for a new pair, so the old key isn't tested (its own test below).
+      assert.equal(secretsOf().sshKey, Object.hasOwn(body, 'regenerateSshKey') ? null : KEY);
     }
   });
 
@@ -1334,6 +1391,32 @@ test('POST /:id/changes accepts a body over the app-wide 1 MB limit', async () =
       assert.ok(!text.includes('PRIVATE KEY'), p);
       assert.ok(!text.includes('saved-argus-key'), p);
       assert.ok(!text.includes('stored-pp') && !text.includes('stored-pw'), p);
+    }
+  });
+
+  test('POST /test with "Create a new key pair" asks for a save instead of testing the old key', async () => {
+    const argus = { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'argus' as const, hostKeyFingerprint: FP };
+    saveSsh({ ssh: argus });
+    await call('POST', '/test', { ...input({ ssh: argus }), id: 'abc', regenerateSshKey: true });
+    assert.equal(secretsOf().sshKey, null, 'the old key is not sent: the test answers "Save the data source to create its key…"');
+    assert.equal(secretsOf().sshPassphrase, 'stored-pp');
+    tested = [];
+    await call('POST', '/test', { ...input({ ssh: argus }), id: 'abc', regenerateSshKey: false });
+    assert.equal(secretsOf().sshKey, KEY, 'without the request the saved key is tested');
+  });
+
+  test('a locked Keychain on the test routes answers the secret-unavailable copy, never the raw error', async () => {
+    const argus = { host: 'bastion', port: 22, user: 'ec2-user', keySource: 'argus' as const, hostKeyFingerprint: FP };
+    saveSsh({ ssh: argus });
+    keyReadFails = true;
+    for (const [m, p, b] of [['POST', '/test', { ...input({ ssh: argus }), id: 'abc' }], ['POST', '/abc/test', undefined]] as const) {
+      tested = [];
+      const res = await call(m, p, b);
+      assert.equal(res.status, 502, p);
+      const text = await res.text();
+      assert.deepEqual(JSON.parse(text), { error: "Couldn't read this data source's password from the Keychain." }, p);
+      assert.ok(!text.includes('KEYCHAIN-RAW-DETAIL') && !text.includes('-25308'), p);
+      assert.equal(tested.length, 0, `${p}: nothing is tested`);
     }
   });
 

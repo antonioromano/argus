@@ -9,7 +9,7 @@ import { DB_SECRET_HEADER, RENDERER_ONLY, type DbRendererGate } from '../middlew
 import { stripDataSource, validateDataSource } from '../persistence/DataSourceStore.js';
 import { effectiveTlsMode } from '../services/db/tls.js';
 import type { DataSourceService } from '../services/db/DataSourceService.js';
-import { DbConnectError, type ConnectionManager } from '../services/db/ConnectionManager.js';
+import { DbConnectError, SECRET_UNAVAILABLE_MESSAGE, type ConnectionManager } from '../services/db/ConnectionManager.js';
 import type { DbTabService } from '../services/db/DbTabService.js';
 import * as realIntrospect from '../services/db/introspect.js';
 import type { ConsoleTextService } from '../services/db/ConsoleTextService.js';
@@ -39,8 +39,11 @@ export interface DatabaseRouteDeps {
   exports: Pick<ExportService, 'start' | 'status' | 'cancel' | 'reveal' | 'closeForDataSource'>;
   /** Grid edits: submitted in one transaction; in-flight ones are stopped (rolled back) when their data source changes or goes. */
   changes: Pick<ChangesetService, 'submit' | 'closeForDataSource'>;
-  /** The wiring's SSH tunnels: a data source's close (edit, delete, disconnect) ends its tunnels last. */
-  tunnels: Pick<TunnelManager, 'closeFor'>;
+  /**
+   * The wiring's SSH tunnels: a data source's close (edit, delete, disconnect) detaches its tunnels
+   * first, so a use() during the close dials a fresh one, and ends the detached ones last.
+   */
+  tunnels: Pick<TunnelManager, 'detach'>;
   /** Defaults to `services/db/introspect`; tests pass fakes. */
   introspect?: Pick<typeof realIntrospect, 'listSchemas' | 'listObjects' | 'describeTable'>;
   /** After a successful create / update / delete; production wires the gated `db:changed`. */
@@ -129,6 +132,20 @@ function sendDbError(res: Response, err: unknown): void {
   res.status(err.status).json({ error: err.message });
 }
 const PLACEHOLDER_ID = 'unsaved';
+
+/**
+ * The saved secrets a test needs, or null with a 502 already sent: a locked or unavailable Keychain
+ * answers the secret-unavailable copy, never the raw error (its text is only logged).
+ */
+function readSecrets(res: Response, read: () => TestSecrets): TestSecrets | null {
+  try {
+    return read();
+  } catch (err) {
+    console.warn('[databases] Keychain read for a test failed:', err instanceof Error ? err.message : String(err));
+    res.status(502).json({ error: SECRET_UNAVAILABLE_MESSAGE });
+    return null;
+  }
+}
 const TARGET_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'color', 'readOnly', 'ssh', 'options'] as const;
 
 /**
@@ -167,13 +184,16 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   // Consoles, exports and changesets stop first, so their KILL QUERY still finds the pool open (it never
   // reopens one on a close path); then the pool closes, and its SSH tunnels last (G5). A dropped socket
   // is the backstop. An edit that changes `connectTimeoutMs` lands here too (needsReconnect compares
-  // `options`), so a live tunnel never keeps the old timeout.
+  // `options`), so a live tunnel never keeps the old timeout. The tunnels are detached before the
+  // first await: a use() that lands meanwhile dials a fresh tunnel instead of opening a pool on one
+  // that is about to close (that pool would stay broken).
   const closeDataSource = async (id: string): Promise<void> => {
+    const detached = tunnels.detach(id);
     const stopped = await Promise.allSettled([consoles.closeForDataSource(id), exports.closeForDataSource(id), changes.closeForDataSource(id)]);
     try {
       await connections.close(id);
     } finally {
-      await tunnels.closeFor(id);
+      await detached.close();
     }
     for (const r of stopped) if (r.status === 'rejected') throw r.reason;
   };
@@ -363,15 +383,21 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
     const saved = typeof body.id === 'string' && ID_RE.test(body.id) ? service.get(body.id) : undefined;
     const sameHop = !!saved?.ssh && sameSshKeyTarget(saved, meta);
     const samePw = !!saved && sameTarget(saved, meta);
-    const stored = saved && (sameHop || samePw) ? service.resolveSecrets(saved.id) : null;
-    const secrets: TestSecrets = {
-      password: typeof body.password === 'string' ? body.password
-        : body.password === undefined && samePw ? stored?.password ?? null : null,
-      sshPassphrase: typeof body.sshPassphrase === 'string' ? body.sshPassphrase
-        : body.sshPassphrase === undefined && sameHop ? stored?.sshPassphrase ?? null : null,
-      // Read only for an Argus-key source: a file key is read from disk by the test itself.
-      sshKey: saved && sameHop && meta.ssh?.keySource === 'argus' ? service.readArgusKey(saved.id) : null,
-    };
+    // "Create a new key pair" pending: the saved key is about to be replaced, so it is not tested;
+    // with no key the test answers "Save the data source to create its key…".
+    const regenerating = (body as { regenerateSshKey?: unknown }).regenerateSshKey === true;
+    const secrets = readSecrets(res, () => {
+      const stored = saved && (sameHop || samePw) ? service.resolveSecrets(saved.id) : null;
+      return {
+        password: typeof body.password === 'string' ? body.password
+          : body.password === undefined && samePw ? stored?.password ?? null : null,
+        sshPassphrase: typeof body.sshPassphrase === 'string' ? body.sshPassphrase
+          : body.sshPassphrase === undefined && sameHop ? stored?.sshPassphrase ?? null : null,
+        // Read only for an Argus-key source: a file key is read from disk by the test itself.
+        sshKey: saved && sameHop && meta.ssh?.keySource === 'argus' && !regenerating ? service.readArgusKey(saved.id) : null,
+      };
+    });
+    if (!secrets) return;
     res.json(await deps.testConnection(meta, secrets));
   }));
 
@@ -424,9 +450,12 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
       return;
     }
     const { hasPassword: _p, hasSshPassphrase: _s, ...ds } = view;
-    const { password, sshPassphrase } = service.resolveSecrets(view.id);
-    const sshKey = ds.ssh?.keySource === 'argus' ? service.readArgusKey(view.id) : null;
-    res.json(await deps.testConnection(ds, { password, sshPassphrase, sshKey }));
+    const secrets = readSecrets(res, () => ({
+      ...service.resolveSecrets(view.id),
+      sshKey: ds.ssh?.keySource === 'argus' ? service.readArgusKey(view.id) : null,
+    }));
+    if (!secrets) return;
+    res.json(await deps.testConnection(ds, secrets));
   }));
 
   router.post('/:id/connect', asyncHandler(async (req, res) => {

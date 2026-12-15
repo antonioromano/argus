@@ -214,6 +214,25 @@ describe('DataSourceService', () => {
     assert.equal((await store.load()).length, 1);
   });
 
+  it('fields the client adds are never kept or echoed back', async () => {
+    const { svc, store } = await setup();
+    const extra = {
+      ...base, agentNote: 'x', database: 'app',
+      ssh: { host: 'b', port: 22, user: 'u', keySource: 'file', keyPath: '/k', sneaky: 1 },
+      options: { tls: 'off', other: true },
+    } as unknown as DataSourceInput;
+    const r = await svc.create(extra);
+    assert.ok(r.ok, JSON.stringify(r));
+    const u = await svc.update('id-1', extra);
+    assert.ok(u.ok);
+    for (const v of [r.dataSource, u.dataSource, svc.get('id-1'), ...svc.list(), ...(await store.load())]) {
+      const text = JSON.stringify(v);
+      for (const k of ['agentNote', 'sneaky', 'other']) assert.ok(!text.includes(k), `${k} in ${text}`);
+    }
+    assert.equal(svc.get('id-1')?.database, 'app');
+    assert.equal(svc.get('id-1')?.ssh?.keyPath, '/k');
+  });
+
   it('presence is read with has(), never by reading the secret', async () => {
     const mem = new MemorySecretStore();
     const gets: string[] = [];
@@ -355,6 +374,64 @@ describe('DataSourceService', () => {
       assert.equal(svc.get('id-2')?.ssh?.publicKey, r.dataSource.ssh?.publicKey);
       await assert.rejects(svc.update('id-2', withSsh({ ...argus, keySource: 'file', keyPath: '/k' })), /disk/);
       assert.equal(secrets.get('id-2:ssh-key'), key, 'a failed switch to file keeps the key');
+    });
+
+    it('a saved Argus source whose Keychain item is missing gets a new pair on a plain save', async () => {
+      const mem = new MemorySecretStore();
+      const { svc, store } = await setup(mem);
+      const r = await svc.create(withSsh(argus));
+      assert.ok(r.ok);
+      mem.remove('id-1:ssh-key');
+      const u = await svc.update('id-1', withSsh(argus, { name: 'Renamed', password: 'pw' }));
+      assert.ok(u.ok);
+      assert.match(u.dataSource.ssh?.publicKey ?? '', /^ssh-ed25519 \S+ /);
+      assert.notEqual(u.dataSource.ssh?.publicKey, r.dataSource.ssh?.publicKey, 'the public key matches the new private key');
+      assert.ok(mem.get('id-1:ssh-key')?.includes('BEGIN OPENSSH PRIVATE KEY'));
+      assert.equal((await store.load())[0].ssh?.publicKey, u.dataSource.ssh?.publicKey);
+      // The server's needsReconnect sees the new publicKey (the renderer's copy can't, and needn't:
+      // with no key the source never connected).
+      const { needsReconnect } = await import('../../routes/databases.js');
+      const strip = ({ hasPassword: _p, hasSshPassphrase: _s, ...d }: typeof r.dataSource) => d;
+      assert.equal(needsReconnect(strip(r.dataSource), strip(u.dataSource), withSsh(argus, { name: 'Renamed' })), true);
+    });
+
+    it('the missing-key pair goes in the same batch: a failed store save rolls it all back', async () => {
+      const mem = new MemorySecretStore();
+      const { svc, store } = await setup(mem);
+      const r = await svc.create(withSsh(argus));
+      assert.ok(r.ok);
+      mem.remove('id-1:ssh-key');
+      const save = store.save.bind(store);
+      store.save = async () => { throw new Error('disk full'); };
+      await assert.rejects(svc.update('id-1', withSsh(argus, { password: 'pw' })), /disk full/);
+      store.save = save;
+      assert.equal(mem.get('id-1:ssh-key'), null);
+      assert.equal(mem.get('id-1:password'), null);
+      assert.equal(svc.get('id-1')?.ssh?.publicKey, r.dataSource.ssh?.publicKey);
+    });
+
+    it('a key that is present, or a Keychain that cannot say, keeps the pair', async () => {
+      const mem = new MemorySecretStore();
+      const { svc, store } = await setup(mem);
+      const r = await svc.create(withSsh(argus));
+      assert.ok(r.ok);
+      const key = mem.get('id-1:ssh-key');
+      const same = await svc.update('id-1', withSsh(argus, { name: 'Renamed' }));
+      assert.ok(same.ok);
+      assert.equal(same.dataSource.ssh?.publicKey, r.dataSource.ssh?.publicKey);
+      assert.equal(mem.get('id-1:ssh-key'), key);
+      // A locked Keychain (has() throws) is not a missing key: a rename still saves, nothing generated.
+      const svc2 = new DataSourceService({ store, secrets: () => lockedLookups(mem) });
+      await svc2.ready();
+      const locked = await svc2.update('id-1', withSsh(argus, { name: 'Again' }));
+      assert.ok(locked.ok, JSON.stringify(locked));
+      assert.equal(locked.dataSource.ssh?.publicKey, r.dataSource.ssh?.publicKey);
+      // An unavailable Keychain: a rename still saves (no 503), nothing generated.
+      const svc3 = new DataSourceService({ store, secrets: () => new UnavailableSecretStore() });
+      await svc3.ready();
+      const off = await svc3.update('id-1', withSsh(argus, { name: 'Third' }));
+      assert.ok(off.ok, JSON.stringify(off));
+      assert.equal(off.dataSource.ssh?.publicKey, r.dataSource.ssh?.publicKey);
     });
 
     it('a key write that throws rolls back and returns 503', async () => {

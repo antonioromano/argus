@@ -6,7 +6,8 @@ import { describeDbError } from './connectOptions.js';
 export const DEFAULT_IDLE_MS = 600000;
 
 const NOT_FOUND_MESSAGE = 'Data source not found.';
-const SECRET_UNAVAILABLE_MESSAGE = "Couldn't read this data source's password from the Keychain.";
+/** A saved secret couldn't be read (locked or unavailable Keychain). The test routes answer it too. */
+export const SECRET_UNAVAILABLE_MESSAGE = "Couldn't read this data source's password from the Keychain.";
 const CLOSED_MESSAGE = 'Connection closed.';
 
 /** A connect or pool failure with the HTTP status a route should answer with. Message is user-safe. */

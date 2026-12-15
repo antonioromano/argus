@@ -4,6 +4,11 @@ import { TUNNEL_IDLE_MS } from '../limits.js';
 import { SshTunnelError, sshCopy } from './errors.js';
 import { SshTunnel, type SshTunnelConfig } from './SshTunnel.js';
 
+/** Tunnels taken out of the manager by `detach`, still open until `close`. */
+export interface DetachedTunnels {
+  close(): Promise<void>;
+}
+
 /** One holder's claim on a shared tunnel. `release` is idempotent. */
 export interface TunnelLease {
   stream(dstHost: string, dstPort: number): Duplex;
@@ -41,6 +46,9 @@ const closedError = () => new SshTunnelError('SSH_CLOSED', sshCopy.closed());
  * Concurrent acquires share one connect. When the last lease is released the tunnel stays open
  * for `idleMs` (an acquire meanwhile reuses it), then closes. `closeFor` / `closeAll` close at
  * once and win over a connect in flight: its acquires reject SSH_CLOSED and the tunnel is ended.
+ * `detach` is `closeFor` split in two: the source's tunnels are forgotten at once (a new acquire
+ * dials afresh) and stay open for their holders until the returned `close`, so a close path can
+ * detach first and end the tunnels after its pools.
  * A failed connect or a lost tunnel is evicted (and closed), so the next acquire opens afresh.
  */
 export class TunnelManager {
@@ -69,8 +77,18 @@ export class TunnelManager {
 
   /** Closes every tunnel of this data source now, including one still connecting. */
   async closeFor(dataSourceId: string): Promise<void> {
+    await this.detach(dataSourceId).close();
+  }
+
+  /**
+   * Synchronously forgets every tunnel of this data source: the next acquire opens a new one, and
+   * an acquire still waiting on a detached connect rejects SSH_CLOSED. Leases already handed out
+   * keep streaming until `close()` ends the detached tunnels (a connect in flight included).
+   */
+  detach(dataSourceId: string): DetachedTunnels {
     const keys = [...this.entries].filter(([, e]) => e.dataSourceId === dataSourceId).map(([k]) => k);
-    await Promise.all(keys.map((k) => this.closeKey(k)));
+    const detached = keys.map((k) => this.detachKey(k)).filter((e): e is Entry => e !== null);
+    return { close: async () => { await Promise.all(detached.map((e) => e.tunnel?.close())); } };
   }
 
   async closeAll(): Promise<void> {
@@ -162,12 +180,17 @@ export class TunnelManager {
   }
 
   private async closeKey(key: string): Promise<void> {
+    await this.detachKey(key)?.tunnel?.close();
+  }
+
+  /** Forgets the entry (stale from here on) and rejects its pending acquires; the tunnel stays open. */
+  private detachKey(key: string): Entry | null {
     const entry = this.entries.get(key);
-    if (!entry) return;
+    if (!entry) return null;
     this.entries.delete(key);
     this.disarm(entry);
     entry.abort(closedError());
-    await entry.tunnel?.close();
+    return entry;
   }
 
   private isCurrent(key: string, entry: Entry): boolean {

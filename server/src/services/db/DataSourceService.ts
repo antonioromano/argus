@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import type { DataSource, DataSourceInput, DataSourceView } from '@argus/shared';
-import { DataSourceStore, validateDataSource } from '../../persistence/DataSourceStore.js';
+import { DataSourceStore, stripDataSource, validateDataSource } from '../../persistence/DataSourceStore.js';
 import type { SecretStore } from './vault.js';
 import { generateArgusKeyPair } from './ssh/sshIdentity.js';
 
@@ -52,6 +52,16 @@ export class DataSourceService {
     return { ...d, hasPassword: has(pwAccount(d.id)), hasSshPassphrase: has(sshAccount(d.id)) };
   }
 
+  /** Presence of one account; a lookup error reads as present (nothing is replaced on a guess). */
+  private hasSecret(account: string): boolean {
+    try {
+      return this.secrets().has(account);
+    } catch (err) {
+      console.warn('[DataSourceService] secret presence check failed:', err instanceof Error ? err.message : String(err));
+      return true;
+    }
+  }
+
   list(): DataSourceView[] {
     return this.items.map((d) => this.view(d));
   }
@@ -82,7 +92,7 @@ export class DataSourceService {
 
   private async save(id: string, input: DataSourceInput, existing: DataSource | null): Promise<DataSourceResult> {
     const { password, sshPassphrase, regenerateSshKey, ...rest } = input;
-    const meta = { ...rest, id } as DataSource;
+    let meta = { ...rest, id } as DataSource;
     // publicKey is the server's: a client-sent one never reaches validation or disk.
     if (meta.ssh && typeof meta.ssh === 'object' && !Array.isArray(meta.ssh)) {
       const { publicKey: _ignored, ...ssh } = meta.ssh;
@@ -90,6 +100,9 @@ export class DataSourceService {
     }
     const invalid = validateDataSource(meta);
     if (invalid) return { ok: false, status: 400, error: invalid };
+    // Only the DataSource keys are kept: an extra field the client sent is never stored, listed or
+    // handed on (Plan 6's db_list passes views to agents).
+    meta = stripDataSource(meta);
     for (const v of [password, sshPassphrase]) {
       if (v !== undefined && typeof v !== 'string') return { ok: false, status: 400, error: 'Secrets must be strings.' };
     }
@@ -103,7 +116,11 @@ export class DataSourceService {
     const wasArgus = existing?.ssh?.keySource === 'argus';
     let privateKey: string | undefined;
     if (meta.ssh?.keySource === 'argus') {
-      const kept = wasArgus && !regenerateSshKey ? existing?.ssh?.publicKey : undefined;
+      // A saved pair whose Keychain item is gone (deleted by hand, a restored Mac) is made anew on
+      // save, as "Save the data source to create its key" says. Presence only (no secret read), and
+      // a Keychain that can't answer (locked, unavailable) keeps the pair: a rename must still save.
+      const keyMissing = wasArgus && secrets.available && !this.hasSecret(keyAccount(id));
+      const kept = wasArgus && !regenerateSshKey && !keyMissing ? existing?.ssh?.publicKey : undefined;
       if (kept) {
         meta.ssh = { ...meta.ssh, publicKey: kept };
       } else {

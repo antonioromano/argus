@@ -147,6 +147,40 @@ test('closeFor and closeAll are immediate', async () => {
   await tm.closeAll();
 });
 
+test('detach forgets the source at once; its tunnels stay open until the detached close', async () => {
+  const f = fakeOpen();
+  const tm = new TunnelManager({ open: f.open, idleMs: 60000 });
+  const old = await tm.acquire(target(), 1000);
+  (await tm.acquire(target({ dataSourceId: 'ds2', shareKey: 'ds2|x' }), 1000)).release();
+  const detached = tm.detach('ds1');
+  const fresh = await tm.acquire(target(), 1000);
+  assert.equal(f.made.length, 3, 'an acquire after detach dials a fresh tunnel');
+  assert.equal(f.made[0].closes, 0, 'the detached tunnel stays open for its holders');
+  old.stream('db.internal', 3306);
+  assert.deepEqual(f.made[0].streams, [['db.internal', 3306]]);
+  await detached.close();
+  assert.equal(f.made[0].closes, 1);
+  assert.equal(f.made[1].closes, 0, 'another source is left alone');
+  assert.equal(f.made[2].closes, 0, 'the fresh tunnel is left alone');
+  old.release();
+  await tick();
+  assert.equal(f.made[2].closes, 0, "a detached lease can't close the fresh tunnel");
+  fresh.release();
+  await tm.closeAll();
+});
+
+test('detach during connect rejects the waiting acquires and the detached close ends the tunnel', async () => {
+  const f = fakeOpen({ holdConnect: true });
+  const tm = new TunnelManager({ open: f.open });
+  const pending = tm.acquire(target(), 1000);
+  await tick();
+  const detached = tm.detach('ds1');
+  await assert.rejects(pending, (e: unknown) => e instanceof SshTunnelError && e.code === 'SSH_CLOSED');
+  await detached.close();
+  assert.ok(f.made[0].closes >= 1);
+  assert.equal(await tm.detach('nobody').close(), undefined, 'detaching nothing is a no-op');
+});
+
 test('a different shareKey opens a second tunnel', async () => {
   const f = fakeOpen();
   const tm = new TunnelManager({ open: f.open });

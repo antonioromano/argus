@@ -158,14 +158,19 @@ export function createDbWiring(deps: DbWiringDeps): {
     await closePools();
     await closeTunnels();
   };
-  /** One source after its tunnel was lost: the same order as the data source routes' close. */
+  /**
+   * One source after its tunnel was lost: the same order as the data source routes' close. Its
+   * other tunnels are detached before the first await (a use() meanwhile dials afresh) and end last.
+   */
   const closeSource = async (id: string): Promise<void> => {
+    const detached = tunnels.detach(id);
     await Promise.all([
       logged('consoles', () => consoles.closeForDataSource(id))(),
       logged('exports', () => exports.closeForDataSource(id))(),
       logged('changesets', () => changes.closeForDataSource(id))(),
     ]);
     await logged('connections', () => connections.close(id))();
+    await logged('tunnels', () => detached.close())();
   };
   const quit = async (deadlineMs = QUIT_DEADLINE_MS): Promise<void> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
