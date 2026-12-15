@@ -51,12 +51,12 @@ type EditableResult = Extract<Editability, { editable: true }>;
 
 /**
  * Why setCell (`row` = data row index) or setAddedCell (`row` = null; `loaded` ignored) would
- * refuse this edit, as a sentence for the user; null when it wouldn't. `e` adds the result's and
+ * refuse this edit, as a sentence for the user; null when it wouldn't. `e` gives the result's and
  * the column's own read-only reasons.
  */
-export function editRefusal(p: PendingEdits, row: number | null, col: number, value: DbEditValue, loaded: DbCell, e?: Editability): string | null {
-  if (e && !e.editable) return e.reason;
-  if (e && !e.cellEditable[col]) return e.cellReason?.[col] ?? 'This column can’t be edited.';
+export function editRefusal(p: PendingEdits, row: number | null, col: number, value: DbEditValue, loaded: DbCell, e: Editability): string | null {
+  if (!e.editable) return e.reason;
+  if (!e.cellEditable[col]) return e.cellReason[col] ?? 'This column can’t be edited.';
   if (row !== null && p.deleted.has(row)) return 'This row will be deleted when you submit. Revert it to edit it.';
   if (!sendable(value)) return 'This value holds a broken character, so it can’t be saved. Retype or paste it again.';
   if (row !== null && loaded !== null && typeof loaded === 'object') {
@@ -67,12 +67,12 @@ export function editRefusal(p: PendingEdits, row: number | null, col: number, va
 }
 
 /**
- * Edit one loaded cell. Refused (returns `p`): a deleted row, a value the server would refuse,
+ * Edit one loaded cell. Refused (returns `p`): a column `e` says can't be edited, a deleted row, a value the server would refuse,
  * a truncated cell whose full value isn't remembered (rememberFull first), a binary cell.
  * A value equal to the loaded one drops the edit.
  */
-export function setCell(p: PendingEdits, row: number, col: number, value: DbEditValue, loaded: DbCell, e?: EditableResult): PendingEdits {
-  if (p.deleted.has(row) || !sendable(value) || (e && !e.cellEditable[col])) return p;
+export function setCell(p: PendingEdits, row: number, col: number, value: DbEditValue, loaded: DbCell, e: EditableResult): PendingEdits {
+  if (p.deleted.has(row) || !sendable(value) || !e.cellEditable[col]) return p;
   const original = loadedValue(p, row, col, loaded);
   if (original === undefined) return p;
   const current = p.updates.get(row);
@@ -91,12 +91,12 @@ export function setCell(p: PendingEdits, row: number, col: number, value: DbEdit
 }
 
 /**
- * Set one cell of an added row; unknown id, a value the server would refuse, or (given `e`) a
+ * Set one cell of an added row; unknown id, a value the server would refuse, or a
  * column that can't be edited (generated, binary, computed) → `p`.
  */
-export function setAddedCell(p: PendingEdits, id: string, col: number, value: DbEditValue, e?: EditableResult): PendingEdits {
+export function setAddedCell(p: PendingEdits, id: string, col: number, value: DbEditValue, e: EditableResult): PendingEdits {
   const at = p.added.findIndex((r) => r.id === id);
-  if (at < 0 || !sendable(value) || (e && !e.cellEditable[col])) return p;
+  if (at < 0 || !sendable(value) || !e.cellEditable[col]) return p;
   const values = new Map(p.added[at]!.values);
   values.set(col, value);
   const added = p.added.slice();

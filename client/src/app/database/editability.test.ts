@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { DbColumnInfo, DbResultColumn, DbTableDetail } from '@argus/shared';
-import { isBinaryType, isTransactionalEngine, resultEditability, sourceTable, type Editability } from './editability.js';
+import { isBinaryType, isTransactionalEngine, resultEditability as editabilityOf, sourceTable, type Editability } from './editability.js';
 
 const col = (name: string, over: Partial<DbResultColumn> = {}): DbResultColumn => ({
   name, type: 'VARCHAR', schema: 'app', table: 'users', tableAlias: 'users', orgName: name, primaryKey: false, numeric: false, ...over,
@@ -13,6 +13,9 @@ const table = (columns: DbColumnInfo[], engine: string | null = 'InnoDB'): DbTab
 
 const users = table([info('id', { type: 'int', primaryKey: true, autoIncrement: true, nullable: false }), info('name'), info('email')]);
 const rw = { readOnly: false };
+/** The detail is the source table's unless a test says otherwise (mismatches are tested on their own). */
+const resultEditability = (cols: DbResultColumn[], d: DbTableDetail | null, ds: { readOnly: boolean }, describes = sourceTable(cols) ?? { schema: 'app', table: 'users' }) =>
+  editabilityOf(cols, d, ds, describes);
 
 const reason = (e: Editability) => (e.editable ? null : e.reason);
 const editable = (e: Editability) => {

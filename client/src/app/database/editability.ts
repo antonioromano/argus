@@ -28,7 +28,7 @@ export type Editability =
     /** The table as describeTable returned it (types, generated, auto-increment). */
     detail: DbTableDetail;
     /** Per result column: why the cell can't be edited (a sentence for the user), null when it can. */
-    cellReason?: (string | null)[];
+    cellReason: (string | null)[];
   }
   | { editable: false; reason: string };
 
@@ -57,13 +57,13 @@ const readOnly = (reason: string): Editability => ({ editable: false, reason: `R
  */
 export function resultEditability(
   columns: DbResultColumn[], detail: DbTableDetail | null, ds: Pick<DataSourceView, 'readOnly'>,
-  /** The table `detail` describes; given, a detail of any other table counts as missing. */
-  describes?: { schema: string; table: string },
+  /** The table `detail` describes: a detail of any other table counts as missing. */
+  describes: { schema: string; table: string },
 ): Editability {
   if (ds.readOnly) return readOnly('this data source is read-only.');
   const src = sourceTable(columns);
   if (!src) return readOnly('this result doesn’t come from a single table.');
-  const otherTable = describes !== undefined && (describes.schema !== src.schema || describes.table !== src.table);
+  const otherTable = describes.schema !== src.schema || describes.table !== src.table;
   if (!detail || otherTable) return readOnly('the table can’t be found.');
   const pk = detail.columns.filter((c) => c.primaryKey);
   if (pk.length === 0) return readOnly('the table has no primary key.');
