@@ -99,6 +99,7 @@ import { registerProcessHandlers } from './process/globalHandlers.js';
 import { scrubParentAgentEnv } from './utils/scrubParentAgentEnv.js';
 import { createMcpRoutes } from './routes/mcp.js';
 import { createMcpTools, type McpCaller, type LaunchDecision } from './services/mcp/tools.js';
+import { createDbMcpTools } from './services/mcp/dbTools.js';
 import { MCP_PATH } from './services/mcp/injection.js';
 
 registerProcessHandlers();
@@ -464,7 +465,7 @@ app.use(MCP_PATH, createMcpRoutes({
     const s = sessionManager.getSessionInfo(id);
     return s ? { sessionId: s.id, name: s.name } : undefined;
   },
-  tools: createMcpTools({
+  tools: [...createMcpTools({
     listSessions: () => sessionManager.getAllSessions(),
     getSession: (id) => sessionManager.getSessionInfo(id),
     tail: (id, lines) => sessionManager.tailLines(id, lines),
@@ -479,6 +480,9 @@ app.use(MCP_PATH, createMcpRoutes({
     },
     interrupt: (id) => sharedInputQueue.write(id, '\x1b'),
   }, os.homedir()),
+  // Databases beta: hidden while it is off. dbWiring and isDatabaseEnabled are declared further
+  // down; these closures read them only when a request arrives, after startup.
+  ...createDbMcpTools(() => dbWiring.agent, () => isDatabaseEnabled())],
 }));
 
 // Auth middleware — before routes

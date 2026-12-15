@@ -8,15 +8,27 @@ import { computeMcpToken } from '../services/mcp/injection.js';
 import { computeSignalToken } from '../services/agentSignals/token.js';
 import { ToolError, textResult, type ToolDef } from '../services/mcp/protocol.js';
 import type { McpCaller } from '../services/mcp/tools.js';
+import { createDbMcpTools } from '../services/mcp/dbTools.js';
 
 const SECRET = 'mcp-test-secret';
 const LIVE = 'sess-live';
 let enabled = true;
 let release: (() => void) | undefined;
+let dbOn = false;
+const dbCalls: string[] = [];
 const tools: ToolDef<McpCaller>[] = [
   { name: 'whoami', title: '', description: '', inputSchema: {}, run: async (_a, c) => textResult(c.name) },
   { name: 'slow', title: '', description: '', inputSchema: {}, run: () => new Promise((r) => { release = () => r(textResult('done')); }) },
   { name: 'deny', title: '', description: '', inputSchema: {}, run: async () => { throw new ToolError('no'); } },
+  ...createDbMcpTools(() => ({
+    list: () => [],
+    describe: async () => { throw new Error('unused'); },
+    query: async (c, id, sql) => {
+      dbCalls.push(`${c.sessionId}:${id}:${String(sql)}`);
+      return { kind: 'rows', elapsedMs: 1, columns: ['a'], rows: [['1']], rowCount: 1, more: false, cutCells: 0, cellCapBytes: 1024 };
+    },
+    execute: async () => { throw new Error('unused'); },
+  }), () => dbOn),
 ];
 
 let server: Server;
@@ -125,4 +137,34 @@ test('a client that hangs up aborts the pending tool call', async () => {
   ac.abort();
   for (let i = 0; i < 50 && !aborted; i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal(aborted, true);
+});
+
+test('db tools appear only with the Databases beta on', async () => {
+  const list = async () => ((await (await rpc({ jsonrpc: '2.0', id: 20, method: 'tools/list' }, { ...auth(), accept: 'application/json' })).json())
+    .result.tools as { name: string }[]).map((t) => t.name);
+  const instructions = async () => (await (await rpc(initialize)).json()).result.instructions as string;
+  const query = { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'db_query', arguments: { dataSource: 'ds-1', sql: 'SELECT 1' } } };
+  const callQuery = async (headers = { ...auth(), accept: 'application/json' }) => rpc(query, headers);
+  dbOn = false;
+  try {
+    assert.ok(!(await list()).includes('db_query'));
+    assert.doesNotMatch(await instructions(), /db_/);
+    const off = await (await callQuery()).json();
+    assert.equal(off.error.code, -32602);
+    assert.equal(off.error.message, 'Unknown tool: db_query');
+    dbOn = true;
+    assert.deepEqual((await list()).filter((n) => n.startsWith('db_')), ['db_list', 'db_describe', 'db_query', 'db_execute']);
+    assert.match(await instructions(), /db_list, db_describe, db_query and db_execute reach the databases/);
+    const on = await (await callQuery()).json();
+    assert.match(on.result.content[0].text, /^a\n1\n1 row\.\n\(1 ms\)$/);
+    assert.deepEqual(dbCalls, [`${LIVE}:ds-1:SELECT 1`]);
+    // The gate still runs first: no token, a forged token, another session's token → nothing reaches the service.
+    assert.equal((await callQuery({ accept: 'application/json' })).status, 401);
+    assert.equal((await callQuery({ ...auth(LIVE, 'f'.repeat(64)), accept: 'application/json' })).status, 401);
+    assert.equal((await callQuery({ ...auth(LIVE, computeMcpToken(SECRET, 'sess-other')), accept: 'application/json' })).status, 401);
+    assert.equal((await callQuery({ ...auth(), origin: 'https://evil.example' })).status, 403);
+    enabled = false;
+    assert.equal((await callQuery()).status, 404, 'MCP server setting off');
+    assert.equal(dbCalls.length, 1);
+  } finally { dbOn = false; enabled = true; }
 });

@@ -29,7 +29,7 @@ const LOOPBACK_HOST = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
  * HMAC token bound to the X-Argus-Session id. Only sessions Argus spawned
  * with the setting on hold such a token, so the caller is always a known session.
  */
-/** Body cap: a start_session prompt (10k chars) plus JSON-RPC framing, with headroom. */
+/** Body cap: a start_session prompt (10k chars) or db_query/db_execute sql (AGENT_MAX_SQL_CHARS, 50k) plus JSON-RPC framing, with headroom. */
 export const MCP_BODY_LIMIT = '256kb';
 
 export function createMcpRoutes(deps: McpRouteDeps): Router {
