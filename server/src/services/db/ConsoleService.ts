@@ -476,18 +476,31 @@ export class ConsoleService {
     const redact = (err: unknown) => describeDbError(err, entry.password);
     /** The session is still the tab's, open: the transaction (if the flags say so) is still there. */
     const alive = () => this.sessions.get(tabId) === entry && entry.session === session && session.isOpen();
-    const exec = async (sql: string, params: unknown[] = []): Promise<DbRunOutcome> => {
+    /** The transaction ended under a statement that succeeded: nothing more may run (it could autocommit). */
+    let ended = false;
+    /**
+     * One statement of the Submit. Once stopped (the deadline, a close) nothing more runs: the
+     * stop's KILL may have missed (the statement finished first), and a stopped run has no bound
+     * left. With `inTx`, a statement after which the transaction is no longer open fails, so the
+     * Submit never commits anything.
+     */
+    const exec = async (sql: string, params: unknown[] = [], inTx = true): Promise<DbRunOutcome> => {
+      if (active.stop) throw new Error(MESSAGES.cancelled);
       const t0 = Date.now();
       const { outcome, failure } = await this.runOn(active, dataSourceId, session, sql, params, NO_ROWS);
       // The state follows the flags like any statement's; a lost session is dropped (and reported).
       await this.afterRun(active, entry, session, sql, outcome, t0);
       if (failure !== undefined || !outcome) throw failure ?? new Error(MESSAGES.closed);
+      if (inTx && !entry.txOpen && alive()) {
+        ended = true;
+        throw new Error(CHANGESET_MESSAGES.txRolledBack);
+      }
       return outcome;
     };
     /** Undoes the Submit's part of the transaction; false when that couldn't be done (the session is then dropped). */
     const rollBackToSavepoint = async (): Promise<{ ok: boolean; txGone: boolean }> => {
       try {
-        await exec(`ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`);
+        await exec(`ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`, [], false);
         return { ok: true, txGone: !entry.txOpen };
       } catch (err) {
         if (alive() && !active.stop && (err as { errno?: unknown } | null)?.errno === ER_SP_DOES_NOT_EXIST) return { ok: true, txGone: true };
@@ -501,7 +514,10 @@ export class ConsoleService {
       try {
         await exec(`SAVEPOINT ${GRID_SAVEPOINT}`);
       } catch (err) {
-        if (active.stop || !alive()) return gridFailed(null, CHANGESET_MESSAGES.closed);
+        if (!alive() || (active.stop && active.stop !== 'timeout')) return gridFailed(null, CHANGESET_MESSAGES.closed);
+        // Nothing of the Submit ran: no savepoint to roll back to.
+        if (active.stop) return gridFailed(null, withTxGone(CHANGESET_MESSAGES.timeout, !entry.txOpen));
+        if (ended) return gridFailed(null, CHANGESET_MESSAGES.txRolledBack);
         return gridFailed(null, withTxGone(redact(err), !entry.txOpen));
       }
       let bad: { change: number | null; error: string } | null = await applyPlanned(exec, plan.statements, redact);
@@ -516,7 +532,8 @@ export class ConsoleService {
         // It all ran (a stop that came too late does not undo it), unless the session went meanwhile.
         if (!alive()) return gridFailed(null, CHANGESET_MESSAGES.closed);
         const { updates, inserts, deletes } = plan.counts;
-        return { kind: 'applied', updated: updates, inserted: inserts, deleted: deletes, ...(entry.txOpen ? { inTransaction: true as const } : {}) };
+        // exec checked after each statement that the transaction is still open.
+        return { kind: 'applied', updated: updates, inserted: inserts, deleted: deletes, inTransaction: true };
       }
       if (active.stop) {
         // A close path, or the kill fallback destroyed the session: MySQL rolled it all back (reported as lost).
@@ -539,7 +556,7 @@ export class ConsoleService {
       if (!alive()) return gridFailed(null, CHANGESET_MESSAGES.closed);
       const undone = await rollBackToSavepoint();
       if (!undone.ok) return gridFailed(null, CHANGESET_MESSAGES.closed);
-      return gridFailed(bad.change, withTxGone(bad.error, undone.txGone));
+      return gridFailed(bad.change, ended ? CHANGESET_MESSAGES.txRolledBack : withTxGone(bad.error, undone.txGone));
     } finally {
       clearTimeout(deadline);
       this.finish(active);

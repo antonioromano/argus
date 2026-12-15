@@ -1552,3 +1552,38 @@ test('grid into tx: closing the tab mid-submit answers closed and reports the lo
   assert.deepEqual(await pending, { kind: 'failed', change: null, error: CHANGESET_MESSAGES.closed });
   assert.deepEqual(h.lost, [['c1', 'ds1']]);
 });
+
+test('grid into tx: a deadline whose KILL misses (the statement finished) runs nothing more and rolls back', async () => {
+  const kills: number[] = [];
+  // The KILL lands on nothing: the statement it aimed at has already returned.
+  const h = setup({ changesetTimeoutMs: 20, kill: async (_ds, tid) => { kills.push(tid); } });
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  s.onRun = (sql) => (/^UPDATE/.test(sql) && s.runs.filter((x) => x.sql.startsWith('UPDATE')).length === 1
+    ? new Promise<DbRunOutcome>((r) => setTimeout(() => r({ kind: 'ok', affectedRows: 1, info: '', tx: { ...s.tx } }), 60))
+    : oneRow(s)(sql));
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1), upd(1, 2)]));
+  assert.deepEqual(r, { kind: 'failed', change: null, error: CHANGESET_MESSAGES.timeout });
+  assert.equal(kills.length, 1);
+  assert.deepEqual(s.runs.map((x) => x.sql), ['BEGIN', `SAVEPOINT ${GRID_SAVEPOINT}`, upd(0, 1).sql, `ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`]);
+  assert.equal(h.svc.txState('c1').open, true);
+  assert.deepEqual(h.lost, []);
+});
+
+test('grid into tx: a transaction that ends under a statement stops the Submit before any further DML', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = h.sessions[0];
+  s.onRun = (sql) => {
+    if (/^UPDATE/.test(sql)) {
+      s.tx.inTransaction = false; // the server ended the transaction, yet the statement reported a row
+      return Promise.resolve<DbRunOutcome>({ kind: 'ok', affectedRows: 1, info: '', tx: { ...s.tx } });
+    }
+    if (/^ROLLBACK TO/.test(sql)) return Promise.reject(Object.assign(new Error('SAVEPOINT argus_grid_submit does not exist'), { errno: 1305 }));
+    return oneRow(s)(sql);
+  };
+  const r = await h.svc.applyInTransaction('c1', 'ds1', gridPlan([upd(0, 1), ins(1)]));
+  assert.deepEqual(r, { kind: 'failed', change: 0, error: CHANGESET_MESSAGES.txRolledBack });
+  assert.deepEqual(s.runs.map((x) => x.sql), ['BEGIN', `SAVEPOINT ${GRID_SAVEPOINT}`, upd(0, 1).sql, `ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`]);
+  assert.equal(h.svc.txState('c1').open, false);
+});
