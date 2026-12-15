@@ -320,6 +320,48 @@ export function startsTransaction(sql: string): boolean {
   return lexings.some((tokens) => splitStatements(tokens).some((st) => isWord(st[0], 'BEGIN') || isWord(st[0], 'START')));
 }
 
+/** First words of statements MySQL commits an open transaction for (DDL, account and admin statements, BEGIN, COMMIT). */
+const IMPLICIT_COMMIT_WORDS = new Set([
+  'ALTER', 'CREATE', 'DROP', 'RENAME', 'TRUNCATE', 'BEGIN', 'START', 'COMMIT', 'LOCK', 'GRANT', 'REVOKE',
+  'INSTALL', 'UNINSTALL', 'FLUSH', 'RESET', 'ANALYZE', 'OPTIMIZE', 'REPAIR', 'CACHE',
+]);
+
+/** One statement (tokens without `;`) that commits an open transaction implicitly (or explicitly). */
+function commitsSegment(tokens: Token[]): boolean {
+  const first = tokens[0];
+  if (first?.kind !== 'word') return false;
+  if (IMPLICIT_COMMIT_WORDS.has(first.text)) return true;
+  if (first.text === 'LOAD') return isWord(tokens[1], 'INDEX');
+  if (first.text !== 'SET') return false;
+  // SET … autocommit = 1 commits; only a literal 0 / OFF / FALSE is known not to.
+  for (let k = 1; k < tokens.length; k++) {
+    if (!isWord(tokens[k], 'AUTOCOMMIT')) continue;
+    const eq = tokens[k + 1];
+    if (!(eq?.kind === 'punct' && (eq.text === '=' || eq.text === ':='))) continue;
+    const v = tokens[k + 2];
+    if (!(v?.kind === 'word' && ['0', 'OFF', 'FALSE'].includes(v.text))) return true;
+  }
+  return false;
+}
+
+/**
+ * Does `sql` commit an open transaction (COMMIT, BEGIN / START TRANSACTION, DDL, LOCK TABLES,
+ * SET autocommit = 1, and the other statements MySQL commits implicitly before)? Only words the
+ * prod question names; every doubt (a reading that has one, a statement that can't be lexed) is yes.
+ */
+export function commitsImplicitly(sql: string): boolean {
+  const lexings = cleanLexings(sql);
+  if (lexings === null) return true;
+  return lexings.some((tokens) => splitStatements(tokens).some(commitsSegment));
+}
+
+/** Is `sql` a COMMIT (any reading has one)? A connection lost under it may have committed. */
+export function isCommit(sql: string): boolean {
+  const lexings = cleanLexings(sql);
+  if (lexings === null) return false;
+  return lexings.some((tokens) => splitStatements(tokens).some((st) => isWord(st[0], 'COMMIT')));
+}
+
 const SET_OPERATORS = new Set(['UNION', 'INTERSECT', 'EXCEPT']);
 
 /** A UNION, INTERSECT or EXCEPT outside every parenthesis of `tokens`. */

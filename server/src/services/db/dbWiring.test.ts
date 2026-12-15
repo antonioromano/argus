@@ -759,7 +759,7 @@ test('the agent service writes through the wiring: activity and the approval hoo
 
 // ---- transactions: db:tx / db:tx-lost ----
 
-type TxDeps = { onTxState: (tabId: string, state: DbTxState) => void; onTxLost: (tabId: string, dataSourceId: string) => void };
+type TxDeps = { onTxState: (tabId: string, state: DbTxState) => void; onTxLost: (tabId: string, dataSourceId: string, opts?: { duringCommit?: boolean }) => void };
 /** The callbacks the wiring handed ConsoleService (what its retire / readTx call). */
 const txDeps = (h: ReturnType<typeof harness>) => (h.w.consoles as unknown as { deps: TxDeps }).deps;
 const OPEN: DbTxState = { open: true, since: 1000, manual: false, seq: 1 };
@@ -968,4 +968,23 @@ test('wiring: a clean start writes nothing and has nothing lost', async () => {
   await settle();
   assert.deepEqual(h.markerSaves, []);
   assert.deepEqual(h.w.takeLostAtStartup(), []);
+});
+
+test('wiring: a transaction restarted while open (BEGIN, AND CHAIN) moves its marker to the new since', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  txDeps(h).onTxState(tabId, OPEN);
+  await settle();
+  txDeps(h).onTxState(tabId, { ...OPEN, since: 5000, seq: 2 });
+  await settle();
+  assert.deepEqual(h.markers(), [{ tabId, dataSourceName: 'One', since: 5000 }]);
+});
+
+test('wiring: a loss during a Commit carries duringCommit to db:tx-lost', async () => {
+  const h = harness();
+  const tabId = await consoleTab(h);
+  h.w.consoleText.claim(tabId, 'w1');
+  txDeps(h).onTxState(tabId, OPEN);
+  txDeps(h).onTxLost(tabId, 'ds1', { duringCommit: true });
+  assert.deepEqual(h.txLost, [{ tabId, dataSourceName: 'One', windowId: 'w1', duringCommit: true }]);
 });

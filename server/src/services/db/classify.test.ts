@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent, startsTransaction } from './classify.js';
+import { classifyStatement, commitsImplicitly, hasSetOperation, isCommit, isTransactionControl, quoteIdent, startsTransaction } from './classify.js';
 
 type Case = [sql: string, expected: 'read' | 'write'];
 
@@ -368,4 +368,23 @@ test('startsTransaction: BEGIN and START TRANSACTION, not ROLLBACK or savepoints
   for (const sql of ['ROLLBACK', 'ROLLBACK TO sp', 'SAVEPOINT sp', 'RELEASE SAVEPOINT sp', '/* BEGIN */ ROLLBACK', "ROLLBACK -- BEGIN"]) {
     assert.equal(startsTransaction(sql), false, `${JSON.stringify(sql)} does not start one`);
   }
+});
+
+test('commitsImplicitly: COMMIT, BEGIN, DDL, LOCK TABLES and SET autocommit = 1; not DML, reads or autocommit = 0', () => {
+  for (const sql of [
+    'COMMIT', 'begin', 'START TRANSACTION', 'CREATE TABLE t (a int)', 'alter table t add b int', 'DROP TABLE t',
+    'TRUNCATE t', 'RENAME TABLE a TO b', 'LOCK TABLES t WRITE', 'SET autocommit = 1', 'SET @@autocommit=ON',
+    'SET SESSION autocommit := @x', 'SET a = 1, autocommit = 1', 'GRANT SELECT ON *.* TO u', 'LOAD INDEX INTO CACHE t',
+    '/*!50000 CREATE TABLE t (a int) */',
+  ]) assert.equal(commitsImplicitly(sql), true, sql);
+  for (const sql of [
+    'UPDATE t SET a = 1', 'INSERT INTO t VALUES (1)', 'SELECT 1', 'ROLLBACK', 'SAVEPOINT a', 'SET autocommit = 0',
+    'SET autocommit = OFF', "SELECT 'CREATE'", 'UNLOCK TABLES', 'LOAD DATA INFILE "x" INTO TABLE t',
+  ]) assert.equal(commitsImplicitly(sql), false, sql);
+  assert.equal(commitsImplicitly('SELECT 1\u0000'), true, 'unsure is yes');
+});
+
+test('isCommit: COMMIT in any form; not ROLLBACK or a string', () => {
+  for (const sql of ['COMMIT', 'commit work', 'COMMIT AND CHAIN', ' /* x */ COMMIT']) assert.equal(isCommit(sql), true, sql);
+  for (const sql of ['ROLLBACK', "SELECT 'COMMIT'", 'BEGIN']) assert.equal(isCommit(sql), false, sql);
 });

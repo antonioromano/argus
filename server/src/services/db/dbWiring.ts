@@ -178,8 +178,10 @@ export function createDbWiring(deps: DbWiringDeps): {
       const prev = txOpenedOn.get(tabId);
       const opened = { dataSourceName: name ?? prev?.dataSourceName, windowId: consoleText.ownerOf(tabId) ?? prev?.windowId };
       txOpenedOn.set(tabId, opened);
-      if (!markers.has(tabId)) {
-        markers.set(tabId, { tabId, dataSourceName: opened.dataSourceName ?? UNKNOWN_DATA_SOURCE, since: state.since ?? Date.now() });
+      // A new transaction, or one restarted while open (BEGIN, … AND CHAIN): its own since.
+      const since = state.since ?? markers.get(tabId)?.since ?? Date.now();
+      if (markers.get(tabId)?.since !== since) {
+        markers.set(tabId, { tabId, dataSourceName: opened.dataSourceName ?? UNKNOWN_DATA_SOURCE, since });
         void saveMarkers();
       }
     } else {
@@ -188,7 +190,7 @@ export function createDbWiring(deps: DbWiringDeps): {
     }
     if (deps.isEnabled()) deps.emitTx({ tabId, state });
   };
-  const onTxLost = (tabId: string, dataSourceId: string): void => {
+  const onTxLost = (tabId: string, dataSourceId: string, opts?: { duringCommit?: boolean }): void => {
     dropMarker(tabId);
     const opened = txOpenedOn.get(tabId);
     txOpenedOn.delete(tabId);
@@ -200,7 +202,10 @@ export function createDbWiring(deps: DbWiringDeps): {
     }
     // F10: a closed window's console is told in the main window.
     const owner = consoleText.ownerOf(tabId) ?? opened?.windowId;
-    deps.emitTxLost({ tabId, dataSourceName, windowId: owner !== undefined && deps.isLiveWindow(owner) ? owner : null });
+    deps.emitTxLost({
+      tabId, dataSourceName, windowId: owner !== undefined && deps.isLiveWindow(owner) ? owner : null,
+      ...(opts?.duringCommit ? { duringCommit: true as const } : {}),
+    });
   };
   const consoles = new ConsoleService({
     driver,

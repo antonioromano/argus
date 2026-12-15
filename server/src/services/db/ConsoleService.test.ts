@@ -184,6 +184,7 @@ function setup(over: {
   const opened: DbConnectOptions[] = [];
   const txStates: { tabId: string; state: DbTxState }[] = [];
   const lost: [string, string][] = [];
+  const lostOpts: { duringCommit?: boolean }[] = [];
   let tableRows = 1200;
   let canKill = over.canKill ?? true;
   let resolveThrows = false;
@@ -232,10 +233,10 @@ function setup(over: {
     killTimeoutMs: over.killTimeoutMs,
     changesetTimeoutMs: over.changesetTimeoutMs,
     onTxState: (tabId, state) => { txStates.push({ tabId, state }); },
-    onTxLost: (tabId, ds) => { lost.push([tabId, ds]); },
+    onTxLost: (tabId, ds, opts) => { lost.push([tabId, ds]); lostOpts.push(opts ?? {}); },
   });
   return {
-    svc, tabs, sources, owners, kills, killMayOpen, sessions, inits, opened, described, txStates, lost,
+    svc, tabs, sources, owners, kills, killMayOpen, sessions, inits, opened, described, txStates, lost, lostOpts,
     setTableRows: (n: number) => { tableRows = n; },
     setCanKill: (v: boolean) => { canKill = v; },
     gateNextOpen: (p: Promise<void>) => { gate = p; },
@@ -1424,8 +1425,8 @@ test('prod: BEGIN / START TRANSACTION ask like COMMIT while a transaction is ope
   // No transaction open: they run without asking.
   await runOn(h, ['BEGIN']);
   assert.equal(h.svc.txState('c1').open, true);
-  assert.deepEqual(await ask(['BEGIN']), { ok: false, confirm: { target: 'Dev', statements: ['BEGIN'] } });
-  assert.deepEqual(await ask(['START TRANSACTION']), { ok: false, confirm: { target: 'Dev', statements: ['START TRANSACTION'] } });
+  assert.deepEqual(await ask(['BEGIN']), { ok: false, confirm: { target: 'Dev', statements: ['BEGIN'], commitsOpenTx: true } });
+  assert.deepEqual(await ask(['START TRANSACTION']), { ok: false, confirm: { target: 'Dev', statements: ['START TRANSACTION'], commitsOpenTx: true } });
   // Rolling back and savepoints commit nothing: still no question.
   await runOn(h, ['SAVEPOINT a', 'ROLLBACK TO a', 'RELEASE SAVEPOINT a', 'ROLLBACK']);
   assert.equal(h.svc.txState('c1').open, false);
@@ -1433,7 +1434,7 @@ test('prod: BEGIN / START TRANSACTION ask like COMMIT while a transaction is ope
   await runOn(h, ['ROLLBACK']);
   // A write earlier in the same run may have opened one.
   assert.deepEqual(await ask(['BEGIN', 'UPDATE t SET a = 1', 'BEGIN']), {
-    ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1', 'BEGIN'] },
+    ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1', 'BEGIN'], commitsOpenTx: true },
   });
 });
 
@@ -1468,6 +1469,7 @@ test('lost: closeTab while a Commit is running reports the loss exactly once', a
   assert.equal(ack.ok, false);
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
   assert.deepEqual(h.lost, [['c1', 'ds1']]);
+  assert.deepEqual(h.lostOpts, [{ duringCommit: true }], 'the Commit may have applied: the loss is uncertain');
   assert.equal(h.svc.txState('c1').open, false);
 });
 
@@ -1679,4 +1681,123 @@ test('grid into tx: a transaction that ends under a statement stops the Submit b
   assert.deepEqual(r, { kind: 'failed', change: 0, error: CHANGESET_MESSAGES.txRolledBack });
   assert.deepEqual(s.runs.map((x) => x.sql), ['BEGIN', `SAVEPOINT ${GRID_SAVEPOINT}`, upd(0, 1).sql, `ROLLBACK TO SAVEPOINT ${GRID_SAVEPOINT}`]);
   assert.equal(h.svc.txState('c1').open, false);
+});
+
+// ---- final fix wave: I2, Minor 1, Minor 2 ----
+
+/** The session rolls the transaction back under a failing statement (deadlock 1213). */
+const deadlockOn = (h: ReturnType<typeof setup>, re: RegExp) => {
+  const s = h.sessions[0];
+  s.onRun = (sql) => {
+    if (!re.test(sql)) return null;
+    s.tx.inTransaction = false;
+    return Promise.reject(Object.assign(new Error('Deadlock found when trying to get lock; try restarting transaction'), { errno: 1213 }));
+  };
+};
+
+test('I2: a statement whose failure rolled the transaction back says so in its error', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  deadlockOn(h, /^UPDATE/);
+  const s = await runOn(h, ['UPDATE t SET a = 1']);
+  const err = s.events.find((e) => e.type === 'error');
+  assert.ok(err?.type === 'error');
+  assert.match(err.message, /^Deadlock found/);
+  assert.ok(err.message.endsWith(` ${CHANGESET_MESSAGES.txRolledBack}`), err.message);
+  assert.equal(h.svc.txState('c1').open, false);
+  assert.deepEqual(h.lost, [], 'the session stays: not a lost connection');
+});
+
+test('I2: a failure that leaves the transaction open, or with none open, adds nothing', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  const s = await runOn(h, ['SELECT FAIL']);
+  const err = s.events.find((e) => e.type === 'error');
+  assert.ok(err?.type === 'error' && !err.message.includes(CHANGESET_MESSAGES.txRolledBack));
+  await runOn(h, ['ROLLBACK']);
+  const s2 = await runOn(h, ['SELECT FAIL']);
+  const err2 = s2.events.find((e) => e.type === 'error');
+  assert.ok(err2?.type === 'error' && !err2.message.includes(CHANGESET_MESSAGES.txRolledBack));
+});
+
+test('Minor 1: BEGIN while open, COMMIT AND CHAIN and ROLLBACK AND CHAIN restart since and bump seq', async () => {
+  const h = setup();
+  const s0 = h.sessions;
+  await runOn(h, ['BEGIN']);
+  const first = h.svc.txState('c1');
+  assert.equal(first.open, true);
+  const chainOn = (sql: RegExp) => {
+    s0[0].onRun = (q) => (sql.test(q) ? Promise.resolve({ kind: 'ok', affectedRows: 0, info: '', tx: { ...s0[0].tx } }) : null);
+  };
+  for (const stmt of ['BEGIN', 'COMMIT AND CHAIN', 'ROLLBACK WORK AND CHAIN']) {
+    const prev = h.svc.txState('c1');
+    await pause(3);
+    if (stmt !== 'BEGIN') chainOn(/AND CHAIN/);
+    await runOn(h, [stmt]);
+    const next = h.svc.txState('c1');
+    assert.equal(next.open, true, stmt);
+    assert.ok(next.since !== null && prev.since !== null && next.since > prev.since, `${stmt}: since moves`);
+    assert.ok(next.seq > prev.seq, `${stmt}: seq grows`);
+    assert.deepEqual(h.txStates.at(-1)?.state, next, `${stmt}: the change is reported`);
+  }
+  // A plain statement inside the transaction leaves since alone.
+  const before = h.svc.txState('c1');
+  await runOn(h, ['SELECT n']);
+  assert.deepEqual(h.svc.txState('c1'), before);
+});
+
+test('Minor 2: a lost connection during a typed or button COMMIT reports an uncertain loss', async () => {
+  const h = setup();
+  await runOn(h, ['BEGIN']);
+  h.sessions[0].hangOn = /^COMMIT$/;
+  const s = sink();
+  await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'rc', statements: ['COMMIT'] }, s);
+  await until(() => h.sessions[0].runs.at(-1)?.sql === 'COMMIT');
+  h.sessions[0].lose();
+  await until(ended(s));
+  assert.deepEqual(h.lostOpts, [{ duringCommit: true }]);
+
+  await runOn(h, ['BEGIN']);
+  h.sessions[1].hangOn = /^COMMIT$/;
+  const ack = h.svc.endTx({ tabId: 'c1', windowId: 'w1', action: 'commit' });
+  await until(() => h.sessions[1].runs.at(-1)?.sql === 'COMMIT');
+  h.sessions[1].lose();
+  assert.equal((await ack).ok, false);
+  assert.deepEqual(h.lostOpts, [{ duringCommit: true }, { duringCommit: true }]);
+
+  // Not during a Commit: the plain loss.
+  await runOn(h, ['BEGIN']);
+  h.sessions[2].lose();
+  assert.deepEqual(h.lostOpts.at(-1), {});
+});
+
+test('I4: prod asks with commitsOpenTx when a run commits the open (or run-opened) transaction implicitly', async () => {
+  const h = setup();
+  h.sources.get('ds1')!.color = 'prod';
+  const ask = (statements: string[]) => h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r', statements }, sink());
+  // Nothing open: DDL asks without the flag.
+  assert.deepEqual(await ask(['CREATE TABLE x (a int)']), { ok: false, confirm: { target: 'Dev', statements: ['CREATE TABLE x (a int)'] } });
+  // A BEGIN earlier in the run opens one that the DDL then commits.
+  assert.deepEqual(await ask(['BEGIN', 'UPDATE t SET a = 1', 'DROP TABLE x']), {
+    ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1', 'DROP TABLE x'], commitsOpenTx: true },
+  });
+  // Auto mode: an earlier write autocommits, so there is nothing open to commit.
+  assert.deepEqual(await ask(['UPDATE t SET a = 1', 'DROP TABLE x']), {
+    ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1', 'DROP TABLE x'] },
+  });
+  await runOn(h, ['BEGIN']);
+  for (const sql of ['COMMIT', 'ALTER TABLE t ADD b int', 'SET autocommit = 1', 'LOCK TABLES t WRITE', 'TRUNCATE t']) {
+    assert.deepEqual(await ask([sql]), { ok: false, confirm: { target: 'Dev', statements: [sql], commitsOpenTx: true } }, sql);
+  }
+  // A plain write in the open transaction commits nothing.
+  assert.deepEqual(await ask(['UPDATE t SET a = 1']), { ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1'] } });
+});
+
+test('I4: Manual mode: a write earlier in the run may open the transaction the DDL commits', async () => {
+  const h = setup();
+  h.sources.get('ds1')!.color = 'prod';
+  assert.deepEqual(await h.svc.setTxMode({ tabId: 'c1', windowId: 'w1', manual: true }), { ok: true, state: h.svc.txState('c1') });
+  assert.deepEqual(await h.svc.run({ tabId: 'c1', windowId: 'w1', runId: 'r', statements: ['UPDATE t SET a = 1', 'DROP TABLE x'] }, sink()), {
+    ok: false, confirm: { target: 'Dev', statements: ['UPDATE t SET a = 1', 'DROP TABLE x'], commitsOpenTx: true },
+  });
 });

@@ -101,6 +101,12 @@ describe('DbTxRegistry', () => {
       expect(mocks.pushToast).toHaveBeenCalledWith(txLostMessage('Shop prod'), 'warn');
     });
 
+    it('a loss during a Commit is uncertain: it may have saved', () => {
+      make('w2');
+      socket.fire('db:tx-lost', { tabId: 't1', dataSourceName: 'Shop prod', windowId: 'w2', duringCommit: true });
+      expect(mocks.pushToast).toHaveBeenCalledWith('The connection to Shop prod closed during Commit. Check whether the changes were saved.', 'warn');
+    });
+
     it('shows nowhere else', () => {
       const w2 = make('w2');
       lost(null);
@@ -114,6 +120,7 @@ describe('DbTxRegistry', () => {
 
   it('txLostMessage is the spec copy', () => {
     expect(txLostMessage('Shop')).toBe('The transaction on Shop was rolled back because the connection closed.');
+    expect(txLostMessage('Shop', true)).toBe('The connection to Shop closed during Commit. Check whether the changes were saved.');
   });
 
   it('setMode emits db:tx-mode and applies an ok ack’s state by the seq rule', async () => {

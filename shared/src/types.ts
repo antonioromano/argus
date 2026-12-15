@@ -2276,8 +2276,11 @@ export interface DbTxEndRequest {
 }
 export type DbTxAck = { ok: true; state: DbTxState } | { ok: false; error: string } | { ok: false; confirm: { target: string } };
 export interface DbTxEvent { tabId: string; state: DbTxState }
-/** Rolled back because its connection closed. `windowId`: the console's owner, null when none. */
-export interface DbTxLost { tabId: string; dataSourceName: string; windowId: string | null }
+/**
+ * Rolled back because its connection closed. `windowId`: the console's owner, null when none.
+ * `duringCommit`: the connection closed while a COMMIT was in flight, so it may have applied.
+ */
+export interface DbTxLost { tabId: string; dataSourceName: string; windowId: string | null; duringCommit?: true }
 /** Agent access to a data source (MCP db tools). The effective level is the stricter of this and `readOnly`. */
 export type DbAgentAccess = 'off' | 'read' | 'readwrite';
 /** An agent write on a prod-colored source waiting for the user's approval card. */
@@ -2342,7 +2345,8 @@ export interface DbRunRequest { tabId: string; windowId: string; runId: string; 
 export type DbRunAck =
   | { ok: true }
   | { ok: false; error: string }
-  | { ok: false; confirm: { target: string; statements: string[] } };
+  /** `commitsOpenTx`: a transaction is (or will be) open on the console and a statement here commits it implicitly. */
+  | { ok: false; confirm: { target: string; statements: string[]; commitsOpenTx?: true } };
 export interface DbFetchMoreRequest { tabId: string; runId: string; index: number }
 export type DbSimpleAck = { ok: true } | { ok: false; error: string };
 /** Why the server marks a result not editable (DbResultEvent `columns`). */

@@ -4,7 +4,7 @@ import type {
   DbTxAck, DbTxEndRequest, DbTxModeRequest, DbTxState,
 } from '@argus/shared';
 import type { DbConnectOptions, DbDriver, DbRowSink, DbRunOutcome, DbSession, DbTxFlags } from './drivers/types.js';
-import { classifyStatement, hasSetOperation, isTransactionControl, quoteIdent, startsTransaction } from './classify.js';
+import { classifyStatement, commitsImplicitly, hasSetOperation, isCommit, isTransactionControl, quoteIdent, startsTransaction } from './classify.js';
 import { describeDbError } from './connectOptions.js';
 import { applyPlanned, CHANGESET_MESSAGES } from './ChangesetService.js';
 import type { PlannedChange } from './changeset.js';
@@ -125,8 +125,11 @@ export interface ConsoleServiceDeps {
   changesetTimeoutMs?: number;
   /** A console tab's transaction state changed (its `seq` bumped). */
   onTxState?: (tabId: string, state: DbTxState) => void;
-  /** A console session with an open transaction went away (MySQL rolled it back). Not on a quiet close. */
-  onTxLost?: (tabId: string, dataSourceId: string) => void;
+  /**
+   * A console session with an open transaction went away (MySQL rolled it back). Not on a quiet
+   * close. `duringCommit`: a COMMIT was in flight, so it may have applied (Minor 2).
+   */
+  onTxLost?: (tabId: string, dataSourceId: string, opts?: { duringCommit?: boolean }) => void;
 }
 
 type DataSourceLike = Pick<DataSource, 'id' | 'name' | 'color' | 'readOnly'>;
@@ -200,6 +203,8 @@ interface SessionEntry {
   txOpen: boolean;
   /** When the statement that opened it started; null while none is open. */
   txSince: number | null;
+  /** A COMMIT (button or typed) is in flight: a loss now may have committed. */
+  committing: boolean;
 }
 
 /** A run's results go nowhere: Commit, Roll back and mode switches answer through their ack. */
@@ -269,7 +274,16 @@ export class ConsoleService {
         !isTransactionControl(s) || (startsTransaction(s) && (open || writes.slice(0, i).some(Boolean)))
       ));
       if (asks.length > 0 && ds.color === 'prod' && req.confirmed !== true) {
-        return { ok: false, confirm: { target: ds.name, statements: asks } };
+        // I4: the question says so when a statement commits the transaction open now, or one an
+        // earlier statement of the run opens (a BEGIN; in Manual mode, any write).
+        const manual = this.manual.has(tab.id);
+        let mayBeOpen = open;
+        let commitsOpenTx = false;
+        list.forEach((s, i) => {
+          if (mayBeOpen && writes[i] && commitsImplicitly(s)) commitsOpenTx = true;
+          if (writes[i] && (manual || (isTransactionControl(s) && startsTransaction(s)))) mayBeOpen = true;
+        });
+        return { ok: false, confirm: { target: ds.name, statements: asks, ...(commitsOpenTx ? { commitsOpenTx: true as const } : {}) } };
       }
       planned = list.map((sql) => ({ sql, params: [] }));
     } else {
@@ -621,12 +635,14 @@ export class ConsoleService {
     const active = this.begin(tab, randomUUID(), NO_SINK);
     active.sinkGone = true;
     const t0 = Date.now();
+    entry.committing = sql === 'COMMIT';
     try {
       const { outcome, failure } = await this.runOn(active, ds.id, session, sql, [], NO_ROWS);
-      await this.afterRun(active, entry, session, sql, outcome, t0);
-      if (failure !== undefined || !outcome) return { ok: false, error: this.failureMessage(active, failure, entry.password) };
+      const rolledBack = await this.afterRun(active, entry, session, sql, outcome, t0);
+      if (failure !== undefined || !outcome) return { ok: false, error: withTxGone(this.failureMessage(active, failure, entry.password), rolledBack) };
       return { ok: true };
     } finally {
+      entry.committing = false;
       this.finish(active);
     }
   }
@@ -646,29 +662,36 @@ export class ConsoleService {
   /**
    * After a console statement: the flags it reported, else (failed, stopped) a probe. A probe
    * that fails or stalls destroys the session (its queued `DO 0` would block the next run);
-   * the caller then drops it, which reports an open transaction as lost.
+   * the caller then drops it, which reports an open transaction as lost. A statement that ran
+   * and starts a new transaction while one was open (BEGIN, … AND CHAIN) restarts `since`.
+   * True when the server closed a transaction that was open (the session stays).
    */
-  private async readTx(tabId: string, entry: SessionEntry, session: DbSession, reported: DbTxFlags | null, t0: number): Promise<void> {
-    if (this.sessions.get(tabId) !== entry || entry.session !== session) return;
+  private async readTx(
+    tabId: string, entry: SessionEntry, session: DbSession, reported: DbTxFlags | null, t0: number, sql: string, ran: boolean,
+  ): Promise<boolean> {
+    if (this.sessions.get(tabId) !== entry || entry.session !== session) return false;
     let flags = reported;
     if (!flags && session.isOpen()) {
       try {
         flags = await session.probeTx();
       } catch {
         session.destroy();
-        return;
+        return false;
       }
     }
-    if (!flags || this.sessions.get(tabId) !== entry || !session.isOpen()) return;
+    if (!flags || this.sessions.get(tabId) !== entry || !session.isOpen()) return false;
+    const wasOpen = entry.txOpen;
     const manual = !flags.autocommit;
-    const changed = manual !== this.manual.has(tabId) || flags.inTransaction !== entry.txOpen;
+    const restarted = ran && wasOpen && flags.inTransaction && restartsTransaction(sql);
+    const changed = manual !== this.manual.has(tabId) || flags.inTransaction !== entry.txOpen || restarted;
     // The mode follows the session's AUTOCOMMIT: a typed SET autocommit moves it (and survives a reopen).
     this.setManual(tabId, manual);
-    if (flags.inTransaction !== entry.txOpen) {
+    if (flags.inTransaction !== entry.txOpen || restarted) {
       entry.txOpen = flags.inTransaction;
       entry.txSince = flags.inTransaction ? t0 : null;
     }
     if (changed) this.txChanged(tabId);
+    return wasOpen && !flags.inTransaction;
   }
 
   /**
@@ -682,7 +705,7 @@ export class ConsoleService {
     entry.txOpen = false;
     entry.txSince = null;
     this.txChanged(tabId);
-    if (!quiet) this.deps.onTxLost?.(tabId, entry.dataSourceId);
+    if (!quiet) this.deps.onTxLost?.(tabId, entry.dataSourceId, ...(entry.committing ? [{ duringCommit: true }] : []));
   }
 
   /**
@@ -883,11 +906,22 @@ export class ConsoleService {
       },
     };
 
-    const { outcome, failure } = await this.runOn(active, ds.id, session, p.sql, p.params, sink);
-    await this.afterRun(active, entry, session, p.sql, outcome, t0);
+    // A COMMIT in flight: a connection lost under it may have committed (Minor 2).
+    const committing = active.console && !!entry && isCommit(p.sql);
+    if (committing) entry!.committing = true;
+    let rolledBack: boolean;
+    let ran: { outcome: DbRunOutcome | null; failure: unknown };
+    try {
+      ran = await this.runOn(active, ds.id, session, p.sql, p.params, sink);
+      rolledBack = await this.afterRun(active, entry, session, p.sql, ran.outcome, t0);
+    } finally {
+      if (committing) entry!.committing = false;
+    }
+    const { outcome, failure } = ran;
 
     if (failure !== undefined || !outcome) {
-      this.emit(active, { runId, index, type: 'error', message: this.failureMessage(active, failure, password) });
+      // A statement the server answered by rolling the open transaction back (a deadlock) says so (I2).
+      this.emit(active, { runId, index, type: 'error', message: withTxGone(this.failureMessage(active, failure, password), rolledBack) });
       return null;
     }
     if (outcome.kind === 'ok') {
@@ -927,19 +961,23 @@ export class ConsoleService {
     return { outcome, failure };
   }
 
-  /** The session's bookkeeping after a statement: epoch and schema, transaction state, a lost session dropped. */
+  /**
+   * The session's bookkeeping after a statement: epoch and schema, transaction state, a lost
+   * session dropped. True when the server closed the console's open transaction under it.
+   */
   private async afterRun(
     active: Active, entry: SessionEntry | undefined, session: DbSession, sql: string, outcome: DbRunOutcome | null, t0: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
     // Even a failed one: it may have switched the schema before failing (conservative).
     if (entry && entry.session === session && changesSession(sql)) {
       entry.epoch++;
       // Whole export re-runs a later read in the schema it ran in: ask the session which one that is.
       if (switchesSchema(sql)) entry.schema = active.stop ? undefined : await this.currentSchema(session, active.dataSourceId, active);
     }
-    if (active.console && entry) await this.readTx(active.tabId, entry, session, outcome?.tx ?? null, t0);
+    const rolledBack = active.console && entry ? await this.readTx(active.tabId, entry, session, outcome?.tx ?? null, t0, sql, outcome !== null) : false;
     // A driver-internal destroy (the kill fallback) fires no onGone: a lost transaction is caught here.
     if (!session.isOpen()) this.dropSession(active.tabId, session);
+    return rolledBack;
   }
 
   private failureMessage(active: Active, failure: unknown, password: string | null): string {
@@ -997,7 +1035,7 @@ export class ConsoleService {
     if (!opts) throw new OpenError(MESSAGES.dataSourceNotFound);
     const entry: SessionEntry = {
       gen: this.nextGen++, dataSourceId: ds.id, readOnly, epoch: 0, schema: null, password: opts.password, session: null, idle: null,
-      txOpen: false, txSince: null,
+      txOpen: false, txSince: null, committing: false,
     };
     this.sessions.set(tabId, entry);
     let session: DbSession;
@@ -1059,6 +1097,14 @@ export class ConsoleService {
     if (entry.idle) clearTimeout(entry.idle);
     entry.idle = null;
   }
+}
+
+/** COMMIT / ROLLBACK … AND CHAIN: ends the transaction and starts the next at once. */
+const AND_CHAIN_RE = /^\s*(?:COMMIT|ROLLBACK)\b(?:\s+WORK)?\s+AND\s+CHAIN\b/i;
+
+/** Does `sql` start a new transaction in place of an open one (BEGIN, START TRANSACTION, … AND CHAIN)? */
+function restartsTransaction(sql: string): boolean {
+  return AND_CHAIN_RE.test(sql) || (isTransactionControl(sql) && startsTransaction(sql));
 }
 
 function gridFailed(change: number | null, error: string): DbChangesetResponse {

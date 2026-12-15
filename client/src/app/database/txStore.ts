@@ -26,8 +26,12 @@ type Fail = { ok: false; error: string };
 /** A tab the server has said nothing about: no transaction, autocommit on. */
 export const NO_TX: DbTxState = Object.freeze({ open: false, since: null, manual: false, seq: 0 });
 
-/** The toast for a transaction MySQL rolled back because the connection closed (spec copy). */
-export function txLostMessage(dataSourceName: string): string {
+/**
+ * The toast for a transaction MySQL rolled back because the connection closed (spec copy). With
+ * `duringCommit` the connection closed while a COMMIT was in flight, so it may have been saved.
+ */
+export function txLostMessage(dataSourceName: string, duringCommit = false): string {
+  if (duringCommit) return `The connection to ${dataSourceName} closed during Commit. Check whether the changes were saved.`;
   return `The transaction on ${dataSourceName} was rolled back because the connection closed.`;
 }
 
@@ -56,7 +60,7 @@ export class DbTxRegistry {
   };
   private readonly onLost = (e: DbTxLost) => {
     const mine = e.windowId === null ? this.windowId === MAIN_WINDOW_ID : e.windowId === this.windowId;
-    if (mine) pushToast(txLostMessage(e.dataSourceName), 'warn');
+    if (mine) pushToast(txLostMessage(e.dataSourceName, e.duringCommit === true), 'warn');
   };
   private readonly onDisconnect = () => { this.settleAcks(RUN_MESSAGES.connectionLost); };
 
