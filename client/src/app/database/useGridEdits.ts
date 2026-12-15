@@ -269,6 +269,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
       editability: e,
       pending,
       failed,
+      failedReason: failure?.message ?? null,
       onEdit: (edits) => store.update((p) => edits.reduce((acc, x) => setCell(acc, x.row, x.col, x.value, rows[x.row]?.[x.col] ?? null, e), p)),
       onEditAdded: (id, col, value) => store.update((p) => setAddedCell(p, id, col, value, e)),
       onAddRow: () => store.update((p) => addRow(p, crypto.randomUUID())),
@@ -312,7 +313,7 @@ export function useGridEdits({ dataSource, result, store, reload, order = null, 
         pushToast(n === 1 ? '1 cell was skipped because it can’t be edited.' : `${n} cells were skipped because they can’t be edited.`, 'warn');
       },
     };
-  }, [e, store, pending, failed, rows, columns, dsId, submit]);
+  }, [e, store, pending, failed, failure, rows, columns, dsId, submit]);
 
   return {
     editability, detailError, state, count, grid, failureText,

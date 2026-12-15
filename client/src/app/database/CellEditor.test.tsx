@@ -107,4 +107,24 @@ describe('CellEditor', () => {
     act(() => root.render(<div />));
     expect(focus.blurred).toHaveBeenCalledTimes(1);
   });
+
+  it('keys that end an IME composition neither commit nor cancel', () => {
+    const { onCommit, onCancel } = render('x');
+    type('かな');
+    key('Enter', { isComposing: true });
+    key('Escape', { keyCode: 229 });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    key('Enter');
+    expect(onCommit).toHaveBeenCalledWith('かな', 'down');
+  });
+
+  it('⌘S commits in place and lets the key reach the grid (which submits)', () => {
+    const { onCommit, onParentKey } = render('x');
+    type('y');
+    const ev = key('s', { metaKey: true });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(onCommit).toHaveBeenCalledWith('y', 'none');
+    expect(onParentKey).toHaveBeenCalledTimes(1);
+  });
 });

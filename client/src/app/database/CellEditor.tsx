@@ -9,7 +9,8 @@ import { noteEditorBlurred, noteEditorFocused } from '../../utils/editorFocusRep
  * place when something was typed (and cancels otherwise, so opening a NULL cell and clicking
  * away leaves it NULL). The value is always text: an empty input is the empty string, never
  * NULL (Set to NULL is the context menu's). Keys stop here, so the grid's own keys (arrows,
- * ⌫, ⌘A) act on the text. The focus is reported like Monaco's, so the menu accelerators that
+ * ⌫, ⌘A) act on the text; only ⌘S goes on to the grid (after committing) so it submits.
+ * Keys that end an IME composition are left to it. The focus is reported like Monaco's, so the menu accelerators that
  * collide with text editing stand aside while the input has it.
  */
 
@@ -64,7 +65,15 @@ export function CellEditor({ initial, label, onCommit, onCancel }: CellEditorPro
         finish(() => (dirty.current ? onCommit(text, 'none') : onCancel()));
       }}
       onKeyDown={(e) => {
+        // ⌘S commits, then reaches the grid, which submits (store updates are synchronous).
+        if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          finish(() => onCommit(text, 'none'));
+          return;
+        }
         e.stopPropagation();
+        // A key that ends an IME composition belongs to the composition.
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') { e.preventDefault(); finish(() => onCommit(text, 'down')); }
         else if (e.key === 'Tab') { e.preventDefault(); finish(() => onCommit(text, e.shiftKey ? 'none' : 'right')); }
         else if (e.key === 'Escape') { e.preventDefault(); finish(onCancel); }

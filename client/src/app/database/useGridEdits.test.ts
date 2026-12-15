@@ -167,6 +167,7 @@ describe('useGridEdits', () => {
     expect(store.getSnapshot().failure).toEqual({ change: 1, message: 'Data too long for column name.' });
     expect(box.cur.failureText).toBe('Row 3: Data too long for column name. Nothing was saved.');
     expect(box.cur.grid?.failed).toEqual({ kind: 'row', row: 5 });
+    expect(box.cur.grid?.failedReason).toBe('Data too long for column name.');
     expect(reload).not.toHaveBeenCalled();
   });
 

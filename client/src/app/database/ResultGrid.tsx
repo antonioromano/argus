@@ -56,6 +56,8 @@ export interface GridEditProps {
   pending: PendingEdits;
   /** Highlight for the failed change's row. */
   failed: { kind: 'row'; row: number } | { kind: 'added'; id: string } | null;
+  /** Why it failed: announced on the row (`Failed: <reason>`). */
+  failedReason?: string | null;
   /** Data row indexes. */
   onEdit(edits: { row: number; col: number; value: DbEditValue }[]): void;
   onEditAdded(id: string, col: number, value: DbEditValue): void;
@@ -162,6 +164,25 @@ function renderCell(c: DbCell | undefined): ReactNode {
 }
 
 const NO_CELLS: DbCell[] = [];
+/** A cell's pending state in words: the tints are not the only cue. */
+const EDIT_DESCRIPTION = { added: 'New', deleted: 'Will be deleted', modified: 'Changed' } as const;
+const PASTE_PAST_END = 'Load all rows before pasting past the end.';
+const leftOut = (n: number) => (n === 1
+  ? '1 pasted cell was left out because it falls outside the grid.'
+  : `${n} pasted cells were left out because they fall outside the grid.`);
+
+/**
+ * The clipboard text as rows of cells (TSV, quotes as spreadsheets write them). Trailing line
+ * breaks are dropped. A text papaparse can't read (an unclosed quote) is split plainly on line
+ * breaks and tabs instead, so a stray quote stays part of the value.
+ */
+function parseTsv(text: string): string[][] {
+  const body = text.replace(/[\r\n]+$/, '');
+  if (body === '') return [];
+  const parsed = Papa.parse<string[]>(body, { delimiter: '\t' });
+  if (parsed.errors.length === 0) return parsed.data;
+  return body.split(/\r\n|\r|\n/).map((line) => line.split('\t'));
+}
 
 const cellId = (prefix: string, row: number, col: number) => `${prefix}-r${row}-c${col}`;
 
@@ -203,6 +224,10 @@ interface GridRowProps {
   edits?: ReadonlyMap<number, DbEditValue>;
   /** The row's pending state; `failed` wins over the others. */
   rowEdit?: 'added' | 'deleted' | 'failed';
+  /** A loaded row marked deleted (its cells keep the strike even when the row failed). */
+  deleted?: boolean;
+  /** Announced on the row: a failure's reason. */
+  rowDescription?: string;
   /** An added row: its unset cells are left empty (the database fills them). */
   added?: boolean;
   /** Rendered in place of one cell's value: the cell editor, or Loading…. */
@@ -210,7 +235,7 @@ interface GridRowProps {
 }
 
 const GridRow = memo(function GridRow({
-  row, viewIndex, top, height, template, numeric, activeCol, selFrom, selTo, rowSelected, idPrefix, edits, rowEdit, added, overlay,
+  row, viewIndex, top, height, template, numeric, activeCol, selFrom, selTo, rowSelected, idPrefix, edits, rowEdit, deleted, rowDescription, added, overlay,
 }: GridRowProps) {
   return (
     <div
@@ -221,6 +246,7 @@ const GridRow = memo(function GridRow({
       data-active={activeCol >= 0 || undefined}
       data-selected={rowSelected || undefined}
       data-edit={rowEdit}
+      aria-description={rowDescription}
       style={{ top, height, gridTemplateColumns: template }}
     >
       <div role="rowheader" aria-colindex={1} className="argus-db-grid-gutter" aria-label={added ? 'New row' : undefined}>
@@ -228,7 +254,7 @@ const GridRow = memo(function GridRow({
       </div>
       {numeric.map((num, c) => {
         const edited = edits?.has(c) ?? false;
-        const cellEdit = added ? 'added' : rowEdit === 'deleted' ? 'deleted' : edited ? 'modified' : undefined;
+        const cellEdit = added ? 'added' : deleted ? 'deleted' : edited ? 'modified' : undefined;
         return (
           <div
             key={c}
@@ -241,6 +267,7 @@ const GridRow = memo(function GridRow({
             data-numeric={num || undefined}
             data-selected={(c >= selFrom && c <= selTo) || undefined}
             data-edit={cellEdit}
+            aria-description={cellEdit ? EDIT_DESCRIPTION[cellEdit] : undefined}
             data-editing={overlay?.col === c || undefined}
           >
             {overlay?.col === c ? overlay.node : renderCell(edited ? edits!.get(c) : added ? undefined : row[c] ?? null)}
@@ -579,22 +606,32 @@ export function ResultGrid({
   /** A paste: TSV from the clipboard over the selection (or the active cell), editable cells only. */
   const pasteText = (text: string) => {
     if (!edit) return;
-    const body = text.replace(/\r?\n$/, '');
-    if (body === '') return;
-    const matrix = Papa.parse<string[]>(body, { delimiter: '\t' }).data;
+    const matrix = parseTsv(text);
+    if (matrix.length === 0) return;
     const block = currentBlock();
     if (!block) return;
-    const cells = pasteTargets(matrix, block)
-      .filter((t) => t.row < total && t.col < columns.length)
-      .map((t) => ({ view: t.row, col: t.col, value: t.value }));
-    const refused = applyValues(cells).length;
+    const targets = pasteTargets(matrix, block);
+    // Past the block and the last loaded row while more can load: the rows it would fill aren't
+    // here yet (and the added rows below aren't them).
+    const inBlock = new Set(block.rows);
+    if (hasMore && targets.some((t) => t.row >= loadedCount && !inBlock.has(t.row))) {
+      pushToast(PASTE_PAST_END, 'warn');
+      return;
+    }
+    const inside = targets.filter((t) => t.row < total && t.col < columns.length);
+    const dropped = targets.length - inside.length;
+    const refused = applyValues(inside.map((t) => ({ view: t.row, col: t.col, value: t.value }))).length;
     if (refused > 0) edit.onPasteSkipped(refused);
+    if (dropped > 0) pushToast(leftOut(dropped), 'warn');
   };
 
   // Two touched rows naming one table row can't be submitted: say so before Submit does.
+  // Keyed on the values, not the `edit` object, so a new props object alone doesn't recompute it.
+  const editPending = edit?.pending;
+  const editEditability = edit?.editability;
   const conflict = useMemo(
-    () => (edit ? changesetConflict(edit.pending, rows, edit.editability) : null),
-    [edit, rows],
+    () => (editPending && editEditability ? changesetConflict(editPending, rows, editEditability) : null),
+    [editPending, editEditability, rows],
   );
   const conflictNote = conflict
     ? (() => {
@@ -629,7 +666,8 @@ export function ResultGrid({
       }
       if (e.key === 'F2' && active && activeRow !== null && activeRow >= 0) {
         e.preventDefault();
-        startEdit(activeRow, active.col);
+        // A read-only loaded cell: F2 is only an edit key, so it says why instead.
+        if (!startEdit(activeRow, active.col)) warn(edit.editability.cellReason[active.col] ?? 'This column can’t be edited.');
         return;
       }
     }
@@ -839,10 +877,21 @@ export function ResultGrid({
 
   const bounds = boundsOf(selection, total, columns.length);
   const failedRow = edit?.failed ?? null;
+  const isFailed = (data: number) => (failedRow?.kind === 'row' && failedRow.row === data) || conflict?.row === data || conflict?.other === data;
+  /** A failed row's announcement: the server's reason, else the key conflict. */
+  const failedDescription = (ref: RowRef): string | undefined => {
+    if (!edit) return undefined;
+    const own = ref.kind === 'added'
+      ? failedRow?.kind === 'added' && failedRow.id === ref.id
+      : failedRow?.kind === 'row' && failedRow.row === ref.data;
+    if (own) return `Failed: ${edit.failedReason ?? 'this change couldn’t be saved.'}`;
+    if (ref.kind === 'row' && conflictNote && (conflict?.row === ref.data || conflict?.other === ref.data)) return `Failed: ${conflictNote}`;
+    return undefined;
+  };
   const rowEditOf = (ref: RowRef): GridRowProps['rowEdit'] => {
     if (!edit) return undefined;
     if (ref.kind === 'added') return failedRow?.kind === 'added' && failedRow.id === ref.id ? 'failed' : 'added';
-    if ((failedRow?.kind === 'row' && failedRow.row === ref.data) || conflict?.row === ref.data || conflict?.other === ref.data) return 'failed';
+    if (isFailed(ref.data)) return 'failed';
     return edit.pending.deleted.has(ref.data) ? 'deleted' : undefined;
   };
   const overlayFor = (view: number): GridRowProps['overlay'] => {
@@ -916,6 +965,8 @@ export function ResultGrid({
               row={ref?.kind === 'row' ? rows[ref.data] ?? [] : NO_CELLS}
               edits={addedRow ? addedRow.values : ref?.kind === 'row' ? edit?.pending.updates.get(ref.data) : undefined}
               rowEdit={ref ? rowEditOf(ref) : undefined}
+              deleted={ref?.kind === 'row' && !!edit?.pending.deleted.has(ref.data)}
+              rowDescription={ref ? failedDescription(ref) : undefined}
               added={!!addedRow}
               overlay={overlayFor(v.index)}
               viewIndex={v.index}

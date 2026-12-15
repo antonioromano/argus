@@ -461,14 +461,17 @@ describe('ResultGrid', () => {
       onEditLong: vi.fn(), onSubmit: vi.fn(), onPasteSkipped: vi.fn(), onOpenCell: vi.fn(), onCopy: vi.fn<(sel: GridSelection) => string | null>(() => null),
     });
     type Spies = ReturnType<typeof spies>;
-    interface EditProps { rows?: DbCell[][]; pending?: PendingEdits; failed?: GridEditProps['failed']; loadFull?: GridEditProps['loadFull']; s: Spies; readOnly?: boolean }
+    interface EditProps {
+      rows?: DbCell[][]; pending?: PendingEdits; failed?: GridEditProps['failed']; failedReason?: string; loadFull?: GridEditProps['loadFull'];
+      s: Spies; readOnly?: boolean; hasMore?: boolean;
+    }
     /** Holds the selection and the pending edits as the store would, through the real edit model. */
-    function EditHarness({ rows = base, pending: initial = NO_EDITS, failed = null, loadFull, s, readOnly }: EditProps) {
+    function EditHarness({ rows = base, pending: initial = NO_EDITS, failed = null, failedReason, loadFull, s, readOnly, hasMore = false }: EditProps) {
       const [selection, setSelection] = useState<GridSelection | null>(null);
       const [pending, setPending] = useState(initial);
       let n = pending.added.length;
       const edit: GridEditProps = {
-        editability, pending, failed,
+        editability, pending, failed, failedReason,
         onEdit: (edits) => { s.onEdit(edits); setPending((p) => edits.reduce((acc, x) => setCell(acc, x.row, x.col, x.value, rows[x.row]![x.col] ?? null, editability), p)); },
         onEditAdded: (id, col, value) => { s.onEditAdded(id, col, value); setPending((p) => setAddedCell(p, id, col, value, editability)); },
         onAddRow: () => { s.onAddRow(); setPending((p) => addRow(p, `new${++n}`)); },
@@ -483,7 +486,7 @@ describe('ResultGrid', () => {
       };
       return (
         <ResultGrid
-          columns={columns} rows={rows} hasMore={false} loadingMore={false} onLoadMore={() => {}}
+          columns={columns} rows={rows} hasMore={hasMore} loadingMore={false} onLoadMore={() => {}}
           onOpenCell={s.onOpenCell} selection={selection} onSelectionChange={setSelection}
           onCopy={s.onCopy} onCopyColumnNames={() => {}} edit={readOnly ? undefined : edit}
         />
@@ -774,6 +777,93 @@ describe('ResultGrid', () => {
       expect(container.querySelector('.argus-db-grid-foot')!.textContent)
         .toContain('Rows 1 and 2 have the same primary key, so they can’t both be changed.');
       expect(bodyRows()[1]!.getAttribute('data-edit')).toBe('failed');
+    });
+
+    describe('fix round 1', () => {
+      it('a paste larger than the grid says how many cells were left out', () => {
+        const s = renderEdit();
+        down(cell(2, 1));
+        act(() => grid().focus());
+        act(() => { grid().dispatchEvent(pasteEvent('a\nb\nc')); });
+        expect(s.onEdit).toHaveBeenCalledWith([{ row: 2, col: 1, value: 'a' }]);
+        expect(toast.push).toHaveBeenCalledWith('2 pasted cells were left out because they fall outside the grid.', 'warn');
+      });
+
+      it('while more rows can load, a paste past the last loaded row is refused, even with added rows below', () => {
+        const s = renderEdit({ hasMore: true, pending: addRow(NO_EDITS, 'n1') });
+        down(cell(2, 1));
+        act(() => grid().focus());
+        const ev = pasteEvent('a\nb');
+        act(() => { grid().dispatchEvent(ev); });
+        expect(ev.defaultPrevented).toBe(true);
+        expect(s.onEdit).not.toHaveBeenCalled();
+        expect(s.onEditAdded).not.toHaveBeenCalled();
+        expect(toast.push).toHaveBeenCalledWith('Load all rows before pasting past the end.', 'warn');
+        down(cell(3, 1)); // the added row itself, selected: that paste is fine
+        act(() => grid().focus());
+        act(() => { grid().dispatchEvent(pasteEvent('z')); });
+        expect(s.onEditAdded).toHaveBeenCalledWith('n1', 1, 'z');
+      });
+
+      it('trailing line breaks are dropped; an unclosed quote falls back to a plain tab and newline split', () => {
+        const s = renderEdit();
+        down(cell(0, 1));
+        act(() => grid().focus());
+        act(() => { grid().dispatchEvent(pasteEvent('a\r\n\r\n')); });
+        expect(s.onEdit).toHaveBeenLastCalledWith([{ row: 0, col: 1, value: 'a' }]);
+        expect(toast.push).not.toHaveBeenCalled();
+        down(cell(0, 0));
+        act(() => grid().focus());
+        act(() => { grid().dispatchEvent(pasteEvent('"9\tq')); });
+        expect(s.onEdit).toHaveBeenLastCalledWith([{ row: 0, col: 0, value: '"9' }, { row: 0, col: 1, value: 'q' }]);
+      });
+
+      it('change states are announced, not shown by color only', () => {
+        let pending = setCell(NO_EDITS, 0, 1, 'changed', 'b', editability);
+        pending = deleteRows(pending, [1], []);
+        pending = addRow(pending, 'n1');
+        renderEdit({ pending, failed: { kind: 'row', row: 2 }, failedReason: 'Duplicate entry' });
+        expect(cell(0, 1).getAttribute('aria-description')).toBe('Changed');
+        expect(cell(0, 2).getAttribute('aria-description')).toBeNull();
+        expect(cell(1, 1).getAttribute('aria-description')).toBe('Will be deleted');
+        expect(cell(3, 0).getAttribute('aria-description')).toBe('New');
+        expect(bodyRows()[2]!.getAttribute('aria-description')).toBe('Failed: Duplicate entry');
+      });
+
+      it('a conflicting row is announced with the conflict', () => {
+        const rows: DbCell[][] = [[7, 'a', 1, bin, null, 'x'], [7, 'b', 1, bin, null, 'y']];
+        renderEdit({ rows, pending: setCell(setCell(NO_EDITS, 0, 1, 'c', 'a', editability), 1, 1, 'd', 'b', editability) });
+        expect(bodyRows()[0]!.getAttribute('aria-description'))
+          .toBe('Failed: Rows 1 and 2 have the same primary key, so they can’t both be changed.');
+      });
+
+      it('a deleted row that failed keeps its strike-through', () => {
+        renderEdit({ pending: deleteRows(NO_EDITS, [1], []), failed: { kind: 'row', row: 1 } });
+        expect(bodyRows()[1]!.getAttribute('data-edit')).toBe('failed');
+        expect(cell(1, 1).getAttribute('data-edit')).toBe('deleted');
+      });
+
+      it('F2 on a read-only cell says why', () => {
+        const s = renderEdit();
+        act(() => grid().focus());
+        key('ArrowDown'); key('ArrowRight'); key('ArrowRight'); // gen
+        key('F2');
+        expect(editor()).toBeNull();
+        expect(toast.push).toHaveBeenLastCalledWith('gen is a generated column, so it can’t be edited.', 'warn');
+        expect(s.onOpenCell).not.toHaveBeenCalled();
+      });
+
+      it('⌘S in an open editor commits the edit, then submits', () => {
+        const s = renderEdit();
+        dbl(cell(0, 1));
+        type('z');
+        const ev = keyOn(editor()!, 's', { metaKey: true });
+        expect(ev.defaultPrevented).toBe(true);
+        expect(s.onEdit).toHaveBeenCalledWith([{ row: 0, col: 1, value: 'z' }]);
+        expect(s.onSubmit).toHaveBeenCalledTimes(1);
+        expect(s.onEdit.mock.invocationCallOrder[0]!).toBeLessThan(s.onSubmit.mock.invocationCallOrder[0]!);
+        expect(editor()).toBeNull();
+      });
     });
 
     describe('cell context menu', () => {
