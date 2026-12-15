@@ -19,7 +19,7 @@ import type { EditStore } from './editStore.js';
 import { pendingCount } from './editModel.js';
 import { SqlEditor, type SqlRunMode, type SqlSelection } from './SqlEditor.js';
 import type { PendingConfirm, RunStore } from './runStore.js';
-import { delimiterAt, parseScript, rerunsSafely, statementAt } from './sqlStatements.js';
+import { delimiterAt, parseScript, rerunsSafely, selectionCutsDelimiter, statementAt } from './sqlStatements.js';
 import type { TextRange } from './statementHighlight.js';
 import { formatTxAge, useTx, type DbTxRegistry } from './txStore.js';
 import { NOT_RERUN_MESSAGE } from './useGridEdits.js';
@@ -90,6 +90,8 @@ function clockTime(ms: number): string {
 
 type TxMode = 'auto' | 'manual';
 const AUTO_LOCKED_HINT = 'Commit or roll back the open transaction first.';
+/** A selection that starts or ends inside a DELIMITER line is refused (T3-m1). */
+const CUT_DELIMITER_CAPTION = 'Select whole DELIMITER lines to run the selection.';
 
 interface ConsoleTabProps {
   tab: DbTab;
@@ -176,8 +178,11 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   const deferredText = useDeferredValue(text);
   const problem = useMemo(() => parseScript(deferredText).problem, [deferredText]);
 
+  // The text a selection was refused in (T3-m1): the caption shows until the text changes or a run goes.
+  const [cutIn, setCutIn] = useState<string | null>(null);
   const run = useCallback((mode: SqlRunMode, all: string, selection: SqlSelection | null, offset: number) => {
     if (busy) return;
+    setCutIn(null);
     if (mode === 'all') {
       const script = parseScript(all);
       if (script.problem) return;
@@ -188,8 +193,10 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
     if (selection !== null && selection.text.trim() !== '') {
       // The selection splits with the terminator in effect where it starts; a refused line ahead of
       // it or inside it runs nothing.
+      const end = selection.start + selection.text.length;
+      if (selectionCutsDelimiter(all, selection.start, end)) { setCutIn(all); return; }
       const delimiter = delimiterAt(all, selection.start);
-      if (delimiter === null) return;
+      if (delimiter === null || delimiterAt(all, end) === null) return;
       const script = parseScript(selection.text, delimiter);
       if (script.problem) return;
       if (script.spans.length === 0) { pushToast('There’s nothing to run in the selection.', 'warn'); return; }
@@ -355,6 +362,9 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         )}
         {problem && (
           <Text size="caption" tone="warn" role="status">{problem.message}</Text>
+        )}
+        {cutIn !== null && cutIn === text && (
+          <Text size="caption" tone="warn" role="status">{CUT_DELIMITER_CAPTION}</Text>
         )}
         {saved.tooLong && (
           <Text size="caption" tone="warn" role="status">This console is too long to save.</Text>

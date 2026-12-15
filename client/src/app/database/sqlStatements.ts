@@ -50,8 +50,11 @@ export interface SqlScript { spans: SqlSpan[]; problem: DelimiterProblem | null 
 
 interface Scan extends SqlScript {
   unterminated: boolean;
-  /** Each accepted DELIMITER line: where it ends and the terminator in effect from there on. */
-  changes: { end: number; delimiter: string }[];
+  /**
+   * Each accepted DELIMITER line: where its keyword starts, where its text ends (`lineEnd`), where
+   * the next line starts (`end`), and the terminator in effect from there on.
+   */
+  changes: { start: number; lineEnd: number; end: number; delimiter: string }[];
 }
 
 const KEYWORD = 'delimiter';
@@ -135,7 +138,7 @@ function scan(text: string, backslash: boolean, initialDelimiter: string): Scan 
           break;
         }
         delimiter = cmd.delimiter;
-        changes.push({ end: cmd.next, delimiter });
+        changes.push({ start: i, lineEnd: cmd.lineEnd, end: cmd.next, delimiter });
         i = cmd.next;
         segStart = i;
         continue;
@@ -232,6 +235,18 @@ export function delimiterAt(text: string, offset: number): string | null {
     delimiter = c.delimiter;
   }
   return delimiter;
+}
+
+/**
+ * Does a selection from `start` to `end` begin or end inside a DELIMITER line (accepted or
+ * refused)? Its text would then hold part of the command, sent as SQL (T3-m1).
+ */
+export function selectionCutsDelimiter(text: string, start: number, end: number): boolean {
+  const { changes, problem } = parse(text, ';');
+  const lines = changes.map((c) => ({ start: c.start, end: c.lineEnd }));
+  if (problem) lines.push({ start: problem.start, end: problem.end });
+  const inside = (l: { start: number; end: number }, x: number) => x > l.start && x < l.end;
+  return lines.some((l) => inside(l, start) || inside(l, end));
 }
 
 /** The server's refusal for a run past its limits, word for word, or null when it fits. */

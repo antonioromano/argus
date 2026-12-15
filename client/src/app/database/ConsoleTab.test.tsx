@@ -179,6 +179,29 @@ describe('ConsoleTab', () => {
       expect(mocks.pushToast).not.toHaveBeenCalled();
     });
 
+    it('T3-m1: a selection that cuts through a DELIMITER line refuses with a caption and sends nothing', async () => {
+      await load(SCRIPT);
+      const text = editor().value;
+      const start = text.indexOf('LIMITER $$');
+      act(() => editor().onRun('current', text, { text: text.slice(start, text.indexOf('$$\nDELIMITER ;') + 2), start }, start));
+      expect(runCalls()).toHaveLength(0);
+      expect(container.textContent).toContain('Select whole DELIMITER lines to run the selection.');
+      expect(mocks.pushToast).not.toHaveBeenCalled();
+      // A good selection clears it and runs.
+      const create = text.indexOf('CREATE');
+      act(() => editor().onRun('current', text, { text: `${PROC}$$`, start: create }, create));
+      expect(runCalls()).toHaveLength(1);
+      expect(container.textContent).not.toContain('Select whole DELIMITER lines');
+    });
+
+    it('T3-m1: a selection that ends inside a refused DELIMITER line sends nothing', async () => {
+      await load('SELECT 1;\nDELIMITER $$ x\nSELECT 3;');
+      const text = editor().value;
+      const end = text.indexOf(' x');
+      act(() => editor().onRun('current', text, { text: text.slice(0, end), start: 0 }, 0));
+      expect(runCalls()).toHaveLength(0);
+    });
+
     it('a clean script has no caption', async () => {
       await load(SCRIPT);
       expect(container.querySelector('[role="status"]')).toBeNull();

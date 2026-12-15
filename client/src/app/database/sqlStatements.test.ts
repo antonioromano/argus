@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  splitSql, parseScript, delimiterAt, statementAt, runLimitError, rerunsSafely, utf8Bytes, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_BYTES, RUN_STATEMENTS_MAX_BYTES,
+  splitSql, parseScript, delimiterAt, selectionCutsDelimiter, statementAt, runLimitError, rerunsSafely, utf8Bytes, MAX_STATEMENTS_PER_RUN, CONSOLE_TEXT_MAX_BYTES, RUN_STATEMENTS_MAX_BYTES,
 } from './sqlStatements.js';
 
 const sqls = (text: string) => splitSql(text).map((s) => s.sql);
@@ -271,5 +271,30 @@ describe('DELIMITER', () => {
     const bad = 'SELECT 1;\nDELIMITER "x"\nSELECT 2;';
     expect(delimiterAt(bad, 2)).toBe(';');
     expect(delimiterAt(bad, bad.length)).toBeNull();
+  });
+});
+
+describe('selectionCutsDelimiter (T3-m1)', () => {
+  const TEXT = 'SELECT 0;\nDELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;\nCALL p();';
+  const at = (needle: string, plus = 0) => TEXT.indexOf(needle) + plus;
+
+  it('a selection starting or ending inside a DELIMITER line cuts it', () => {
+    expect(selectionCutsDelimiter(TEXT, at('DELIMITER $$', 3), at('END$$') + 5)).toBe(true);
+    expect(selectionCutsDelimiter(TEXT, at('CREATE'), at('DELIMITER ;', 4))).toBe(true);
+    expect(selectionCutsDelimiter(TEXT, 0, at('DELIMITER $$', 11))).toBe(true);
+  });
+
+  it('whole lines, or selections away from them, do not', () => {
+    expect(selectionCutsDelimiter(TEXT, at('DELIMITER $$'), at('END$$') + 5)).toBe(false);
+    expect(selectionCutsDelimiter(TEXT, at('CREATE'), at('END$$') + 5)).toBe(false);
+    expect(selectionCutsDelimiter(TEXT, 0, at('DELIMITER $$'))).toBe(false);
+    expect(selectionCutsDelimiter(TEXT, at('DELIMITER ;'), TEXT.length)).toBe(false);
+    expect(selectionCutsDelimiter(TEXT, at('DELIMITER $$') + 'DELIMITER $$'.length, at('END$$') + 5)).toBe(false);
+  });
+
+  it('a refused line counts too', () => {
+    const t = 'SELECT 1;\nDELIMITER $$ x\nSELECT 2;';
+    expect(selectionCutsDelimiter(t, 0, t.indexOf(' x'))).toBe(true);
+    expect(selectionCutsDelimiter(t, 0, t.indexOf('DELIMITER'))).toBe(false);
   });
 });
