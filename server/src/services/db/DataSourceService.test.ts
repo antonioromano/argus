@@ -306,6 +306,23 @@ describe('DataSourceService', () => {
       assert.equal(secrets.get('id-2:ssh-key'), null, 'removing ssh clears it too');
     });
 
+    it('turning SSH off clears <id>:ssh-passphrase, in the same rollback batch', async () => {
+      const file = { ...argus, keySource: 'file', keyPath: '/k' };
+      const { svc, store, secrets } = await setup();
+      await svc.create(withSsh(file, { sshPassphrase: 'pp' }));
+      const kept = await svc.update('id-1', withSsh(file, { name: 'Renamed' }));
+      assert.ok(kept.ok && kept.dataSource.hasSshPassphrase, 'a save that keeps SSH keeps it');
+      const save = store.save.bind(store);
+      store.save = async () => { throw new Error('disk'); };
+      await assert.rejects(svc.update('id-1', { ...base }), /disk/);
+      assert.equal(secrets.get('id-1:ssh-passphrase'), 'pp', 'a failed save rolls the clear back');
+      store.save = save;
+      const off = await svc.update('id-1', { ...base, sshPassphrase: 'typed' });
+      assert.ok(off.ok);
+      assert.equal(off.dataSource.hasSshPassphrase, false);
+      assert.equal(secrets.get('id-1:ssh-passphrase'), null);
+    });
+
     it('delete removes <id>:ssh-key', async () => {
       const { svc, secrets } = await setup();
       await svc.create(withSsh(argus));

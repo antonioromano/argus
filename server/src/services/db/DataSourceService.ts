@@ -115,8 +115,10 @@ export class DataSourceService {
     } else if (wasArgus) {
       privateKey = '';
     }
+    // A source that drops its SSH hop drops the hop's passphrase too, in the same batch (and rollback).
+    const passphrase = !meta.ssh && existing?.ssh ? '' : sshPassphrase;
     const writes: [string, string | undefined][] = [
-      [pwAccount(id), password], [sshAccount(id), sshPassphrase], [keyAccount(id), privateKey],
+      [pwAccount(id), password], [sshAccount(id), passphrase], [keyAccount(id), privateKey],
     ];
     // Setting a secret needs a usable Keychain; clearing one never does.
     if (!secrets.available && writes.some(([, v]) => v)) {

@@ -94,20 +94,25 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
   const shown = submitted ? errors : {};
   const valid = Object.keys(errors).length === 0;
 
-  /** Every edit drops a test result that no longer describes the form. */
+  /** Bumped by every test and every edit: only the latest test's answer is shown. */
+  const testSeq = useRef(0);
+
+  /** Every edit drops a test result (or a running test's answer) that no longer describes the form. */
   const edit = (patch: Partial<DataSourceForm> | ((f: DataSourceForm) => DataSourceForm)) => {
     setForm((f) => (typeof patch === 'function' ? patch(f) : { ...f, ...patch }));
-    setTest((t) => (t.phase === 'running' ? t : { phase: 'idle' }));
+    testSeq.current++;
+    setTest({ phase: 'idle' });
   };
 
   const runTest = async (f: DataSourceForm = form) => {
     if (Object.keys(validateForm(f)).length > 0) { setSubmitted(true); return; }
+    const seq = ++testSeq.current;
     setTest({ phase: 'running' });
     try {
       const result = await api.testDataSourceInput({ ...toInput(f), ...(initial ? { id: initial.id } : {}) });
-      setTest({ phase: 'done', result });
+      if (seq === testSeq.current) setTest({ phase: 'done', result });
     } catch (error) {
-      setTest({ phase: 'error', error });
+      if (seq === testSeq.current) setTest({ phase: 'error', error });
     }
   };
 
@@ -255,13 +260,13 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
               <Row gap={3} align="start">
                 <Stack grow>
                   <Field label="Bastion host" required error={shown.sshHost}>
-                    <TextInput value={form.sshHost} onChange={(sshHost) => edit((f) => setSshEndpoint(f, { sshHost }))} mono
+                    <TextInput value={form.sshHost} onChange={(sshHost) => edit((f) => setSshEndpoint(f, { sshHost }, initial))} mono
                       placeholder="bastion.example.com" spellCheck={false} autoCapitalize="off" error={!!shown.sshHost} />
                   </Field>
                 </Stack>
                 <div className="argus-db-port">
                   <Field label="Port" error={shown.sshPort}>
-                    <TextInput value={form.sshPort} onChange={(sshPort) => edit((f) => setSshEndpoint(f, { sshPort }))} mono error={!!shown.sshPort} />
+                    <TextInput value={form.sshPort} onChange={(sshPort) => edit((f) => setSshEndpoint(f, { sshPort }, initial))} mono error={!!shown.sshPort} />
                   </Field>
                 </div>
               </Row>
@@ -321,7 +326,14 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
                     {`Add this line to ~/.ssh/authorized_keys for ${form.sshUser.trim()} on the bastion.`}
                   </Text>
                   {form.regenerateSshKey ? (
-                    <Text as="div" size="caption" tone="warn">A new key pair is created when you save. The old key stops working.</Text>
+                    <Stack gap={1}>
+                      <Text as="div" size="caption" tone="warn">A new key pair is created when you save. The old key stops working.</Text>
+                      <Row>
+                        <button type="button" className="argus-tree-empty-action argus-db-link" onClick={() => edit({ regenerateSshKey: false })}>
+                          Keep current key
+                        </button>
+                      </Row>
+                    </Stack>
                   ) : (
                     <Row>
                       <button type="button" className="argus-tree-empty-action argus-db-link" onClick={() => edit({ regenerateSshKey: true })}>

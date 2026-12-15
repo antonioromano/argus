@@ -133,12 +133,19 @@ export function validateForm(form: DataSourceForm): Record<string, string> {
 }
 
 /**
- * Change the bastion host or port. The trusted fingerprint belonged to the old one, so it goes: the
- * next test asks to trust the new host's key instead of reporting it as changed.
+ * Change the bastion host or port. A pin belongs to one endpoint: while host and port differ from the
+ * saved ones the form has none (the next test asks to trust the new host's key), and back on the saved
+ * endpoint the saved pin returns, so a typo never turns a changed host key into a "first connection".
  */
-export function setSshEndpoint(form: DataSourceForm, patch: { sshHost?: string; sshPort?: string }): DataSourceForm {
+export function setSshEndpoint(
+  form: DataSourceForm, patch: { sshHost?: string; sshPort?: string }, saved: DataSourceView | undefined,
+): DataSourceForm {
   const next = { ...form, ...patch };
   delete next.hostKeyFingerprint;
+  const pin = saved?.ssh?.hostKeyFingerprint;
+  if (pin !== undefined && next.sshHost.trim() === saved!.ssh!.host && parsePort(next.sshPort) === saved!.ssh!.port) {
+    next.hostKeyFingerprint = pin;
+  }
   return next;
 }
 

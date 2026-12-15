@@ -298,6 +298,64 @@ describe('DataSourceSheet', () => {
       expect(mocks.testInput.mock.calls[1][0].ssh.hostKeyFingerprint).toBe('SHA256:new');
     });
 
+    it('a typo in the bastion host and back keeps the saved pin, and Save sends it', async () => {
+      const h = render({ ...SAVED, ssh: HOP });
+      typeSsh('Bastion host', 'bastio');
+      typeSsh('Bastion host', 'bastion');
+      await act(async () => { button('Save')!.click(); });
+      await flush();
+      expect(h.update.mock.calls[0][1].ssh.hostKeyFingerprint).toBe('SHA256:old');
+    });
+
+    it('a changed bastion host saves no pin', async () => {
+      const h = render({ ...SAVED, ssh: HOP });
+      typeSsh('Bastion host', 'bastion2');
+      await act(async () => { button('Save')!.click(); });
+      await flush();
+      expect(h.update.mock.calls[0][1].ssh.hostKeyFingerprint).toBeUndefined();
+    });
+
+    it('a test result that no longer describes the form is dropped', async () => {
+      let resolve!: (r: TestConnectionResult) => void;
+      mocks.testInput.mockReturnValueOnce(new Promise<TestConnectionResult>((r) => { resolve = r; }));
+      render({ ...SAVED, ssh: HOP });
+      await act(async () => { button('Test connection')!.click(); });
+      type('Name', 'Renamed');
+      await act(async () => { resolve(OK); });
+      await flush();
+      expect(document.querySelector('[data-testid="test-step"]')).toBeNull();
+    });
+
+    it('two Trust clicks: only the latest test result shows', async () => {
+      const unknown: TestConnectionResult = {
+        ok: false, hostKey: { status: 'unknown', fingerprint: 'SHA256:abc' }, steps: [{ id: 'ssh', ok: false, ms: 9 }],
+      };
+      const pending: ((r: TestConnectionResult) => void)[] = [];
+      mocks.testInput.mockResolvedValueOnce(unknown)
+        .mockImplementation(() => new Promise<TestConnectionResult>((r) => { pending.push(r); }));
+      render(ARGUS);
+      await act(async () => { button('Test connection')!.click(); });
+      await flush();
+      const trustButton = button('Trust host key')!;
+      act(() => { trustButton.click(); trustButton.click(); });
+      expect(pending).toHaveLength(2);
+      await act(async () => { pending[1](OK); });
+      await act(async () => { pending[0](unknown); });
+      await flush();
+      expect(document.querySelector('[data-testid="host-key"]')).toBeNull();
+      expect(document.querySelectorAll('[data-testid="test-step"]')).toHaveLength(3);
+    });
+
+    it('Keep current key undoes Create a new key pair', async () => {
+      const h = render(ARGUS);
+      act(() => button('Create a new key pair')!.click());
+      act(() => button('Keep current key')!.click());
+      expect(document.body.textContent).not.toContain('The old key stops working.');
+      await act(async () => { button('Save')!.click(); });
+      await flush();
+      expect(h.update.mock.calls[0][1].regenerateSshKey).toBeUndefined();
+    });
+
     it('5 hop rows render with their labels', async () => {
       mocks.testInput.mockResolvedValueOnce({
         ok: true, serverVersion: '8.0.36',

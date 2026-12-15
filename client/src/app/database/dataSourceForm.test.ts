@@ -190,11 +190,23 @@ describe('SSH tunnel', () => {
     expect(toInput(trustHostKey(ssh(), 'SHA256:abc')).ssh?.hostKeyFingerprint).toBe('SHA256:abc');
   });
 
-  it('a new bastion host or port drops the fingerprint trusted for the old one', () => {
+  it('setSshEndpoint: a changed host or port has no pin; back to the saved one restores the saved pin', () => {
+    const hop = { host: 'bastion', port: 22, user: 'jump', keySource: 'file' as const, keyPath: '/k', hostKeyFingerprint: 'SHA256:saved' };
+    const saved = view({ ssh: hop });
+    let f = setSshEndpoint(formFromView(saved), { sshHost: 'bastio' }, saved);
+    expect('hostKeyFingerprint' in f).toBe(false);
+    f = setSshEndpoint(f, { sshHost: 'bastion' }, saved);
+    expect(f.hostKeyFingerprint).toBe('SHA256:saved');
+    expect(toInput(f).ssh?.hostKeyFingerprint).toBe('SHA256:saved');
+    f = setSshEndpoint(f, { sshPort: '2222' }, saved);
+    expect('hostKeyFingerprint' in f).toBe(false);
+    expect(setSshEndpoint(f, { sshPort: '22' }, saved).hostKeyFingerprint).toBe('SHA256:saved');
+  });
+
+  it('setSshEndpoint on a new source: a pin trusted for one host is not carried to another', () => {
     const trusted = trustHostKey(ssh(), 'SHA256:abc');
-    expect(setSshEndpoint(trusted, { sshHost: 'b2' })).toMatchObject({ sshHost: 'b2' });
-    expect('hostKeyFingerprint' in setSshEndpoint(trusted, { sshHost: 'b2' })).toBe(false);
-    expect('hostKeyFingerprint' in setSshEndpoint(trusted, { sshPort: '2222' })).toBe(false);
+    expect(setSshEndpoint(trusted, { sshHost: 'b2' }, undefined)).toMatchObject({ sshHost: 'b2' });
+    expect('hostKeyFingerprint' in setSshEndpoint(trusted, { sshHost: 'b2' }, undefined)).toBe(false);
   });
 
   it('maps a typed or cleared passphrase like the password', () => {
