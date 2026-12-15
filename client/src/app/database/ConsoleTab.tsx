@@ -206,23 +206,31 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
   const tx = useTx(transactions ?? null, tab.id);
   const txOpen = !!transactions && tx.open;
   const now = useNow(1000, txOpen);
-  // The Commit question: the data source it names, or null while closed.
-  const [commitAsk, setCommitAsk] = useState<string | null>(null);
+  // The Commit question: the data source it names and the transaction it was asked for (its
+  // `since`), or null. It belongs to that transaction only: once it ends, the question goes.
+  const [commitAsk, setCommitAsk] = useState<{ target: string; since: number | null } | null>(null);
+  const askLive = commitAsk !== null && txOpen && tx.since === commitAsk.since;
+  if (commitAsk && !askLive) setCommitAsk(null);
+  // An end request in flight: Commit and Roll back wait for its answer.
+  const [ending, setEnding] = useState(false);
   const setMode = useCallback((mode: TxMode) => {
     if (!transactions) return;
     void transactions.setMode(tab.id, mode === 'manual').then((a) => reportTxError(a, 'Couldn’t change the transaction mode'));
   }, [transactions, tab.id]);
   const endTx = useCallback((action: 'commit' | 'rollback', confirmed?: boolean) => {
     if (!transactions) return;
+    const since = tx.since;
+    setEnding(true);
     void transactions.end(tab.id, action, confirmed).then((a) => {
-      if (!a.ok && 'confirm' in a) setCommitAsk(a.confirm.target);
+      setEnding(false);
+      if (!a.ok && 'confirm' in a) setCommitAsk({ target: a.confirm.target, since });
       else reportTxError(a, action === 'commit' ? 'Couldn’t commit the transaction' : 'Couldn’t roll back the transaction');
     });
-  }, [transactions, tab.id]);
+  }, [transactions, tab.id, tx.since]);
   const commit = useCallback(() => {
-    if (dataSource.color === 'prod') setCommitAsk(dataSource.name);
+    if (dataSource.color === 'prod') setCommitAsk({ target: dataSource.name, since: tx.since });
     else endTx('commit');
-  }, [dataSource.color, dataSource.name, endTx]);
+  }, [dataSource.color, dataSource.name, endTx, tx.since]);
   const rollback = useCallback(() => endTx('rollback'), [endTx]);
 
   const editable = !saved.loading && !saved.error && !saved.ownedElsewhere;
@@ -241,13 +249,13 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
     },
     {
       id: 'database:commit', title: 'Commit transaction', category: 'Beta', keywords: 'database sql console transaction commit save',
-      icon: Check, source: 'database', when: txOpen && !busy, run: commit,
+      icon: Check, source: 'database', when: txOpen && !busy && !ending, run: commit,
     },
     {
       id: 'database:rollback', title: 'Roll back transaction', category: 'Beta', keywords: 'database sql console transaction rollback undo discard',
-      icon: Undo2, source: 'database', when: txOpen && !busy, run: rollback,
+      icon: Undo2, source: 'database', when: txOpen && !busy && !ending, run: rollback,
     },
-  ], [editable, busy, runCurrent, runAll, cancel, txOpen, commit, rollback]);
+  ], [editable, busy, runCurrent, runAll, cancel, txOpen, ending, commit, rollback]);
   // One key per console: a hidden one contributes nothing and can't replace the visible one's.
   useRegisterCommands(`database-console:${tab.id}`, visible ? commands : NO_COMMANDS);
 
@@ -332,8 +340,8 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
                 <Badge label={`Transaction open · ${formatTxAge(now - (tx.since ?? now))}`} color="var(--warn)" />
               </span>
             </Tooltip>
-            <Button size="sm" variant="ghost" icon={Check} disabled={busy} onClick={commit}>Commit</Button>
-            <Button size="sm" variant="ghost" icon={Undo2} disabled={busy} onClick={rollback}>Roll back</Button>
+            <Button size="sm" variant="ghost" icon={Check} disabled={busy || ending} onClick={commit}>Commit</Button>
+            <Button size="sm" variant="ghost" icon={Undo2} disabled={busy || ending} onClick={rollback}>Roll back</Button>
           </Row>
         )}
         {problem && (
@@ -359,12 +367,12 @@ export function ConsoleTab({ tab, dataSource, owner, store, windowId, visible = 
         onCancel={() => { setSentSpan(null); store.dismissConfirm(); }}
       />
       <AlertSheet
-        isOpen={commitAsk !== null && txOpen && visible}
-        title={`Commit on ${commitAsk ?? dataSource.name}?`}
+        isOpen={askLive && visible}
+        title={`Commit on ${commitAsk?.target ?? dataSource.name}?`}
         message="The transaction’s changes become permanent. This can’t be undone."
         confirmLabel="Commit"
         confirmDestructive
-        onConfirm={() => { setCommitAsk(null); endTx('commit', true); }}
+        onConfirm={() => { if (askLive) endTx('commit', true); setCommitAsk(null); }}
         onCancel={() => setCommitAsk(null)}
       />
       {discardSheet}

@@ -674,6 +674,48 @@ describe('ConsoleTab', () => {
       expect(txCalls('db:tx-end').map((c) => (c[1] as { confirmed?: boolean }).confirmed)).toEqual([undefined, true]);
     });
 
+    it('a Commit question dies with its transaction and never comes back on the next one', async () => {
+      renderTx();
+      await settle();
+      open(1000);
+      act(() => button('Commit')!.click());
+      expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+      act(() => tx.seed({ t1: closedState }));
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      act(() => tx.seed({ t1: { open: true, since: 2000, manual: true, seq: 3 } }));
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(txCalls('db:tx-end')).toHaveLength(0);
+    });
+
+    it('a confirm answer for a transaction that ended meanwhile asks nothing', async () => {
+      renderTx(devDs);
+      await settle();
+      open(1000);
+      act(() => button('Commit')!.click());
+      act(() => tx.seed({ t1: closedState }));
+      act(() => tx.seed({ t1: { open: true, since: 2000, manual: true, seq: 3 } }));
+      ackTx('db:tx-end', { ok: false, confirm: { target: 'dev-db' } });
+      await settle();
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      expect(txCalls('db:tx-end')).toHaveLength(1);
+    });
+
+    it('Commit and Roll back wait for the answer of an end in flight', async () => {
+      renderTx(devDs);
+      await settle();
+      open(Date.now());
+      act(() => button('Roll back')!.click());
+      expect(button('Roll back')!.disabled).toBe(true);
+      expect(button('Commit')!.disabled).toBe(true);
+      expect(txCommands()).toEqual([]);
+      act(() => button('Roll back')!.click());
+      expect(txCalls('db:tx-end')).toHaveLength(1);
+      ackTx('db:tx-end', { ok: false, error: 'The connection closed.' });
+      await settle();
+      expect(button('Roll back')!.disabled).toBe(false);
+      expect(txCommands().sort()).toEqual(['database:commit', 'database:rollback']);
+    });
+
     it('Roll back on prod never asks', async () => {
       renderTx();
       await settle();
