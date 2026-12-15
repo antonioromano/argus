@@ -37,6 +37,54 @@ shows the file.
 - XLSX cells hold at most 32,767 characters. Longer values are cut to fit, and the export says
   how many; export as CSV to keep them whole.
 
+## Run a statement
+
+⌘↵ runs the statement under the cursor. Before you run it, a bar in the gutter and a light tint mark
+which statement that is; while it runs, the tint is stronger. A selection runs instead of the
+statement under the cursor, and nothing is tinted. ⌘⇧↵ (or **Run all**) runs every statement in the
+console.
+
+## Transactions
+
+The **Transaction mode** switch in the console toolbar has two settings:
+
+- **Auto** (the default) commits each statement as it runs.
+- **Manual** keeps your changes in a transaction until you choose **Commit** or **Roll back**.
+
+The switch isn't there on a data source marked Read only.
+
+While a transaction is open, a **Transaction open** badge with a running timer sits next to Commit and
+Roll back. It shows any open transaction, including one you started by typing `BEGIN`. You can't
+switch back to Auto until it ends. The connection of a console with an open transaction never closes
+for being idle.
+
+- **Closing the console** asks you to commit or roll back first.
+- **Quitting Argus** asks first, then rolls every open transaction back.
+- **Closing a window** doesn't end its transactions. They stay open, holding their locks, until you
+  commit or roll them back from their console.
+- **Grid changes** you submit while a transaction is open go into it, and are kept only when you
+  commit. If the transaction has ended by then, nothing is saved.
+
+On a data source marked prod, **Commit** always asks first, whether you click it or type `COMMIT`.
+Roll back never asks, and neither do `ROLLBACK` and savepoints. `BEGIN` and `START TRANSACTION` ask
+only when a transaction is already open, because MySQL commits that one implicitly.
+
+If the connection closes anyway, MySQL rolls the transaction back and a toast says so: "The
+transaction on *data source* was rolled back because the connection closed." Stopping a running
+query can close the connection too: when the server can't kill it (for example behind an RDS Proxy),
+Argus closes the connection instead, which rolls the open transaction back. If a Commit is
+interrupted that way, it may already have been applied even though the notice says rolled back, so
+check the data before you run it again.
+
+If Argus itself crashes with a transaction open, MySQL rolls it back, and the next launch shows the
+same toast once.
+
+## Stored procedures (DELIMITER)
+
+A `DELIMITER $$` line works as it does in the `mysql` client, so `CREATE PROCEDURE … END$$` runs as
+one statement. `DELIMITER ;` restores the default. The delimiter can't contain a quote, a backtick
+or a backslash. The `DELIMITER` line itself isn't sent to the server.
+
 ## Agent access
 
 Claude sessions in Argus can use a data source through the Argus MCP server. Set it per data source
