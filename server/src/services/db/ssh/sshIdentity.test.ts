@@ -34,13 +34,52 @@ test('generateArgusKeyPair makes an ed25519 pair with the comment', () => {
   assert.notEqual(generateArgusKeyPair('argus-x').publicKey, publicKey);
 });
 
+test('generateArgusKeyPair: every key parses and signs (3000 pairs)', () => {
+  // ssh2's own ed25519 keygen strips leading zero bytes from the public key, so ~1 in 256
+  // of its keys come out with a 31-byte key that parseKey rejects. Ours must never.
+  const data = Buffer.from('argus');
+  for (let i = 0; i < 3000; i++) {
+    const { privateKey, publicKey } = generateArgusKeyPair('argus-x');
+    const parsed = ssh2.utils.parseKey(privateKey);
+    assert.ok(!(parsed instanceof Error), `pair ${i}: ${String(parsed)}`);
+    const key = Array.isArray(parsed) ? parsed[0] : parsed;
+    assert.equal(key.type, 'ssh-ed25519');
+    assert.ok(key.isPrivateKey());
+    const blob = Buffer.from(publicKey.split(' ')[1], 'base64');
+    assert.ok(key.getPublicSSH().equals(blob), `pair ${i}: public key mismatch`);
+    const pub = ssh2.utils.parseKey(publicKey);
+    assert.ok(!(pub instanceof Error) && !Array.isArray(pub));
+    assert.equal(pub.verify(data, key.sign(data) as Buffer), true, `pair ${i}: sign/verify`);
+  }
+});
+
+test('generateArgusKeyPair encodes a public key that starts with a zero byte', () => {
+  // Force the case ssh2 gets wrong: find a pair whose raw public key starts with 0x00.
+  for (let i = 0; i < 5000; i++) {
+    const { privateKey, publicKey } = generateArgusKeyPair('z');
+    const blob = Buffer.from(publicKey.split(' ')[1], 'base64');
+    if (blob[4 + 11 + 4] !== 0x00) continue;
+    assert.equal(blob.readUInt32BE(4 + 11), 32);
+    assert.ok(!(ssh2.utils.parseKey(privateKey) instanceof Error));
+    return;
+  }
+  assert.fail('no pair with a leading zero byte in 5000 tries');
+});
+
 // ---- key problems fail before connecting ----
 // Every key here is generated in memory per run and written only to a fresh temp dir.
 
 const PASSPHRASE = 'tunnel-pass-7f3e';
 const WRONG_PASSPHRASE = 'not-it-9c1d';
-const plainPair = ssh2.utils.generateKeyPairSync('ed25519');
-const encryptedPair = ssh2.utils.generateKeyPairSync('ed25519', { passphrase: PASSPHRASE, cipher: 'aes256-ctr', rounds: 4 });
+const argusPair = generateArgusKeyPair('plain');
+const plainPair = { private: argusPair.privateKey, public: argusPair.publicKey };
+/** ssh2's keygen sometimes emits an unparsable ed25519 key (see generateArgusKeyPair): retry. */
+const encryptedPair = (() => {
+  for (;;) {
+    const k = ssh2.utils.generateKeyPairSync('ed25519', { passphrase: PASSPHRASE, cipher: 'aes256-ctr', rounds: 4 });
+    if (!(ssh2.utils.parseKey(k.private, PASSPHRASE) instanceof Error)) return k;
+  }
+})();
 
 /** The base64 body lines of a PEM, and the blob of a `type blob comment` public line. */
 function secretFragments(): string[] {

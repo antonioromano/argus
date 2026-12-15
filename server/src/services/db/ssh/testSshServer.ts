@@ -16,6 +16,8 @@ export interface TestSshServer {
   readonly stallPorts: Set<number>;
   /** While true, new TCP connections are held open and never spoken to (no SSH banner). */
   holdNew: boolean;
+  /** New connections get a fresh host key from now on (existing ones keep theirs). */
+  rotateHostKey(): void;
   /** Destroy every open client socket. The server keeps listening. */
   dropAll(): void;
   /** Destroy every socket and stop listening. */
@@ -28,10 +30,16 @@ export interface TestSshServer {
  * local port, or is rejected when that connect fails.
  */
 export async function startTestSshServer(opts: { clientPublicKey: string }): Promise<TestSshServer> {
-  const hostKey = ssh2.utils.generateKeyPairSync('ed25519').private;
-  const hostParsed = ssh2.utils.parseKey(hostKey);
+  const newHostKey = (): { pem: string; fingerprint: string } => {
+    // ssh2's keygen sometimes emits an unparsable ed25519 key (see generateArgusKeyPair): retry.
+    for (;;) {
+      const pem = ssh2.utils.generateKeyPairSync('ed25519').private;
+      const parsed = ssh2.utils.parseKey(pem);
+      if (!(parsed instanceof Error) && !Array.isArray(parsed)) return { pem, fingerprint: hostKeyFingerprint(parsed.getPublicSSH()) };
+    }
+  };
+  let host = newHostKey();
   const allowed = ssh2.utils.parseKey(opts.clientPublicKey);
-  if (hostParsed instanceof Error || Array.isArray(hostParsed)) throw new Error('bad host key');
   if (allowed instanceof Error || Array.isArray(allowed)) throw new Error('bad client public key');
   const allowedBlob = allowed.getPublicSSH();
 
@@ -40,7 +48,7 @@ export async function startTestSshServer(opts: { clientPublicKey: string }): Pro
   let connections = 0;
   let authAttempts = 0;
 
-  const ssh = new ssh2.Server({ hostKeys: [hostKey] }, (client: Connection) => {
+  const onClient = (client: Connection) => {
     client.on('error', () => {});
     client.on('authentication', (ctx: AuthContext) => {
       authAttempts++;
@@ -68,7 +76,8 @@ export async function startTestSshServer(opts: { clientPublicKey: string }): Pro
         });
       });
     });
-  });
+  };
+  let ssh = new ssh2.Server({ hostKeys: [host.pem] }, onClient);
 
   const srv = net.createServer((sock) => {
     connections++;
@@ -82,11 +91,15 @@ export async function startTestSshServer(opts: { clientPublicKey: string }): Pro
 
   const api: TestSshServer = {
     port,
-    hostKeyFingerprint: hostKeyFingerprint(hostParsed.getPublicSSH()),
+    get hostKeyFingerprint() { return host.fingerprint; },
     get connections() { return connections; },
     get authAttempts() { return authAttempts; },
     stallPorts,
     holdNew: false,
+    rotateHostKey() {
+      host = newHostKey();
+      ssh = new ssh2.Server({ hostKeys: [host.pem] }, onClient);
+    },
     dropAll() {
       for (const s of sockets) s.destroy();
     },

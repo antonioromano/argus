@@ -3,15 +3,17 @@ import assert from 'node:assert/strict';
 import net from 'net';
 import { EventEmitter, once } from 'events';
 import type { Duplex } from 'stream';
-import ssh2 from 'ssh2';
 import type { Client } from 'ssh2';
+import { generateArgusKeyPair } from './sshIdentity.js';
 import { SshTunnel, type SshTunnelConfig } from './SshTunnel.js';
 import { SshTunnelError, type SshErrorCode } from './errors.js';
 import { startTestSshServer, type TestSshServer } from './testSshServer.js';
 
 // Generated in memory per run; nothing is written to disk.
-const clientPair = ssh2.utils.generateKeyPairSync('ed25519');
-const otherPair = ssh2.utils.generateKeyPairSync('ed25519');
+// ssh2's own ed25519 keygen is not always parsable; generateArgusKeyPair is.
+const asPair = (k: { privateKey: string; publicKey: string }) => ({ private: k.privateKey, public: k.publicKey });
+const clientPair = asPair(generateArgusKeyPair('client'));
+const otherPair = asPair(generateArgusKeyPair('other'));
 const OTHER_FINGERPRINT = 'SHA256:' + 'A'.repeat(43);
 
 let echo: net.Server;
@@ -304,4 +306,62 @@ test('SshTunnel close destroys a client that will not end', async () => {
   const took = Date.now() - started;
   assert.ok(took >= 900 && took < 1500, `took ${took} ms`);
   assert.equal(fake.destroyed, 1);
+});
+
+test('SshTunnel a host key that changes on reconnect is SSH_LOST carrying the mismatch', () => withServer(async (srv) => {
+  const losses: SshTunnelError[] = [];
+  const t = new SshTunnel(cfg(srv), { onLost: (e) => { losses.push(e); } });
+  try {
+    await t.connect();
+    const trusted = srv.hostKeyFingerprint;
+    srv.rotateHostKey();
+    srv.dropAll();
+    for (const err of [
+      await rejectsWith(t.openChannel('127.0.0.1', echoPort), 'SSH_LOST'),
+      await rejectsWith(t.openChannel('127.0.0.1', echoPort), 'SSH_LOST'),
+    ]) {
+      assert.deepEqual(err.hostKey, { status: 'mismatch', fingerprint: srv.hostKeyFingerprint, expected: trusted });
+      assert.ok(err.message.includes('has changed'), err.message);
+    }
+    assert.equal(losses.length, 1);
+    assert.deepEqual(losses[0].hostKey, { status: 'mismatch', fingerprint: srv.hostKeyFingerprint, expected: trusted });
+    assert.ok(losses[0].message.startsWith(`Lost the SSH connection to the bastion at 127.0.0.1:${srv.port}.`));
+  } finally {
+    await t.close();
+  }
+}));
+
+type FakeClient = EventEmitter & { connect(): void; end(): void; destroy(): void; forwardOut(...a: unknown[]): void; destroyed: number };
+
+function fakeClient(onConnect: (f: FakeClient) => void): FakeClient {
+  const f = new EventEmitter() as FakeClient;
+  f.destroyed = 0;
+  f.connect = () => process.nextTick(() => onConnect(f));
+  f.end = () => {};
+  f.destroy = () => { f.destroyed++; };
+  f.forwardOut = () => { throw new Error('Not connected'); };
+  return f;
+}
+
+test('SshTunnel a client that never closes after a disconnect gives SSH_LOST and leaves no listener', async () => {
+  const fake = fakeClient((f) => { f.emit('handshake', {}); f.emit('ready'); });
+  const t = new SshTunnel(cfg({ port: 1, hostKeyFingerprint: OTHER_FINGERPRINT }, { timeoutMs: 200 }), {
+    createClient: () => fake as unknown as Client,
+  });
+  await t.connect();
+  const before = fake.listenerCount('close');
+  const err = await keptAlive(rejectsWith(t.openChannel('127.0.0.1', 3306), 'SSH_LOST'));
+  assert.ok(!err.message.includes('database'), err.message);
+  assert.equal(fake.listenerCount('close'), before);
+  await keptAlive(t.close());
+});
+
+test('SshTunnel a close right after ready does not leave a dead client marked ready', async () => {
+  const fake = fakeClient((f) => { f.emit('handshake', {}); f.emit('ready'); f.emit('close'); });
+  const t = new SshTunnel(cfg({ port: 1, hostKeyFingerprint: OTHER_FINGERPRINT }), {
+    createClient: () => fake as unknown as Client,
+  });
+  await keptAlive(rejectsWith(t.connect(), 'SSH_UNREACHABLE'));
+  assert.ok(fake.destroyed >= 1);
+  await t.close();
 });

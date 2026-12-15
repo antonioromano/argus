@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'crypto';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -13,13 +13,66 @@ export function hostKeyFingerprint(keyBlob: Buffer): string {
   return 'SHA256:' + createHash('sha256').update(keyBlob).digest('base64').replace(/=+$/, '');
 }
 
+/** An SSH wire-format string: uint32 length, then the bytes. */
+function sshString(b: Buffer | string): Buffer {
+  const buf = typeof b === 'string' ? Buffer.from(b) : b;
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(buf.length);
+  return Buffer.concat([len, buf]);
+}
+
+function sshUint32(n: number): Buffer {
+  const b = Buffer.alloc(4);
+  b.writeUInt32BE(n);
+  return b;
+}
+
 /**
  * A new ed25519 key pair for an Argus-held SSH identity. `privateKey` is an unencrypted OpenSSH
  * PEM that only the Keychain may hold; `publicKey` is the `ssh-ed25519 AAAA… <comment>` line.
+ *
+ * Encoded here from node:crypto's raw key, not with ssh2's keygen: ssh2 strips every leading
+ * zero byte from the public key, so about 1 in 256 of its ed25519 keys carry a 31-byte public
+ * key that its own `parseKey` rejects ("Malformed OpenSSH private key").
  */
 export function generateArgusKeyPair(comment: string): { privateKey: string; publicKey: string } {
-  const r = ssh2.utils.generateKeyPairSync('ed25519', { comment });
-  return { privateKey: r.private, publicKey: r.public };
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const pub = Buffer.from(publicKey.export({ format: 'jwk' }).x as string, 'base64url');
+  const seed = Buffer.from(privateKey.export({ format: 'jwk' }).d as string, 'base64url');
+  if (pub.length !== 32 || seed.length !== 32) throw new Error('Unexpected ed25519 key size');
+
+  const pubBlob = Buffer.concat([sshString('ssh-ed25519'), sshString(pub)]);
+  const check = randomBytes(4);
+  let secret = Buffer.concat([
+    check, check,
+    sshString('ssh-ed25519'), sshString(pub), sshString(Buffer.concat([seed, pub])), sshString(comment),
+  ]);
+  // Pad to the cipher block size (8 for "none") with 1, 2, 3, …
+  const padLen = (8 - (secret.length % 8)) % 8;
+  secret = Buffer.concat([secret, Buffer.from(Array.from({ length: padLen }, (_, i) => i + 1))]);
+  const body = Buffer.concat([
+    Buffer.from('openssh-key-v1\0'),
+    sshString('none'), sshString('none'), sshString(''),
+    sshUint32(1), sshString(pubBlob), sshString(secret),
+  ]);
+  const b64 = body.toString('base64').replace(/.{1,70}/g, '$&\n');
+  const pem = `-----BEGIN OPENSSH PRIVATE KEY-----\n${b64}-----END OPENSSH PRIVATE KEY-----\n`;
+  const line = `ssh-ed25519 ${pubBlob.toString('base64')} ${comment}`;
+  assertSigningPair(pem, line);
+  return { privateKey: pem, publicKey: line };
+}
+
+/** The encoding above must round-trip through ssh2: parse both halves, sign with one, verify with the other. */
+function assertSigningPair(pem: string, line: string): void {
+  const priv = ssh2.utils.parseKey(pem);
+  const pub = ssh2.utils.parseKey(line);
+  const data = randomBytes(32);
+  if (priv instanceof Error || Array.isArray(priv) || !priv.isPrivateKey()
+    || pub instanceof Error || Array.isArray(pub)
+    || !priv.getPublicSSH().equals(pub.getPublicSSH())
+    || pub.verify(data, priv.sign(data) as Buffer) !== true) {
+    throw new Error("The generated SSH key pair doesn't round-trip");
+  }
 }
 
 /** The largest private key file Argus reads. Real keys are a few KB. */

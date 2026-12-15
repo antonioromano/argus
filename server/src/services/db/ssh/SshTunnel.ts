@@ -64,6 +64,8 @@ export class SshTunnel {
   private abortDial: ((err: SshTunnelError) => void) | null = null;
   private closing: Promise<void> | null = null;
   private lostReported = false;
+  /** Why the reconnect failed, when that reason must reach the user (a changed host key). */
+  private lostCause: SshTunnelError | null = null;
   private readonly createClient: () => Client;
   private readonly onLost?: (err: SshTunnelError) => void;
 
@@ -108,8 +110,9 @@ export class SshTunnel {
     }
     // The bastion went away under this request. Once the client has noticed, the reconnect
     // decides: retry on it once, or fail with SSH_LOST / SSH_CLOSED.
-    await withDeadline(this.clientGone(client), this.cfg.timeoutMs, 'timed out').catch(() => {});
-    if (this.client === client) throw this.forwardError(dstHost, dstPort, new Error('the connection to the bastion stalled'));
+    await this.clientGone(client);
+    // The bastion connection is wedged, not the database route: say so.
+    if (this.client === client) throw this.lostError();
     client = await this.usableClient();
     try {
       return await this.forward(client, dstHost, dstPort);
@@ -155,6 +158,8 @@ export class SshTunnel {
     let reachedMs = -1;
     let hostKey: SshHostKeyCheck | undefined;
     let settled = false;
+    /** 'close' after 'ready' but before this.client is set: the client is dead on arrival. */
+    let closedEarly = false;
 
     const attempt = new Promise<SshConnectTiming>((resolve, reject) => {
       const fail = (err: SshTunnelError) => {
@@ -177,6 +182,7 @@ export class SshTunnel {
       client.on('close', () => {
         if (!settled) fail(this.connectError(new Error('the connection closed during the handshake'), hostKey));
         else if (this.client === client) this.onDrop(client);
+        else closedEarly = true;
       });
       try {
         client.connect({
@@ -209,6 +215,10 @@ export class SshTunnel {
           client.destroy();
           throw this.closedError();
         }
+        if (closedEarly) {
+          client.destroy();
+          throw new SshTunnelError('SSH_UNREACHABLE', sshCopy.unreachable(host, port, 'the connection closed right after sign-in'));
+        }
         this.client = client;
         return timing;
       },
@@ -231,8 +241,9 @@ export class SshTunnel {
       () => {
         if (this.state === 'reconnecting') this.state = 'ready';
       },
-      () => {
+      (err: unknown) => {
         if (this.state !== 'reconnecting') return;
+        if (err instanceof SshTunnelError && err.hostKey) this.lostCause = err;
         this.state = 'failed';
         this.reportLost();
       },
@@ -249,10 +260,24 @@ export class SshTunnel {
     }
   }
 
-  /** Resolves once `client` is no longer the tunnel's client (its 'close' ran, or close() took it). */
-  private clientGone(client: Client): Promise<void> {
-    if (this.client !== client) return Promise.resolve();
-    return new Promise((resolve) => client.once('close', () => resolve()));
+  /**
+   * Resolves once `client` is no longer the tunnel's client (its 'close' ran, or close() took it),
+   * or after `timeoutMs`. Never rejects, and leaves no listener behind.
+   */
+  private async clientGone(client: Client): Promise<void> {
+    if (this.client !== client) return;
+    let onClose: (() => void) | undefined;
+    const closed = new Promise<void>((resolve) => {
+      onClose = () => resolve();
+      client.once('close', onClose);
+    });
+    try {
+      await withDeadline(closed, this.cfg.timeoutMs, 'timed out');
+    } catch {
+      // Still not closed: the caller decides.
+    } finally {
+      if (onClose) client.removeListener('close', onClose);
+    }
   }
 
   private forward(client: Client, dstHost: string, dstPort: number): Promise<Duplex> {
@@ -291,8 +316,16 @@ export class SshTunnel {
     return new SshTunnelError('SSH_CLOSED', sshCopy.closed());
   }
 
+  /**
+   * SSH_LOST. After a reconnect refused for a changed host key, it carries that `hostKey` and
+   * appends the mismatch copy: a possible interception must reach the user wherever SSH_LOST is
+   * shown, not only where a later caller knows to render `hostKey`.
+   */
   private lostError(): SshTunnelError {
-    return new SshTunnelError('SSH_LOST', sshCopy.lost(this.cfg.host, this.cfg.port));
+    const lost = sshCopy.lost(this.cfg.host, this.cfg.port);
+    const cause = this.lostCause;
+    if (!cause) return new SshTunnelError('SSH_LOST', lost);
+    return new SshTunnelError('SSH_LOST', `${lost} ${cause.message}`, cause.hostKey);
   }
 }
 
