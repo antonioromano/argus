@@ -41,6 +41,19 @@ vi.mock('./TableTab.js', () => ({
   },
 }));
 
+// The real sheet, with its last props kept so a test can finish a save the way the sheet does.
+const sheetProps = vi.hoisted(() => ({ cur: null as null | { onSaved: (ds: import('@argus/shared').DataSourceView) => void } }));
+vi.mock('./DataSourceSheet.js', async (orig) => {
+  const real = await orig<typeof import('./DataSourceSheet.js')>();
+  return {
+    ...real,
+    DataSourceSheet: (p: Parameters<typeof real.DataSourceSheet>[0]) => {
+      sheetProps.cur = p;
+      return real.DataSourceSheet(p);
+    },
+  };
+});
+
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean | undefined; }
 
 const view = (id: string): DataSourceView => ({
@@ -141,6 +154,32 @@ describe('useDatabasesUi', () => {
     act(() => contributedCommands().find((c) => c.id === 'database:new')!.run());
     expect(document.body.textContent).toContain('New data source');
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it('a created Argus-key source reopens in edit mode with its public key and Copy; other creates close', async () => {
+    await mount();
+    act(() => contributedCommands().find((c) => c.id === 'database:new')!.run());
+    const created: DataSourceView = {
+      ...view('n1'), ssh: { host: 'bastion', port: 22, user: 'jump', keySource: 'argus', publicKey: 'ssh-ed25519 AAAAC3Nz argus-n1' },
+    };
+    await act(async () => { sheetProps.cur!.onSaved(created); });
+    await flush();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('Edit data source');
+    expect(document.querySelector('[data-testid="public-key"]')?.textContent).toBe('ssh-ed25519 AAAAC3Nz argus-n1');
+    expect(button('Copy')).toBeTruthy();
+    // Saving that edit closes it.
+    await act(async () => { sheetProps.cur!.onSaved(created); });
+    await flush();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    // A create without an Argus key closes as before.
+    for (const ds of [view('n2'), { ...view('n3'), ssh: { host: 'b', port: 22, user: 'u', keySource: 'file' as const, keyPath: '/k' } }]) {
+      act(() => contributedCommands().find((c) => c.id === 'database:new')!.run());
+      await act(async () => { sheetProps.cur!.onSaved(ds); });
+      await flush();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    }
   });
 
   it('Delete asks first, then removes the data source', async () => {

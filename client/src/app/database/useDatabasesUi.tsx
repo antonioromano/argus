@@ -564,7 +564,11 @@ export function useDatabasesUi(
           create={create}
           update={updateSource}
           onClose={() => setSheet(null)}
-          onSaved={() => setSheet(null)}
+          // A new Argus-key source reopens in edit mode: its public key (made by the save) shows
+          // with Copy, ready for the bastion. Every other save closes the sheet.
+          onSaved={(ds) => setSheet((p) => (p && !p.initial && ds.ssh?.keySource === 'argus'
+            ? { initial: ds, opening: p.opening + 1 }
+            : null))}
         />
       )}
       {(picking === 'edit' || picking === 'console') && (
