@@ -1,4 +1,4 @@
-import type { DataSource } from '@argus/shared';
+import type { DataSource, DbAgentActivity, DbWriteApprovalRequest, DbWriteDecision } from '@argus/shared';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
 import type { DbHistoryStore } from '../../persistence/DbHistoryStore.js';
@@ -12,13 +12,14 @@ import { fetchCellValue } from './cellValue.js';
 import { KILL_TIMEOUT_MS } from './limits.js';
 import { ExportService, type DbExportHost, type ExportServiceDeps } from './export/ExportService.js';
 import { ChangesetService } from './ChangesetService.js';
+import { AgentDbService } from './AgentDbService.js';
 import type { DbConnectOptions, DbDriver, DbPool } from './drivers/types.js';
 import { TunnelManager } from './ssh/TunnelManager.js';
 import { withTunnel } from './ssh/withTunnel.js';
 import type { SshTunnel, SshTunnelConfig } from './ssh/SshTunnel.js';
 import type { SshTunnelError } from './ssh/errors.js';
 
-/** Quit waits at most this long for consoles, exports, changesets and pools, together. */
+/** Quit waits at most this long for consoles, exports, changesets, agent statements and pools, together. */
 export const QUIT_DEADLINE_MS = 5000;
 
 export interface DbWiringDeps {
@@ -34,6 +35,12 @@ export interface DbWiringDeps {
   consoleStore: DbConsoleStore;
   /** Agent statement history (`dbhistory.json`). */
   historyStore: DbHistoryStore;
+  /** Every saved data source, read live (the MCP db tools check agent access on each call). */
+  dataSources: () => DataSource[];
+  /** Electron's DB write gate (`setMcpDbWriteHook`), read at call time; undefined → a prod write is refused. */
+  requestWrite: () => ((req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>) | undefined;
+  /** An agent write that ran: index.ts emits `db:agent-activity` to the local-only room, beta on only. */
+  onAgentWrite: (a: DbAgentActivity) => void;
   /** The save dialog and Reveal in Finder, injected by Electron main (`setDbExportHost`); undefined → 501. */
   exportHost?: () => DbExportHost | undefined;
   /** Tests only: the export file writer. */
@@ -64,11 +71,13 @@ export function createDbWiring(deps: DbWiringDeps): {
   changes: ChangesetService;
   /** Agent statement history, per data source (redacted, capped). */
   history: DbHistoryService;
+  /** The MCP db tools: access checks, one session per statement, prod approval, history. */
+  agent: AgentDbService;
   /** The SSH tunnels every service connects through. Only the wiring and the data source routes close them. */
   tunnels: TunnelManager;
   applyBeta: () => Promise<void>;
   /**
-   * Beta off (G5): consoles, exports and changesets stop together first, so their KILLs still find the pools
+   * Beta off (G5): consoles, exports, changesets and agent statements stop together first, so their KILLs still find the pools
    * open (a close path never opens one, and a dropped socket is the backstop); then the pools
    * close, and the SSH tunnels last. A failing step is logged and the next one still runs.
    */
@@ -83,7 +92,7 @@ export function createDbWiring(deps: DbWiringDeps): {
 } {
   const changed = () => { if (deps.isEnabled()) deps.emitChanged(); };
   // A tunnel whose one reconnect failed leaves its holders with errors until they close: close
-  // that source's sessions, exports, changesets and pool (in the data-source close order), then
+  // that source's sessions, exports, changesets, agent statements and pool (in the data-source close order), then
   // tell the renderer.
   const tunnels = new TunnelManager({
     open: deps.openTunnel,
@@ -146,6 +155,19 @@ export function createDbWiring(deps: DbWiringDeps): {
     describe,
     kill: (id, threadId) => kill(id, threadId, false),
   });
+  // The MCP db tools: their own session per statement, over the same tunnel-wrapped driver (G1). A
+  // stop on a close path (beta off, quit, the source changed or went) never reopens the pool (F2).
+  const agent = new AgentDbService({
+    isEnabled: deps.isEnabled,
+    dataSources: deps.dataSources,
+    resolve: deps.resolve,
+    driver,
+    connections,
+    kill,
+    history,
+    requestWrite: deps.requestWrite,
+    onWrite: deps.onAgentWrite,
+  });
   const logged = (what: string, close: () => Promise<void>) => async (): Promise<void> => {
     try {
       await close();
@@ -157,6 +179,7 @@ export function createDbWiring(deps: DbWiringDeps): {
     logged('consoles', () => consoles.closeAll())(),
     logged('exports', () => exports.closeAll())(),
     logged('changesets', () => changes.closeAll())(),
+    logged('agent statements', () => agent.closeAll())(),
   ]);
   const closePools = logged('connections', () => connections.closeAll());
   const closeTunnels = logged('tunnels', () => tunnels.closeAll());
@@ -175,6 +198,7 @@ export function createDbWiring(deps: DbWiringDeps): {
       logged('consoles', () => consoles.closeForDataSource(id))(),
       logged('exports', () => exports.closeForDataSource(id))(),
       logged('changesets', () => changes.closeForDataSource(id))(),
+      logged('agent statements', () => agent.closeForDataSource(id))(),
     ]);
     await logged('connections', () => connections.close(id))();
     await logged('tunnels', () => detached.close())();
@@ -198,5 +222,5 @@ export function createDbWiring(deps: DbWiringDeps): {
   const applyBeta = async (): Promise<void> => {
     if (!deps.isEnabled()) await closeAll();
   };
-  return { connections, tabs, consoleText, history, consoles, exports, changes, tunnels, applyBeta, closeAll, quit, notifyChanged: changed };
+  return { connections, tabs, consoleText, history, consoles, exports, changes, agent, tunnels, applyBeta, closeAll, quit, notifyChanged: changed };
 }

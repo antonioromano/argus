@@ -186,6 +186,8 @@ const fakeHost = (): DbExportHost => ({
 // Changesets: a fake recording what reaches it; `changesAnswer` decides the outcome.
 let changeCalls: Array<{ id: string; req: DbChangesetRequest }> = [];
 let changeCloses: string[] = [];
+// Agent statements: closes recorded (Plan 6, F3).
+let agentCloses: string[] = [];
 let changesAnswer: () => Promise<ChangesetOutcome> = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
 
 // Statement history: a real DbHistoryService over an in-memory store; removals are recorded.
@@ -264,6 +266,13 @@ before(async () => {
         closeLog.push('changes');
       },
     },
+    agent: {
+      closeForDataSource: async (id) => {
+        agentCloses.push(id);
+        await new Promise((r) => setTimeout(r, 4));
+        closeLog.push('agent');
+      },
+    },
     tunnels: {
       detach: (id) => {
         tunnelDetaches.push(id);
@@ -299,7 +308,7 @@ beforeEach(async () => {
   await exportSvc.closeAll();
   exportSvc = newExports(); exportHost = fakeHost(); picked = []; revealedPaths = []; exportSessions = []; exportCalls = []; exportFail = null;
   exportStatement = { dataSourceId: 'abc', sql: 'SELECT n FROM app.t', params: [] };
-  changeCalls = []; changeCloses = [];
+  changeCalls = []; changeCloses = []; agentCloses = [];
   historyDisk = []; historyRemovals = []; historyHits = 0; historySvc = newHistory();
   changesAnswer = async () => ({ status: 200, body: { kind: 'applied', updated: 1, inserted: 0, deleted: 0 } });
 });
@@ -1158,10 +1167,11 @@ test('PUT only reconnects for connection fields', async () => {
   // A new connect timeout counts too: a live tunnel was opened with the old one.
   for (const change of [{ host: 'other.local' }, { readOnly: false }, { password: '' }, { sshPassphrase: 'p' }, { options: { tls: 'off' as const } }, { port: 3307 }, { options: { connectTimeoutMs: 5000 } }]) {
     items = []; saved();
-    closedIds = []; consoleCalls = []; exportCalls = []; dsChanged = 0; tunnelCloses = [];
+    closedIds = []; consoleCalls = []; exportCalls = []; dsChanged = 0; tunnelCloses = []; agentCloses = [];
     const res = await call('PUT', '/abc', input(change));
     assert.equal(res.status, 200, JSON.stringify(change));
     assert.deepEqual(closedIds, ['abc'], JSON.stringify(change));
+    assert.deepEqual(agentCloses, ['abc'], `agent statements stop too: ${JSON.stringify(change)}`);
     assert.deepEqual(tunnelCloses, ['abc'], JSON.stringify(change));
     assert.deepEqual(consoleCalls, ['closeForDataSource:abc']);
     assert.deepEqual(exportCalls, ['closeForDataSource:abc']);
@@ -1174,7 +1184,7 @@ test('changing agent access keeps sessions open', async () => {
   saved();
   await call('POST', '/abc/connect');
   for (const agentAccess of ['read', 'readwrite', 'off'] as const) {
-    closedIds = []; consoleCalls = []; exportCalls = []; changeCloses = []; tunnelDetaches = []; tunnelCloses = []; dsChanged = 0;
+    closedIds = []; consoleCalls = []; exportCalls = []; changeCloses = []; tunnelDetaches = []; tunnelCloses = []; dsChanged = 0; agentCloses = [];
     const res = await call('PUT', '/abc', input({ agentAccess }));
     assert.equal(res.status, 200, agentAccess);
     const body = await res.json();
@@ -1185,6 +1195,7 @@ test('changing agent access keeps sessions open', async () => {
     assert.deepEqual(consoleCalls, [], 'no console closed');
     assert.deepEqual(exportCalls, [], 'no export closed');
     assert.deepEqual(changeCloses, [], 'no changeset closed');
+    assert.deepEqual(agentCloses, [], 'no agent statement stopped');
     assert.deepEqual(tunnelDetaches, [], 'no tunnel detached');
     assert.deepEqual(tunnelCloses, [], 'no tunnel closed');
     assert.equal(dsChanged, 1, 'db:changed is emitted');
@@ -1277,10 +1288,11 @@ test('close paths stop consoles and exports before the pool closes (their KILL s
   assert.equal((await call('DELETE', '/abc')).status, 204);
   const log = settled();
   assert.deepEqual(log.slice(-2), ['pool', 'tunnels'], 'delete: the tunnel closes last');
-  assert.deepEqual([...log].sort(), ['changes', 'consoles', 'exports', 'pool', 'tunnels']);
+  assert.deepEqual([...log].sort(), ['agent', 'changes', 'consoles', 'exports', 'pool', 'tunnels']);
   assert.deepEqual(tunnelCloses, ['abc', 'abc', 'abc']);
   assert.deepEqual(tunnelDetaches, ['abc', 'abc', 'abc']);
   assert.deepEqual(changeCloses, ['abc', 'abc', 'abc'], 'disconnect, PUT and delete each stop the changesets');
+  assert.deepEqual(agentCloses, ['abc', 'abc', 'abc'], 'disconnect, PUT and delete each stop the agent statements');
 });
 
 test('close paths detach the tunnels first: a use() between the awaits dials a fresh tunnel that stays open', async () => {

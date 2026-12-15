@@ -20,6 +20,7 @@ import { ExportError, type ExportService } from '../services/db/export/ExportSer
 import { CHANGESET_BODY_LIMIT, EXPORT_BODY_MAX_BYTES } from '../services/db/limits.js';
 import { PARSE_ERROR as CHANGESET_PARSE_ERROR, parseChangeset } from '../services/db/changeset.js';
 import type { ChangesetService } from '../services/db/ChangesetService.js';
+import type { AgentDbService } from '../services/db/AgentDbService.js';
 import type { TestSecrets } from '../services/db/testConnection.js';
 import type { TunnelManager } from '../services/db/ssh/TunnelManager.js';
 
@@ -40,6 +41,8 @@ export interface DatabaseRouteDeps {
   exports: Pick<ExportService, 'start' | 'status' | 'cancel' | 'reveal' | 'closeForDataSource'>;
   /** Grid edits: submitted in one transaction; in-flight ones are stopped (rolled back) when their data source changes or goes. */
   changes: Pick<ChangesetService, 'submit' | 'closeForDataSource'>;
+  /** Agent (MCP) statements: stopped when their data source changes, is disconnected or goes (F3). */
+  agent: Pick<AgentDbService, 'closeForDataSource'>;
   /**
    * The wiring's SSH tunnels: a data source's close (edit, delete, disconnect) detaches its tunnels
    * first, so a use() during the close dials a fresh one, and ends the detached ones last.
@@ -183,8 +186,8 @@ export function sameTarget(a: DataSource, b: DataSource): boolean {
  */
 export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   const router = Router();
-  const { service, connections, tabs, consoleText, consoles, exports, changes, tunnels, history } = deps;
-  // Consoles, exports and changesets stop first, so their KILL QUERY still finds the pool open (it never
+  const { service, connections, tabs, consoleText, consoles, exports, changes, agent, tunnels, history } = deps;
+  // Consoles, exports, changesets and agent statements stop first, so their KILL QUERY still finds the pool open (it never
   // reopens one on a close path); then the pool closes, and its SSH tunnels last (G5). A dropped socket
   // is the backstop. An edit that changes `connectTimeoutMs` lands here too (needsReconnect compares
   // `options`), so a live tunnel never keeps the old timeout. The tunnels are detached before the
@@ -192,7 +195,9 @@ export function createDatabaseRoutes(deps: DatabaseRouteDeps): Router {
   // that is about to close (that pool would stay broken).
   const closeDataSource = async (id: string): Promise<void> => {
     const detached = tunnels.detach(id);
-    const stopped = await Promise.allSettled([consoles.closeForDataSource(id), exports.closeForDataSource(id), changes.closeForDataSource(id)]);
+    const stopped = await Promise.allSettled([
+      consoles.closeForDataSource(id), exports.closeForDataSource(id), changes.closeForDataSource(id), agent.closeForDataSource(id),
+    ]);
     try {
       await connections.close(id);
     } finally {

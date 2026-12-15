@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DbResultEvent, DbTab } from '@argus/shared';
+import type { DataSource, DbResultEvent, DbTab } from '@argus/shared';
 import { createDbWiring } from './dbWiring.js';
 import type { DbTabStore } from '../../persistence/DbTabStore.js';
 import type { DbConsoleStore } from '../../persistence/DbConsoleStore.js';
@@ -31,6 +31,9 @@ function harness() {
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
+    dataSources: () => [],
+    requestWrite: () => undefined,
+    onAgentWrite: () => {},
   });
   return {
     w,
@@ -162,6 +165,9 @@ function runningHarness() {
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
+    dataSources: () => [],
+    requestWrite: () => undefined,
+    onAgentWrite: () => {},
   });
   return { w, setEnabled: (v: boolean) => { enabled = v; }, poolsOpened: () => poolsOpened, queries };
 }
@@ -227,11 +233,15 @@ test('beta off stops consoles, exports and changes together, then closes the poo
   h.w.consoles.closeAll = step('consoles', 5);
   h.w.exports.closeAll = step('exports', 10);
   h.w.changes.closeAll = step('changes', 15);
+  h.w.agent.closeAll = step('agent', 20);
   h.w.connections.closeAll = step('connections', 1);
   h.setEnabled(false);
   await h.w.applyBeta();
-  // Exports and changesets stop before the pools close, so their KILL can still run on an open pool (useIfOpen).
-  const expected = ['consoles:start', 'exports:start', 'changes:start', 'consoles:end', 'exports:end', 'changes:end', 'connections:start', 'connections:end'];
+  // Exports, changesets and agent statements stop before the pools close, so their KILL can still run on an open pool (useIfOpen).
+  const expected = [
+    'consoles:start', 'exports:start', 'changes:start', 'agent:start',
+    'consoles:end', 'exports:end', 'changes:end', 'agent:end', 'connections:start', 'connections:end',
+  ];
   assert.deepEqual(order, expected);
   order.length = 0;
   await h.w.closeAll();
@@ -244,9 +254,10 @@ test('a failing close step does not stop the later ones', async () => {
   h.w.consoles.closeAll = async () => { order.push('consoles'); throw new Error('boom'); };
   h.w.exports.closeAll = async () => { order.push('exports'); throw new Error('boom'); };
   h.w.changes.closeAll = async () => { order.push('changes'); throw new Error('boom'); };
+  h.w.agent.closeAll = async () => { order.push('agent'); throw new Error('boom'); };
   h.w.connections.closeAll = async () => { order.push('connections'); };
   await h.w.closeAll();
-  assert.deepEqual(order, ['consoles', 'exports', 'changes', 'connections']);
+  assert.deepEqual(order, ['consoles', 'exports', 'changes', 'agent', 'connections']);
 });
 
 test('quit: everything closes under one overall deadline, and the pools close even when a stop hangs', async () => {
@@ -313,6 +324,9 @@ test("exports uses the wiring's driver", async () => {
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
+    dataSources: () => [],
+    requestWrite: () => undefined,
+    onAgentWrite: () => {},
     exportHost: () => ({ pickSavePath: async (o) => `/tmp/never-written/${o.defaultName}`, reveal: () => {} }),
     openWriter: (p) => ({
       begin: async () => { written.push(p); }, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0,
@@ -364,6 +378,9 @@ test("changes uses the wiring's driver", async () => {
     tabStore: { load: async () => [], save: async () => {} } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
+    dataSources: () => [],
+    requestWrite: () => undefined,
+    onAgentWrite: () => {},
   });
   const r = await w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
   assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
@@ -396,6 +413,11 @@ test('beta off during a submit sends KILL QUERY over the open pool, never reopen
 
 const FP = 'SHA256:bYkOTJkRhRan65rALE5R7JM8EHGwJtWKAs0DMVoP+BA';
 /** The resolved options of an SSH data source: `host` is the real DB host, `ssh` the bastion. */
+/** The SSH source as saved, open to agents (Plan 6). */
+const AGENT_DS: DataSource = {
+  id: 'ds1', name: 'One', engine: 'mysql', host: 'db.internal', port: 3306, user: 'u', color: 'none', readOnly: false,
+  agentAccess: 'readwrite', ssh: { host: 'bastion', port: 22, user: 'ec2-user', keyPath: '/k', hostKeyFingerprint: FP },
+};
 const sshOpts = (): DbConnectOptions => ({
   host: 'db.internal', port: 3306, user: 'u', password: null, tls: 'off', connectTimeoutMs: 1000,
   ssh: {
@@ -477,6 +499,9 @@ function tunneledHarness(o: { hangSessions?: boolean } = {}) {
     tabStore: { load: async () => saved, save: async (t: DbTab[]) => { saved = t; } } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
+    dataSources: () => [AGENT_DS],
+    requestWrite: () => undefined,
+    onAgentWrite: () => {},
     exportHost: () => ({ pickSavePath: async (p) => `/tmp/never-written/${p.defaultName}`, reveal: () => {} }),
     openWriter: () => ({ begin: async () => {}, row: async () => {}, end: async () => {}, abort: async () => {}, changedCells: () => 0 }),
     renameExport: async () => {},
@@ -519,6 +544,10 @@ const TUNNELED_SERVICES: Array<[string, (h: Tunneled) => Promise<void>]> = [
     const r = await w.changes.submit('ds1', { schema: 's', table: 't', changes: [{ op: 'delete', key: { id: 1 } }] });
     assert.deepEqual(r, { status: 200, body: { kind: 'applied', updated: 0, inserted: 0, deleted: 1 } });
   }],
+  ['agent', async ({ w }) => {
+    const r = await w.agent.query({ sessionId: 's1', name: 'S' }, 'ds1', 'SELECT n FROM s.t');
+    assert.equal(r.kind, 'rows');
+  }],
   ['console kill', async ({ w, killed }) => {
     const deps = (w.consoles as unknown as { deps: { kill: (id: string, t: number, mayOpen: boolean) => Promise<void> } }).deps;
     await deps.kill('ds1', 42, true);
@@ -553,11 +582,12 @@ test('beta off closes everything, tunnels last (G5)', async () => {
   h.w.consoles.closeAll = step('consoles', 5);
   h.w.exports.closeAll = step('exports', 10);
   h.w.changes.closeAll = step('changes', 15);
+  h.w.agent.closeAll = step('agent', 20);
   h.w.connections.closeAll = step('connections', 1);
   h.w.tunnels.closeAll = step('tunnels', 1);
   await h.w.closeAll();
   assert.deepEqual(order, [
-    'consoles:start', 'exports:start', 'changes:start', 'consoles:end', 'exports:end', 'changes:end',
+    'consoles:start', 'exports:start', 'changes:start', 'agent:start', 'consoles:end', 'exports:end', 'changes:end', 'agent:end',
     'connections:start', 'connections:end', 'tunnels:start', 'tunnels:end',
   ]);
   order.length = 0;
@@ -576,7 +606,7 @@ test('quit closes the tunnels after the pools even when a stop hangs past the de
   assert.deepEqual(order, ['connections', 'tunnels']);
 });
 
-test("onLost closes that source's pool, sessions, exports and changesets and emits db:changed", async () => {
+test("onLost closes that source's pool, sessions, exports, changesets and agent statements and emits db:changed", async () => {
   const h = tunneledHarness({ hangSessions: true });
   await h.w.connections.acquire('ds1');
   const exportId = await startWholeExport(h.w);
@@ -589,6 +619,7 @@ test("onLost closes that source's pool, sessions, exports and changesets and emi
   spy('consoles', h.w.consoles as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
   spy('exports', h.w.exports as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
   spy('changes', h.w.changes as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
+  spy('agent', h.w.agent as unknown as Record<'closeForDataSource', (id: string) => Promise<void>>, 'closeForDataSource');
   spy('connections', h.w.connections as unknown as Record<'close', (id: string) => Promise<void>>, 'close');
   const detach = h.w.tunnels.detach.bind(h.w.tunnels);
   h.w.tunnels.detach = (id: string) => {
@@ -601,8 +632,8 @@ test("onLost closes that source's pool, sessions, exports and changesets and emi
   await until(() => h.emitted() > before);
   // Detached first (a use() meanwhile dials afresh), stops together, then the pool, the tunnels last.
   assert.equal(calls[0], 'detach:ds1');
-  assert.deepEqual([...calls.slice(1, 4)].sort(), ['changes:ds1', 'consoles:ds1', 'exports:ds1']);
-  assert.deepEqual(calls.slice(4), ['connections:ds1', 'tunnels:ds1']);
+  assert.deepEqual([...calls.slice(1, 5)].sort(), ['agent:ds1', 'changes:ds1', 'consoles:ds1', 'exports:ds1']);
+  assert.deepEqual(calls.slice(5), ['connections:ds1', 'tunnels:ds1']);
   assert.deepEqual(h.w.connections.state(), []);
   await until(() => h.w.exports.status(exportId)?.state !== 'running');
   assert.equal(h.w.exports.status(exportId)?.state, 'error');
@@ -626,8 +657,58 @@ test('the wiring builds the statement history over the given store', async () =>
     tabStore: { load: async () => [], save: async () => {} } as unknown as DbTabStore,
     consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
     historyStore: { load: async () => saved, save: async (e: unknown[]) => { saved = e; } } as unknown as DbHistoryStore,
+    dataSources: () => [],
+    requestWrite: () => undefined,
+    onAgentWrite: () => {},
   });
   assert.ok(w.history instanceof DbHistoryService);
   await w.history.append({ dataSourceId: 'ds1', source: 'agent', sessionId: 's', sessionName: 'S', sql: 'SELECT 1', kind: 'read', outcome: 'ok' });
   assert.equal(saved.length, 1);
+});
+
+test('beta off stops a running agent statement over the open pool, before the tunnels close (G5)', async () => {
+  const h = tunneledHarness({ hangSessions: true });
+  await h.w.connections.acquire('ds1');
+  const running = h.w.agent.query({ sessionId: 's1', name: 'S' }, 'ds1', 'SELECT SLEEP(30)');
+  await until(() => h.base.some((b) => b.fn === 'openSession'));
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  const order: string[] = [];
+  const closeTunnels = h.w.tunnels.closeAll.bind(h.w.tunnels);
+  h.w.tunnels.closeAll = async () => { order.push('tunnels'); await closeTunnels(); };
+  running.catch(() => order.push('agent'));
+  await h.w.closeAll();
+  await assert.rejects(running, (e: unknown) => (e as Error).message === 'Cancelled.');
+  assert.deepEqual(order, ['agent', 'tunnels']);
+  assert.deepEqual(h.killed, ['KILL QUERY ?'], 'KILL QUERY went over the still-open pool');
+  assert.equal(h.base.filter((b) => b.fn === 'openPool').length, 1, 'no pool reopened for it');
+});
+
+test('the agent service writes through the wiring: activity and the approval hook', async () => {
+  const activity: unknown[] = [];
+  const gateCalls: unknown[] = [];
+  let open = true;
+  const session: DbSession = {
+    threadId: 1, canKill: true, serverVersion: () => '8.0', isOpen: () => open,
+    run: async () => ({ kind: 'ok', affectedRows: 2, info: '' }),
+    close: async () => { open = false; }, destroy: () => { open = false; },
+  };
+  const prodDs: DataSource = { id: 'p1', name: 'Prod', engine: 'mysql', host: 'h', port: 3306, user: 'u', color: 'prod', readOnly: false, agentAccess: 'readwrite' };
+  const w = createDbWiring({
+    isEnabled: () => true,
+    emitChanged: () => {},
+    driver: { openPool: async () => { throw new Error('no pools'); }, openSession: async () => session },
+    resolve: (id) => (id === 'p1' ? opts : null),
+    dataSource: () => undefined,
+    dataSources: () => [prodDs],
+    requestWrite: () => async (req) => { gateCalls.push(req); return { ok: true }; },
+    onAgentWrite: (a) => { activity.push(a); },
+    tabStore: { load: async () => [], save: async () => {} } as unknown as DbTabStore,
+    consoleStore: { load: async () => ({}), save: async () => {} } as unknown as DbConsoleStore,
+    historyStore: { load: async () => [], save: async () => {} } as unknown as DbHistoryStore,
+  });
+  const r = await w.agent.execute({ sessionId: 's1', name: 'S' }, 'p1', 'DELETE FROM t');
+  assert.equal(r.kind, 'ok');
+  assert.equal(gateCalls.length, 1);
+  assert.deepEqual(activity, [{ dataSourceName: 'Prod', sessionName: 'S', affectedRows: 2 }]);
+  assert.deepEqual(w.history.list('p1').map((e) => e.outcome), ['ok']);
 });

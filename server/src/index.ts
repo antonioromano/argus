@@ -10,6 +10,8 @@ import type {
   AppConfig,
   AppEnvironment,
   ClientToServerEvents,
+  DbWriteApprovalRequest,
+  DbWriteDecision,
   ServerToClientEvents,
   SessionInfo,
   ValidatedLaunch,
@@ -354,6 +356,12 @@ let mcpLaunchHook: McpLaunchHook | undefined;
 export function setMcpLaunchHook(fn: McpLaunchHook): void {
   mcpLaunchHook = fn;
 }
+/** The Electron DB write gate (approval card) for an agent's prod write; unset → such writes are refused. */
+type McpDbWriteHook = (req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>;
+let mcpDbWriteHook: McpDbWriteHook | undefined;
+export function setMcpDbWriteHook(fn: McpDbWriteHook): void {
+  mcpDbWriteHook = fn;
+}
 /** Native Keychain addon, handed in by the Electron main process (Databases beta). */
 let secretBackend: KeychainAddon | undefined;
 export function setSecretBackend(addon: KeychainAddon): void {
@@ -615,6 +623,11 @@ const dbWiring = createDbWiring({
   consoleStore: new DbConsoleStore(path.join(dataDir, 'dbconsoles.json')),
   historyStore: new DbHistoryStore(path.join(dataDir, 'dbhistory.json')),
   exportHost: () => _dbExportHost,
+  // The MCP db tools read every source live; agent access is checked per call (never cached).
+  dataSources: () => dataSourceService.list(),
+  requestWrite: () => mcpDbWriteHook,
+  // Payload-light (no SQL, no rows), local-only room, beta on only.
+  onAgentWrite: (a) => { if (isDatabaseEnabled()) io.to(DB_LOCAL_ROOM).emit('db:agent-activity', a); },
 });
 app.use('/api/databases', createDatabaseRoutes({
   isEnabled: isDatabaseEnabled,
@@ -627,6 +640,7 @@ app.use('/api/databases', createDatabaseRoutes({
   consoles: dbWiring.consoles,
   exports: dbWiring.exports,
   changes: dbWiring.changes,
+  agent: dbWiring.agent,
   tunnels: dbWiring.tunnels,
   history: dbWiring.history,
   onDataSourcesChanged: dbWiring.notifyChanged,
@@ -779,7 +793,7 @@ export async function startServer(): Promise<void> {
     });
 }
 
-// Consoles, exports and changesets stop together, then the pools close, then the SSH tunnels last (G5; see
+// Consoles, exports, changesets and agent statements stop together, then the pools close, then the SSH tunnels last (G5; see
 // createDbWiring's quit), all under one 5 s deadline. Each step logs its own failure, so none holds up quit.
 const closeDbConnections = (): Promise<void> => dbWiring.quit();
 
