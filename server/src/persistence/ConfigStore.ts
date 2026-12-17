@@ -68,7 +68,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   betaSessionTemplates: false,
   betaHandoff: false,
   betaSessionChains: false,
-  betaDatabase: false,
+  betaDatabase: true,
   showTips: true,
   discovery: { tipsSeen: [], tipLastShownAt: 0, notifAskedAt: 0, used: [], checklistStartedAt: 0, checklistDone: [], checklistDismissed: false, betaPromosHidden: [] },
 };

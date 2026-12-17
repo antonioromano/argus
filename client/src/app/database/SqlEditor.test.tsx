@@ -21,7 +21,10 @@ const fake = vi.hoisted(() => ({
 }));
 
 const KeyMod = { CtrlCmd: 2048, Shift: 1024 };
-const KeyCode = { Enter: 3, Escape: 9 };
+const KeyCode = { Enter: 3, Escape: 9, KeyI: 39 };
+const editorBox = document.createElement('div');
+const editorNode = document.createElement('div');
+editorBox.appendChild(editorNode);
 
 function fakeEditor() {
   const listen = () => { const dispose = vi.fn(); fake.listeners.push(dispose); return { dispose }; };
@@ -34,6 +37,7 @@ function fakeEditor() {
   return {
     addAction: (action: Action) => { const dispose = vi.fn(); fake.actions.push({ action, dispose }); return { dispose }; },
     addCommand: fake.addCommand,
+    getContainerDomNode: () => editorNode,
     createContextKey: (key: string) => { const k = { set: vi.fn() }; fake.keys.set(key, k); return k; },
     onDidChangeCursorSelection: listen,
     onDidFocusEditorText: listen,
@@ -85,14 +89,25 @@ afterEach(() => {
 });
 
 describe('SqlEditor', () => {
-  it('binds ⌘↵, ⌘⇧↵ and ⎋ as editor actions, never global commands', () => {
+  it('binds ⌘↵, ⌘⇧↵, ⌘I and ⎋ as editor actions, never global commands', () => {
     render();
     expect(fake.addCommand).not.toHaveBeenCalled();
-    expect(fake.actions).toHaveLength(3);
+    expect(fake.actions).toHaveLength(4);
     action(KeyMod.CtrlCmd | KeyCode.Enter).action.run();
     expect(onRun).toHaveBeenLastCalledWith('current', 'SELECT 1;\nSELECT 2;', null, 12);
     action(KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.Enter).action.run();
     expect(onRun).toHaveBeenLastCalledWith('all', 'SELECT 1;\nSELECT 2;', null, 12);
+  });
+
+  it('⌘I hands the key on from outside the editor, for the app’s data source shortcut', () => {
+    render();
+    const seen = vi.fn();
+    editorBox.addEventListener('keydown', seen);
+    editorNode.addEventListener('keydown', seen);
+    action(KeyMod.CtrlCmd | KeyCode.KeyI).action.run();
+    expect(seen).toHaveBeenCalledTimes(1);
+    const e = seen.mock.calls[0][0] as KeyboardEvent;
+    expect([e.target, e.key, e.metaKey, e.bubbles]).toEqual([editorBox, 'i', true, true]);
   });
 
   it('hands onRun a selection as { text, start }', () => {

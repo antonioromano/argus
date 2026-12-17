@@ -11,8 +11,8 @@ describe('isBetaEnabled', () => {
     expect(isBetaEnabled(undefined, 'betaWorktreeLifecycle')).toBe(false);
   });
 
-  it('every beta flag ships off', () => {
-    for (const f of BETA_FEATURES) expect(isBetaEnabled(DEFAULT_CONFIG, f.flag)).toBe(false);
+  it('every beta flag ships off, except Databases (on by default since 0.38.2)', () => {
+    for (const f of BETA_FEATURES) expect(isBetaEnabled(DEFAULT_CONFIG, f.flag), f.flag).toBe(f.flag === 'betaDatabase');
   });
 
   it('lists the Databases beta with its docs page', () => {

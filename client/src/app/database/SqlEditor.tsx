@@ -132,6 +132,19 @@ export function SqlEditor({ value, onChange, onRun, onCancel, running, runningRa
           { dispose: () => { highlight.current?.dispose(); highlight.current = null; } },
           editor.addAction({ id: 'argus.db.runStatement', label: 'Run statement', keybindings: [m.KeyMod.CtrlCmd | m.KeyCode.Enter], run: () => fire('current') }),
           editor.addAction({ id: 'argus.db.runAll', label: 'Run all', keybindings: [m.KeyMod.CtrlCmd | m.KeyMod.Shift | m.KeyCode.Enter], run: () => fire('all') }),
+          // Monaco binds ⌘I to Trigger Suggest on macOS (⌃Space still opens it) and stops the
+          // event, so the app's ⌘I (the data source sheet on the Database view) would never fire
+          // from the console. Hand the key on: the same keydown, from outside the editor.
+          editor.addAction({
+            id: 'argus.db.showSource',
+            label: 'Data source details',
+            keybindings: [m.KeyMod.CtrlCmd | m.KeyCode.KeyI],
+            run: () => {
+              (editor.getContainerDomNode().parentElement ?? document.body).dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', metaKey: true, bubbles: true, cancelable: true }),
+              );
+            },
+          }),
           editor.addAction({
             id: 'argus.db.cancel',
             label: 'Cancel',

@@ -8,7 +8,7 @@ import type { IntroResult } from './IntroSheet.js';
  * new to show and every existing user sees it once. An id rather than the app
  * version, so a patch release doesn't re-show the same content.
  */
-export const CURRENT_INTRO_ID = 'release-0.30';
+export const CURRENT_INTRO_ID = 'release-0.38';
 
 export type IntroFlow = 'whatsNew' | 'welcome';
 
@@ -33,11 +33,18 @@ export function introToShow(
 /**
  * The single config save made when the intro closes: the intro is stamped as
  * seen, plus whatever the user chose on its steps.
+ *
+ * The first time this intro closes (`introSeen` was another id) it also turns
+ * the Database view on: Databases left beta-off-by-default in 0.38, and every
+ * existing config file still holds the old `betaDatabase: false`, so a new
+ * default alone would never reach an upgrading user. Reopening it from Help
+ * changes nothing, so a user who turned Databases off again keeps it off.
  */
 export function introConfigPatch(
   result: IntroResult,
   quickActionPromptedAt: string | undefined,
   version: string,
+  introSeen?: string,
 ): Partial<AppConfig> {
   return {
     introSeen: CURRENT_INTRO_ID,
@@ -46,8 +53,9 @@ export function introConfigPatch(
     ...(result.defaults
       ? { defaultRunMode: result.defaults.runMode, defaultTerminalEngine: result.defaults.terminalEngine }
       : {}),
-    // What's new: "Open Claude sessions in Chat by default".
-    ...(result.defaultSessionView ? { defaultSessionView: result.defaultSessionView } : {}),
+    ...(introSeen !== CURRENT_INTRO_ID ? { betaDatabase: true } : {}),
+    // What's new: "Let Claude sessions use Argus (MCP server)".
+    ...(result.mcpServerEnabled ? { mcpServerEnabled: true } : {}),
   };
 }
 

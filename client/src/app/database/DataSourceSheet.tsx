@@ -31,6 +31,8 @@ interface DataSourceSheetProps {
   autoTest?: boolean;
   /** The Argus MCP server setting: while off, Agent access says sessions can't reach the source yet. */
   mcpServerEnabled: boolean;
+  /** Turns the Argus MCP server on, from Agent access's warning. */
+  onEnableMcp?: () => void;
 }
 
 const TLS_OPTIONS: readonly { value: TlsMode; label: string }[] = [
@@ -91,7 +93,7 @@ type TestState =
   | { phase: 'error'; error: unknown };
 
 /** New / edit data source, with Test connection. */
-export function DataSourceSheet({ initial, create, update, onClose, onSaved, autoTest, mcpServerEnabled }: DataSourceSheetProps) {
+export function DataSourceSheet({ initial, create, update, onClose, onSaved, autoTest, mcpServerEnabled, onEnableMcp }: DataSourceSheetProps) {
   const [form, setForm] = useState<DataSourceForm>(() => (initial ? formFromView(initial) : emptyForm()));
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -266,9 +268,14 @@ export function DataSourceSheet({ initial, create, update, onClose, onSaved, aut
           <Segmented label="Agent access" options={AGENT_ACCESS_OPTIONS} value={form.agentAccess} onChange={(agentAccess) => edit({ agentAccess })} />
           {accessNote.length > 0 && (
             <Stack gap={1} data-testid="agent-access-note">
-              {accessNote.map((line) => (
+              {accessNote.map((line) => (line === AGENT_ACCESS_MCP_OFF && onEnableMcp ? (
+                <Row key={line} gap={2} align="start">
+                  <Text as="div" size="caption" tone="warn" style={{ flex: 1 }}>{line}</Text>
+                  <Button variant="outline" size="sm" onClick={onEnableMcp}>Turn on</Button>
+                </Row>
+              ) : (
                 <Text key={line} as="div" size="caption" tone={line === AGENT_ACCESS_MCP_OFF ? 'warn' : 'muted'}>{line}</Text>
-              ))}
+              )))}
             </Stack>
           )}
         </Group>

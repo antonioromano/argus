@@ -11,14 +11,27 @@ Browse and edit MySQL databases next to your sessions, with passwords kept in th
 
 Sidebar, then Databases, then the plus button.
 
-## Before you turn it on
+## Limits
 
 - MySQL only.
 - This Mac only, not over the tunnel.
 
-## Enable it
+## Turn it on or off
 
-Settings, Beta features, then switch on "Databases".
+Databases is on by default since 0.38.2. To hide it, go to Settings, Beta features, then switch
+off "Databases".
+
+## Shortcuts
+
+- ⌘⇧D switches between Sessions and Database.
+- ⌘I on the Database view opens the active tab's data source: its details, ready to edit.
+- ⌘↵ in a console runs the statement under the cursor; ⌘⇧↵ runs the whole script.
+
+## Claude sessions
+
+With the Argus MCP server on (Settings, Argus MCP), Claude sessions can list, describe and
+query the data sources whose Agent access is Read only or Read and write. Writes need Read and
+write; on a prod data source each write waits for your approval.
 
 ## Export results
 
@@ -131,8 +144,8 @@ only when that's fine.
   and any error text. It tries to mask passwords in the SQL, but masking is best-effort, so don't
   rely on it. A write that runs also shows a toast.
 
-Agents reach Argus only from sessions started while **Let Claude sessions orchestrate Argus**
-(Settings, Launchers, Argus MCP server) is on. A session learns its tools when it starts, so
+Agents reach Argus only from sessions started while **Let Claude sessions use Argus**
+(Settings, Argus MCP) is on. A session learns its tools when it starts, so
 turning that setting or the Databases beta on reaches a running session only after it restarts.
 Turning either off refuses the session's database calls at once, though its tools stay listed
 until it restarts. A change to Agent access applies to the next call, with no reconnect.

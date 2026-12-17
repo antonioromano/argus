@@ -1,33 +1,28 @@
 import { useState, type ReactNode } from 'react';
-import type { AppConfig, RunMode, SessionViewMode, TerminalEngine } from '@argus/shared';
-import {
-  CaseSensitive, ChevronDown, MoreHorizontal, FileDiff, Gauge, GitBranch, GitMerge, GitPullRequest,
-  GitPullRequestArrow, GitPullRequestDraft, Regex, Search, WholeWord, type LucideIcon,
-} from 'lucide-react';
+import type { AppConfig, RunMode, TerminalEngine } from '@argus/shared';
+import { ChevronDown, ChevronRight, Database, Download, Play, Plug, Table2, type LucideIcon } from 'lucide-react';
 import { Sheet, Button, Checkbox, CodeLine, Icon, Kbd, Tok, Row, Stack, Text, scaledPx } from '../../components/primitives/index.js';
 import { TerminalChoice } from '../ui/TerminalChoice.js';
 import { AgentGlyph } from '../ui/AgentGlyph.js';
 import { KIND_LABEL, kindOf, settingsFor, type TerminalKind } from '../ui/terminalKind.js';
 import type { IntroFlow } from './intro.js';
-import chatViewShot from './assets/chat-view.webp';
-import appIconDefault from './assets/app-icon-default.webp';
-import appIconDark from './assets/app-icon-dark.webp';
-import appIconTinted from './assets/app-icon-tinted.webp';
-import appIconClear from './assets/app-icon-clear.webp';
 
 export interface IntroResult {
   /** Present when the user kept "Use … for new shells" ticked on the terminal step. */
   defaults?: { runMode: RunMode; terminalEngine: TerminalEngine };
   /** Welcome's last button: open the New shell sheet after closing. */
   openCreate?: boolean;
-  /** What's new: "Open Claude sessions in Chat by default" was ticked. */
-  defaultSessionView?: SessionViewMode;
+  /** What's new: "Let Claude sessions use Argus" was ticked. */
+  mcpServerEnabled?: true;
 }
 
 interface Step { title: string; text: string; body: ReactNode }
 
-export interface IntroKeys { inspector: string; findInFiles: string }
-const DEFAULT_KEYS: IntroKeys = { inspector: '⌘I', findInFiles: '⌘⇧F' };
+export interface IntroKeys { inspector: string; database: string }
+const DEFAULT_KEYS: IntroKeys = { inspector: '⌘I', database: '⌘⇧D' };
+
+/** The What's new MCP checkbox. */
+export const MCP_OPT_IN_LABEL = 'Let Claude sessions use Argus (MCP server)';
 
 /**
  * Step-by-step intro: one idea per screen, dots, Back / Next. Skip and Esc
@@ -43,7 +38,7 @@ export function IntroSheet({
 }: {
   flow: IntroFlow;
   version: string;
-  config: Pick<AppConfig, 'defaultRunMode' | 'defaultTerminalEngine'> | null;
+  config: Pick<AppConfig, 'defaultRunMode' | 'defaultTerminalEngine' | 'mcpServerEnabled'> | null;
   /** Display labels of the shortcuts the slides mention, as the user has them bound. */
   keys?: IntroKeys;
   onDone: (result: IntroResult) => void;
@@ -51,7 +46,8 @@ export function IntroSheet({
   const [step, setStep] = useState(0);
   const [kind, setKind] = useState<TerminalKind>(kindOf(config?.defaultRunMode, config?.defaultTerminalEngine));
   const [makeDefault, setMakeDefault] = useState(true);
-  const [chatDefault, setChatDefault] = useState(false);
+  const [mcpOptIn, setMcpOptIn] = useState(false);
+  const mcpOn = config?.mcpServerEnabled === true;
 
   const terminalStep: Step = {
     title: 'Pick your terminal',
@@ -83,41 +79,43 @@ export function IntroSheet({
     : [
         // What's new in this release: one slide per highlight. Bump CURRENT_INTRO_ID with it.
         {
-          title: 'Chat view for Claude sessions',
-          text: 'In Focus, switch a Claude session between Terminal and Chat. The conversation reads as formatted messages with pasted screenshots inline, slash commands show up in the thread with their output, and the composer formats Markdown as you type. Tick the box below to open Claude shells in Chat by default.',
+          title: 'Databases, next to your sessions',
+          text: `Add a MySQL data source under Databases in the sidebar, browse its schemas and open tables and consoles in the Database view. ${keys.database} switches between Sessions and Database; there, ${keys.inspector} shows the data source’s details and lets you edit them.`,
+          body: <DatabasePicture switchKey={keys.database} />,
+        },
+        {
+          title: 'A SQL console that shows what will run',
+          text: '⌘↵ runs the statement under the cursor, and a bar in the gutter marks it before you press. Select text to run just that, or run the whole script. DELIMITER works, so stored procedures and triggers go in as written.',
+          body: <ConsolePicture />,
+        },
+        {
+          title: 'Edit rows, then Submit',
+          text: 'Double-click a cell to edit it, add and delete rows, paste a range. Changes stay highlighted until Submit sends them in one transaction; Preview SQL shows the exact statements first. Export saves a whole result as CSV, JSON or SQL.',
+          body: <GridPicture />,
+        },
+        {
+          title: 'Manual transactions',
+          text: 'Switch a console to Manual and your statements stay in one open transaction until you Commit or Roll back. A badge shows how long it has been open, and a prod data source asks before it commits.',
+          body: <TransactionPicture />,
+        },
+        {
+          title: 'Claude can use Argus too',
+          text: 'With the Argus MCP server on, Claude sessions can query the data sources you open to agents (Agent access in each data source) and start or check on other sessions. Every new session and every prod write waits for your approval.',
           body: (
             <Stack gap={3}>
-              <ChatPicture />
-              <Checkbox checked={chatDefault} onChange={setChatDefault} label="Open Claude sessions in Chat by default" />
+              <McpPicture />
+              {mcpOn
+                ? <Text as="div" size="small" tone="muted">The Argus MCP server is on. Settings → Argus MCP lists its tools.</Text>
+                : <Checkbox checked={mcpOptIn} onChange={setMcpOptIn} label={MCP_OPT_IN_LABEL} />}
             </Stack>
           ),
-        },
-        {
-          title: 'Session Inspector',
-          text: `A side panel for the session in front of you, with Usage, Git and GitHub cards: plan limits and when they reset, branch and changes, pull requests. Dock it left or right; ${keys.inspector} shows and hides it.`,
-          body: <InspectorPicture toggleKey={keys.inspector} />,
-        },
-        {
-          title: 'Your session’s pull requests',
-          text: 'The GitHub card lists every pull request the session opened or pushed to. A dot tracks CI and opens the checks, +N −M opens the PR’s diff, Mark ready takes a draft out of draft, and the … menu has the rest.',
-          body: <PullRequestsPicture />,
-        },
-        {
-          title: 'Find in Files, highlighted everywhere',
-          text: `Press ${keys.findInFiles} in the explorer to search the whole folder with ripgrep — match case, whole word, regex, include and exclude globs. One Shiki highlighter now colours the editor, Chat and diffs alike.`,
-          body: <FindPicture />,
-        },
-        {
-          title: 'An icon for every macOS style',
-          text: 'The Argus icon is now a layered macOS icon, so it follows the icon style you pick in System Settings → Appearance: Default, Dark with the amber glyph, Tinted and Clear.',
-          body: <AppIconPicture />,
         },
       ];
 
   const last = step === steps.length - 1;
-  // The box starts unticked and only ever turns Chat on; Done, Skip and Esc all
-  // honour a tick, since ticking it is an explicit choice.
-  const whatsNewResult = (): IntroResult => (flow === 'whatsNew' && chatDefault ? { defaultSessionView: 'chat' } : {});
+  // The box starts unticked and only ever turns the server on; Done, Skip and
+  // Esc all honour a tick, since ticking it is an explicit choice.
+  const whatsNewResult = (): IntroResult => (flow === 'whatsNew' && mcpOptIn && !mcpOn ? { mcpServerEnabled: true } : {});
   const finish = () => {
     if (flow === 'welcome') {
       onDone({ defaults: makeDefault ? settingsFor(kind) : undefined, openCreate: true });
@@ -169,7 +167,7 @@ export function IntroSheet({
   );
 }
 
-/** The tallest What's new slide (Chat: screenshot + checkbox), given to every one of them. */
+/** The tallest What's new slide (Claude can use Argus: picture + checkbox), given to every one of them. */
 const WHATS_NEW_BODY_HEIGHT = scaledPx(292);
 
 // ── Pictures: small, token-coloured sketches of the real UI ─────────────────
@@ -258,279 +256,266 @@ function FirstShellPicture() {
   );
 }
 
-// ── What's new ──────────────────────────────────────────────────────────────
-
-/** A real Focus screenshot (dark theme, 2x). */
-function ChatPicture() {
-  return (
-    <img
-      src={chatViewShot}
-      alt="A Claude session in Focus with the Chat view on: a short exchange and the composer"
-      style={{ display: 'block', width: '100%', height: 'auto', border: '1px solid var(--line-2)', borderRadius: 'var(--r-3)' }}
-    />
-  );
-}
-
-// Sketches of the Session Inspector, its GitHub card and Find in Files. They
-// borrow the real components' tokens (meter colours, CI dots, +N −M, match
-// highlight), so they follow the theme like the UI they stand for.
+// ── What's new: the Database view ───────────────────────────────────────────
+// Sketches borrow the real view's tokens (prod red, the statement tint and
+// gutter bar, the grid's edit colours), so they follow the theme like the UI.
 
 const tiny = { fontSize: 'var(--t-tiny)' } as const;
 const mono = { fontFamily: 'var(--font-mono)' } as const;
+const panel = { background: 'var(--bg-0)', border: '1px solid var(--line-2)', borderRadius: 'var(--r-2)' } as const;
 
-/** A collapsible inspector section, drawn open. */
-function PanelCard({ icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
-  return (
-    <div style={{ background: 'var(--bg-0)', border: '1px solid var(--line-2)', borderRadius: 'var(--r-2)' }}>
-      <Row gap={1.5} style={{ padding: 'var(--s-1-5) var(--s-2)', borderBottom: '1px solid var(--line-2)', fontSize: 'var(--t-xs)', fontWeight: 500, color: 'var(--fg-0)' }}>
-        <Icon icon={ChevronDown} size="sm" strokeWidth={2} color="var(--fg-2)" />
-        <Icon icon={icon} size="sm" color="var(--fg-2)" />
-        {title}
-      </Row>
-      <Stack gap={2} style={{ padding: 'var(--s-2) var(--s-2)' }}>{children}</Stack>
-    </div>
-  );
-}
-
-/** Usage meter as D3 lays it out: label · % left, reset right, bar below. */
-function MiniMeter({ label, pct, aside }: { label: string; pct: number; aside: string }) {
-  return (
-    <Stack gap={1} style={tiny}>
-      <Row align="stretch" justify="between" gap={1.5}>
-        <span>
-          <Text tone="default" weight={500}>{label}</Text>
-          <Text tone="faint"> · </Text>
-          <Text weight={600} style={{ color: 'var(--fg-0)' }}>{pct}%</Text>
-        </span>
-        <Text tone="muted">{aside}</Text>
-      </Row>
-      <div style={{ height: scaledPx(4), borderRadius: 'var(--r-1)', background: 'var(--bg-3)', overflow: 'hidden' }}>
-        <div style={{ width: `${pct}%`, height: '100%', background: 'var(--ok)' }} />
-      </div>
-    </Stack>
-  );
-}
-
-function CiDot({ ci }: { ci: 'success' | 'pending' | 'failure' }) {
-  return <span className="argus-pr-ci" data-ci={ci} />;
-}
-
-function Lines({ add, del }: { add: string; del: string }) {
-  return (
-    <Row as="span" gap={1} style={{ ...mono, fontWeight: 500 }}>
-      <span style={{ color: 'var(--ok)' }}>+{add}</span>
-      <Text tone="danger">−{del}</Text>
-      <Icon icon={FileDiff} size="sm" color="var(--fg-3)" />
-    </Row>
-  );
-}
-
-function InspectorPicture({ toggleKey }: { toggleKey: string }) {
-  const bars = [70, 46, 82, 58, 34, 64, 50];
-  return (
-    <div style={frame}>
-      <Stack grow gap={2}>
-        <MiniTabs items={[<><AgentGlyph agent="claude" size={12} /> my-app</>]} />
-        {bars.map((w, i) => (
-          <div key={i} style={{ width: `${w}%`, height: scaledPx(6), borderRadius: 'var(--r-2)', background: 'var(--bg-3)' }} />
-        ))}
-        <Row gap={1.5} style={{ marginTop: 'auto', ...tiny, color: 'var(--fg-2)' }}>
-          <Kbd>{toggleKey}</Kbd> show / hide
-        </Row>
-      </Stack>
-      <Stack gap={2} style={{ width: scaledPx(210), flexShrink: 0, paddingLeft: 'var(--s-3)', borderLeft: '1px solid var(--line-2)' }}>
-        <PanelCard icon={Gauge} title="Usage">
-          <MiniMeter label="Session" pct={43} aside="Resets in 3 hr" />
-          <MiniMeter label="Weekly" pct={18} aside="Resets Mon" />
-        </PanelCard>
-        <PanelCard icon={GitBranch} title="Git">
-          <Row align="stretch" justify="between" style={{ ...tiny, ...mono }}>
-            <span style={{ color: 'var(--fg-0)' }}>feat/chat-view</span>
-            <Text tone="muted">↑2</Text>
-          </Row>
-          <Text as="div" size="caption" tone="muted">3 changed files</Text>
-        </PanelCard>
-        <PanelCard icon={GitPullRequest} title="GitHub">
-          <Row gap={1.5} style={tiny}>
-            <Icon icon={GitPullRequest} size="sm" strokeWidth={2} color="var(--ok)" />
-            <span style={{ flex: 1, color: 'var(--fg-0)' }}>Chat view</span>
-            <CiDot ci="success" />
-          </Row>
-        </PanelCard>
-      </Stack>
-    </div>
-  );
-}
-
-function PrRow({ icon, tone, title, num, add, del, ci, draft, popover }: {
-  icon: LucideIcon;
-  tone: string;
-  title: string;
-  num: number;
-  add: string;
-  del: string;
-  ci: 'success' | 'pending' | 'failure';
-  draft?: boolean;
-  /** Drawn beside the row's CI dot, as if opened from it. */
-  popover?: ReactNode;
+/** A sidebar tree row: chevron, icon, label, indented by depth. */
+function TreeRow({ depth = 0, open, icon, label, prod, on }: {
+  depth?: number; open?: boolean; icon: LucideIcon; label: string; prod?: boolean; on?: boolean;
 }) {
   return (
-    <Row align="start" gap={2} style={{ position: 'relative', padding: 'var(--s-2) var(--s-3)', borderTop: '1px solid var(--line-2)', ...tiny }}>
-      <Icon icon={icon} size="md" strokeWidth={2} color={tone} style={{ flexShrink: 0, marginTop: 'var(--s-px)' }} />
-      <Stack grow gap={1}>
-        <Text size="small" style={{ color: 'var(--fg-0)' }}>{title}</Text>
-        <Row as="span" gap={2} style={{ color: 'var(--fg-3)' }}>
-          <span style={mono}>#{num}</span>
-          <Lines add={add} del={del} />
-        </Row>
-        {draft && (
-          <Row
-            as="span"
-            gap={1}
-            style={{
-              alignSelf: 'flex-start',
-              height: 'var(--ctl-h-sm)', padding: '0 var(--s-2)', border: '1px solid var(--line-2)', borderRadius: 'var(--r-2)', color: 'var(--fg-1)',
-            }}
-          >
-            <Icon icon={GitPullRequestArrow} size="sm" />
-            Mark ready
-          </Row>
-        )}
-      </Stack>
-      <Row as="span" gap={2} style={{ height: scaledPx(16) }}>
-        <CiDot ci={ci} />
-        <Icon icon={MoreHorizontal} size="md" color="var(--fg-3)" />
-      </Row>
-      {popover}
-    </Row>
-  );
-}
-
-function PullRequestsPicture() {
-  return (
-    <div style={{ ...frame, alignItems: 'flex-start', justifyContent: 'center' }}>
-      <div style={{ width: scaledPx(330) }}>
-        <div style={{ background: 'var(--bg-0)', border: '1px solid var(--line-2)', borderRadius: 'var(--r-2)' }}>
-          <Row gap={1.5} style={{ padding: 'var(--s-1-5) var(--s-3)', fontSize: 'var(--t-xs)', fontWeight: 500, color: 'var(--fg-0)' }}>
-            <Icon icon={GitPullRequest} size="sm" color="var(--fg-2)" />
-            GitHub
-            <Text size="caption" tone="faint" style={{ marginLeft: 'auto', fontWeight: 400 }}>3 pull requests</Text>
-          </Row>
-          <PrRow icon={GitPullRequest} tone="var(--ok)" title="Session Inspector" num={59} add="1.2k" del="88" ci="success" />
-          <PrRow icon={GitPullRequestDraft} tone="var(--fg-3)" title="What’s new for 0.30" num={55} add="412" del="37" ci="pending" draft popover={<ChecksPopover />} />
-          <PrRow icon={GitMerge} tone="var(--pr-merged)" title="Pull request diff" num={58} add="903" del="41" ci="success" />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** The checks popover, opened from the draft's CI dot. */
-function ChecksPopover() {
-  return (
-    <Stack
-      gap={1.5}
-      style={{
-        position: 'absolute', top: 'calc(100% - 6px)', right: 6, width: scaledPx(132), zIndex: 1,
-        padding: 'var(--s-2) var(--s-3)',
-        background: 'var(--bg-2)', borderRadius: 'var(--r-2)', boxShadow: 'var(--shadow-pop)', ...tiny,
-      }}
-    >
-      <span style={{ color: 'var(--fg-0)', fontWeight: 500 }}>Checks</span>
-      {([['pending', 'Pending', 1], ['success', 'Passed', 6]] as const).map(([ci, label, n]) => (
-        <Row as="span" key={ci} gap={1.5} style={{ color: 'var(--fg-1)' }}>
-          <CiDot ci={ci} />
-          <span style={{ flex: 1 }}>{label}</span>
-          <Text mono tone="muted">{n}</Text>
-        </Row>
-      ))}
-    </Stack>
-  );
-}
-
-/** One result line, the match marked as FindInFilesPanel marks it. */
-function Match({ line, before, hit, after, on }: { line: number; before: string; hit: string; after: string; on?: boolean }) {
-  return (
     <Row
-      gap={1.5}
+      gap={1}
       style={{
-        minHeight: scaledPx(20), padding: '0 var(--s-1-5) 0 var(--s-5)', ...mono, fontSize: 'var(--t-tiny)',
-        background: on ? 'var(--bg-3)' : 'transparent', borderLeft: `2px solid ${on ? 'var(--accent)' : 'transparent'}`,
+        minHeight: scaledPx(20), paddingLeft: `calc(${depth} * var(--s-3) + var(--s-1))`, ...tiny,
+        color: on ? 'var(--fg-0)' : 'var(--fg-1)', background: on ? 'var(--bg-3)' : 'transparent',
+        boxShadow: prod ? 'inset 2px 0 0 var(--danger)' : undefined,
       }}
     >
-      <Text tone="faint" style={{ minWidth: '3ch', textAlign: 'right' }}>{line}</Text>
-      <span style={{ color: 'var(--fg-1)', whiteSpace: 'pre', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {before}
-        <mark style={{ background: 'var(--accent-bg)', color: 'var(--accent)', outline: '1px solid var(--accent-edge)', borderRadius: 'var(--r-1)' }}>{hit}</mark>
-        {after}
-      </span>
+      {open === undefined
+        ? <span style={{ width: scaledPx(12) }} />
+        : <Icon icon={open ? ChevronDown : ChevronRight} size="sm" color="var(--fg-3)" />}
+      <Icon icon={icon} size="sm" color={prod ? 'var(--danger)' : 'var(--fg-2)'} />
+      <span style={{ whiteSpace: 'nowrap' }}>{label}</span>
     </Row>
   );
 }
 
-function FindPicture() {
+/** The title bar's Sessions | Database switch. */
+function SurfaceSwitchSketch({ count }: { count: number }) {
+  const seg = (label: ReactNode, on: boolean) => (
+    <span style={{
+      padding: '0 var(--s-2)', borderRadius: 'var(--r-1)', lineHeight: 1.8,
+      background: on ? 'var(--bg-0)' : 'transparent', color: on ? 'var(--fg-0)' : 'var(--fg-2)',
+      boxShadow: on ? '0 1px 2px rgba(0,0,0,.12)' : undefined,
+    }}
+    >
+      {label}
+    </span>
+  );
+  return (
+    <Row as="span" gap={0.5} style={{ alignSelf: 'center', padding: 'var(--s-0-5)', background: 'var(--bg-3)', borderRadius: 'var(--r-2)', ...tiny }}>
+      {seg('Sessions', false)}
+      {seg(<>Database <Text tone="muted">{count}</Text></>, true)}
+    </Row>
+  );
+}
+
+function DatabasePicture({ switchKey }: { switchKey: string }) {
+  const rows = [['1042', 'paid', '84.00'], ['1043', 'sent', '19.90'], ['1044', 'paid', '240.00'], ['1045', 'refunded', '12.50']];
   return (
     <div style={{ ...frame, padding: 0, gap: 0, overflow: 'hidden' }}>
-      <Stack style={{ width: scaledPx(236), flexShrink: 0, borderRight: '1px solid var(--line-2)' }}>
-        <Stack gap={1.5} style={{ padding: 'var(--s-2)', borderBottom: '1px solid var(--line-2)' }}>
-          <Text mono size="caption" tone="faint" style={{ letterSpacing: 'var(--tracking-eye)' }}>Find in files</Text>
-          <Row gap={1} style={{ height: 'var(--ctl-h-sm)', padding: '0 var(--s-1-5)', background: 'var(--bg-0)', border: '1px solid var(--line-2)', borderRadius: 'var(--r-1)' }}>
-            <Icon icon={Search} size="sm" color="var(--fg-3)" />
-            <Text mono size="small" style={{ flex: 1, color: 'var(--fg-0)' }}>useSocket</Text>
-            {[CaseSensitive, WholeWord, Regex].map((g, i) => <Icon key={i} icon={g} size="sm" color="var(--fg-3)" />)}
-          </Row>
-          <Text mono size="caption" tone="faint">5 results in 2 files</Text>
-        </Stack>
-        <Row gap={1.5} style={{ minHeight: scaledPx(20), padding: '0 var(--s-2) 0 var(--s-1-5)', ...mono, fontSize: 'var(--t-tiny)' }}>
-          <Icon icon={ChevronDown} size="sm" color="var(--fg-3)" />
-          <span style={{ color: 'var(--fg-0)' }}>useSessions.ts</span>
-          <Text tone="faint" style={{ flex: 1 }}>hooks</Text>
-          <Text tone="muted" style={{ background: 'var(--bg-3)', borderRadius: 'var(--r-1)', padding: '0 var(--s-1-5)' }}>3</Text>
-        </Row>
-        <Match line={2} before="import { " hit="useSocket" after=" } from" />
-        <Match line={14} before="const s = " hit="useSocket" after="();" on />
-        <Match line={41} before="// " hit="useSocket" after=" reconnects" />
+      <Stack gap={0.5} style={{ width: scaledPx(168), flexShrink: 0, padding: 'var(--s-2) 0', borderRight: '1px solid var(--line-2)' }}>
+        <Text mono size="caption" tone="faint" style={{ padding: '0 var(--s-2) var(--s-1)', letterSpacing: 'var(--tracking-eye)' }}>Databases</Text>
+        <TreeRow open icon={Database} label="orders-test" />
+        <TreeRow depth={1} open icon={Database} label="shop" />
+        <TreeRow depth={2} icon={Table2} label="orders" on />
+        <TreeRow depth={2} icon={Table2} label="customers" />
+        <TreeRow open={false} icon={Database} label="orders-prod" prod />
       </Stack>
-      <Stack grow gap={1} style={{ padding: 'var(--s-3) var(--s-1)', background: 'var(--bg-0)' }}>
-        <CodeLine n={13}><Tok kind="kw">export function</Tok> <Tok kind="fn">useSessions</Tok><Tok kind="pn">() {'{'}</Tok></CodeLine>
-        <CodeLine n={14}>{'\u00a0\u00a0'}<Tok kind="kw">const</Tok> s <Tok kind="pn">=</Tok> <Tok kind="fn">useSocket</Tok><Tok kind="pn">();</Tok></CodeLine>
-        <CodeLine n={15}>{'\u00a0\u00a0'}<Tok kind="cm">{'// one highlighter, every view'}</Tok></CodeLine>
-        <CodeLine n={16}>{'\u00a0\u00a0'}<Tok kind="kw">return</Tok> s<Tok kind="pn">.</Tok><Tok kind="fn">list</Tok><Tok kind="pn">(</Tok><Tok kind="str">{"'sessions'"}</Tok><Tok kind="pn">,</Tok> <Tok kind="num">50</Tok><Tok kind="pn">);</Tok></CodeLine>
-        <Text as="div" mono size="caption" tone="faint" style={{ margin: 'var(--s-2) var(--s-2) 0', paddingTop: 'var(--s-2)', borderTop: '1px solid var(--line-2)' }}>diff</Text>
-        <div style={{ background: 'var(--diff-del)' }}>
-          <CodeLine n="−"><Tok kind="kw">const</Tok> limit <Tok kind="pn">=</Tok> <Tok kind="num">20</Tok><Tok kind="pn">;</Tok></CodeLine>
-        </div>
-        <div style={{ background: 'var(--diff-add)' }}>
-          <CodeLine n="+"><Tok kind="kw">const</Tok> limit <Tok kind="pn">=</Tok> <Tok kind="num">50</Tok><Tok kind="pn">;</Tok></CodeLine>
+      <Stack grow gap={2} style={{ padding: 'var(--s-2) var(--s-3)', minWidth: 0 }}>
+        <Row gap={2}>
+          <SurfaceSwitchSketch count={2} />
+          <Row as="span" gap={1} style={{ marginLeft: 'auto', ...tiny, color: 'var(--fg-2)' }}><Kbd>{switchKey}</Kbd></Row>
+        </Row>
+        <MiniTabs items={[<><Icon icon={Table2} size="sm" /> orders</>, 'console 1']} />
+        <div style={{ ...panel, overflow: 'hidden' }}>
+          <MiniGrid head={['id', 'status', 'total']} rows={rows.map((r) => r.map((v) => ({ v })))} />
         </div>
       </Stack>
     </div>
   );
 }
 
-/**
- * The app icon in four macOS styles, exported from electron/assets/Argus.icon
- * with Icon Composer's ictool (144px WebP) — the system's own renderings,
- * so they keep their colours whatever theme Argus uses.
- */
-const ICON_STYLES = [
-  { label: 'Default', src: appIconDefault },
-  { label: 'Dark', src: appIconDark },
-  { label: 'Tinted', src: appIconTinted },
-  { label: 'Clear', src: appIconClear },
-];
+interface GridCell { v: string; edit?: 'modified' | 'added' | 'deleted' }
 
-function AppIconPicture() {
+/** A results grid: header row, gutter numbers, cells tinted the way ResultGrid tints edits. */
+function MiniGrid({ head, rows }: { head: string[]; rows: GridCell[][] }) {
+  const cellBg = (e?: GridCell['edit']) => (e === 'modified' ? 'var(--info-bg)' : e === 'added' ? 'var(--diff-add)' : 'transparent');
+  const cols = `${scaledPx(22)} repeat(${head.length}, 1fr)`;
+  const cell = { padding: '0 var(--s-1-5)', minHeight: scaledPx(19), display: 'flex', alignItems: 'center', borderLeft: '1px solid var(--line-2)' } as const;
   return (
-    <Centered>
-      <Row align="stretch" gap={6}>
-        {ICON_STYLES.map(({ label, src }) => (
-          <Stack key={label} align="center" gap={2}>
-            <img src={src} alt={`Argus icon, ${label} style`} style={{ width: scaledPx(72), height: scaledPx(72) }} />
-            <Text size="small" tone="default">{label}</Text>
-          </Stack>
-        ))}
+    <div style={{ display: 'grid', gridTemplateColumns: cols, ...mono, ...tiny }}>
+      <span style={{ ...cell, borderLeft: 0, background: 'var(--bg-2)' }} />
+      {head.map((h) => <span key={h} style={{ ...cell, background: 'var(--bg-2)', color: 'var(--fg-0)', fontWeight: 500 }}>{h}</span>)}
+      {rows.map((r, i) => (
+        <Row key={i} as="span" style={{ display: 'contents' }}>
+          <span style={{ ...cell, borderLeft: 0, borderTop: '1px solid var(--line-2)', justifyContent: 'flex-end', color: 'var(--fg-3)' }}>{r[0]?.edit === 'added' ? '+' : i + 1}</span>
+          {r.map((c, j) => (
+            <span
+              key={j}
+              style={{
+                ...cell, borderTop: '1px solid var(--line-2)', background: cellBg(c.edit),
+                color: c.edit === 'deleted' ? 'var(--fg-3)' : 'var(--fg-1)', textDecoration: c.edit === 'deleted' ? 'line-through' : undefined,
+              }}
+            >
+              {c.v}
+            </span>
+          ))}
+        </Row>
+      ))}
+    </div>
+  );
+}
+
+/** One line of sketch SQL, coloured like the editor: keywords, strings, numbers, punctuation. */
+const SQL_KEYWORDS = new Set(['SELECT', 'FROM', 'WHERE', 'UPDATE', 'SET', 'DELETE', 'DELIMITER', 'CREATE', 'PROCEDURE', 'IN', 'INT', 'BEGIN', 'END']);
+function sql(line: string): ReactNode[] {
+  return (line.match(/'[^']*'|\d+(?:\.\d+)?|[A-Za-z_]+|[,;()=<>/-]+|\s+|./g) ?? []).map((t, i) => {
+    if (SQL_KEYWORDS.has(t)) return <Tok key={i} kind="kw">{t}</Tok>;
+    if (t.startsWith("'")) return <Tok key={i} kind="str">{t}</Tok>;
+    if (/^\d/.test(t)) return <Tok key={i} kind="num">{t}</Tok>;
+    if (/^[,;()=<>/-]+$/.test(t)) return <Tok key={i} kind="pn">{t}</Tok>;
+    if (/^\s+$/.test(t)) return t.replace(/ /g, '\u00a0');
+    return t;
+  });
+}
+
+/** A console line; `stmt` tints it as the statement ⌘↵ would run, gutter bar included. */
+function SqlLine({ n, stmt, children }: { n: number; stmt?: boolean; children?: ReactNode }) {
+  return (
+    <div style={{ background: stmt ? 'var(--accent-bg)' : 'transparent', boxShadow: stmt ? 'inset 2px 0 0 var(--accent)' : undefined }}>
+      <CodeLine n={n}>{children ?? '\u00a0'}</CodeLine>
+    </div>
+  );
+}
+
+function ConsolePicture() {
+  return (
+    <div style={{ ...frame, flexDirection: 'column', padding: 0, gap: 0, overflow: 'hidden' }}>
+      <Row gap={2} style={{ padding: 'var(--s-1-5) var(--s-3)', borderBottom: '1px solid var(--line-2)', ...tiny, color: 'var(--fg-2)' }}>
+        <Icon icon={Play} size="sm" color="var(--accent)" />
+        <Text size="caption" tone="default">Run statement</Text>
+        <Kbd>⌘↵</Kbd>
+        <Text size="caption" tone="faint" style={{ marginLeft: 'auto' }}>orders-test · shop</Text>
       </Row>
-    </Centered>
+      <Stack gap={0.5} style={{ padding: 'var(--s-2) var(--s-1)', background: 'var(--bg-0)' }}>
+        <SqlLine n={1}>{sql('SELECT id, status, total FROM orders')}</SqlLine>
+        <SqlLine n={2}>{sql("  WHERE status = 'refunded';")}</SqlLine>
+        <SqlLine n={3} />
+        <SqlLine n={4} stmt>{sql("UPDATE orders SET status = 'sent'")}</SqlLine>
+        <SqlLine n={5} stmt>{sql('  WHERE id = 1043;')}</SqlLine>
+        <SqlLine n={6} />
+        <SqlLine n={7}>{sql('DELIMITER //')}</SqlLine>
+        <SqlLine n={8}>{sql('CREATE PROCEDURE refund(IN oid INT) BEGIN … END //')}</SqlLine>
+      </Stack>
+      <Row gap={2} style={{ padding: 'var(--s-1-5) var(--s-3)', borderTop: '1px solid var(--line-2)', ...tiny, color: 'var(--fg-2)' }}>
+        <span style={{ color: 'var(--ok)' }}>✓</span>
+        <span>1 row changed · 12 ms</span>
+      </Row>
+    </div>
+  );
+}
+
+function GridPicture() {
+  return (
+    <div style={{ ...frame, flexDirection: 'column' }}>
+      <div style={{ ...panel, overflow: 'hidden' }}>
+        <MiniGrid
+          head={['id', 'status', 'total']}
+          rows={[
+            [{ v: '1042' }, { v: 'paid' }, { v: '84.00' }],
+            [{ v: '1043' }, { v: 'sent', edit: 'modified' }, { v: '19.90' }],
+            [{ v: '1044', edit: 'deleted' }, { v: 'paid', edit: 'deleted' }, { v: '240.00', edit: 'deleted' }],
+            [{ v: '1046', edit: 'added' }, { v: 'paid', edit: 'added' }, { v: '33.00', edit: 'added' }],
+          ]}
+        />
+      </div>
+      <Row gap={2} style={{ marginTop: 'auto' }}>
+        <Text size="caption" tone="muted">3 changes</Text>
+        <span style={{ flex: 1 }} />
+        <Button variant="ghost" size="sm"><Icon icon={Download} size="sm" /> Export…</Button>
+        <Button variant="outline" size="sm">Preview SQL</Button>
+        <Button variant="outline" size="sm">Revert</Button>
+        <Button variant="primary" size="sm">Submit</Button>
+      </Row>
+    </div>
+  );
+}
+
+function TransactionPicture() {
+  return (
+    <div style={{ ...frame, flexDirection: 'column' }}>
+      <Row gap={2} style={{ ...tiny }}>
+        <Row as="span" gap={0.5} style={{ padding: 'var(--s-0-5)', background: 'var(--bg-3)', borderRadius: 'var(--r-2)' }}>
+          <span style={{ padding: '0 var(--s-2)', color: 'var(--fg-2)', lineHeight: 1.8 }}>Auto</span>
+          <span style={{ padding: '0 var(--s-2)', color: 'var(--fg-0)', background: 'var(--bg-0)', borderRadius: 'var(--r-1)', lineHeight: 1.8 }}>Manual</span>
+        </Row>
+        <span style={{
+          padding: '0 var(--s-2)', borderRadius: 'var(--r-2)', lineHeight: 1.8,
+          color: 'var(--warn)', border: '1px solid var(--warn)',
+        }}
+        >
+          Transaction open · 2 min
+        </span>
+        <span style={{ flex: 1 }} />
+        <Button variant="outline" size="sm">Roll back</Button>
+        <Button variant="primary" size="sm">Commit</Button>
+      </Row>
+      <Stack gap={0.5} style={{ ...panel, padding: 'var(--s-2) var(--s-1)' }}>
+        <CodeLine n={1}>{sql("DELETE FROM carts WHERE updated_at < '2026-01-01';")}</CodeLine>
+        <CodeLine n={2}>{sql("UPDATE stock SET qty = qty - 1 WHERE sku = 'A-7';")}</CodeLine>
+      </Stack>
+      <Stack gap={1.5} style={{ alignSelf: 'center', width: scaledPx(300), marginTop: 'auto', ...panel, padding: 'var(--s-2) var(--s-3)', boxShadow: 'var(--shadow-pop)' }}>
+        <Text size="small" weight={600} style={{ color: 'var(--fg-0)' }}>Commit on orders-prod?</Text>
+        <Text size="caption" tone="muted">2 statements in this transaction will be saved.</Text>
+        <Row gap={2} justify="end">
+          <Button variant="outline" size="sm">Cancel</Button>
+          <Button variant="danger" size="sm">Commit</Button>
+        </Row>
+      </Stack>
+    </div>
+  );
+}
+
+/** A message in the sketched Claude conversation. */
+function Said({ who, children }: { who: 'you' | 'claude'; children: ReactNode }) {
+  const you = who === 'you';
+  return (
+    <div style={{
+      alignSelf: you ? 'flex-end' : 'flex-start', maxWidth: '88%', padding: 'var(--s-1-5) var(--s-2)', borderRadius: 'var(--r-2)', ...tiny,
+      background: you ? 'var(--bg-3)' : 'transparent', color: 'var(--fg-1)',
+    }}
+    >
+      {children}
+    </div>
+  );
+}
+
+function ToolChip({ name, target }: { name: string; target: string }) {
+  return (
+    <Row as="span" gap={1} style={{ alignSelf: 'flex-start', padding: '0 var(--s-1-5)', border: '1px solid var(--line-2)', borderRadius: 'var(--r-1)', ...mono, ...tiny, color: 'var(--fg-2)' }}>
+      <Icon icon={Plug} size="sm" color="var(--accent)" />
+      <span style={{ color: 'var(--fg-0)' }}>argus · {name}</span>
+      <span>{target}</span>
+    </Row>
+  );
+}
+
+function McpPicture() {
+  return (
+    <div style={{ ...frame, minHeight: scaledPx(200) }}>
+      <Stack grow gap={1.5} style={{ minWidth: 0 }}>
+        <Row gap={1.5} style={{ ...tiny, color: 'var(--fg-2)' }}><AgentGlyph agent="claude" size={12} /> my-app</Row>
+        <Said who="you">How many orders were refunded this week?</Said>
+        <ToolChip name="db_query" target="orders-test" />
+        <Said who="claude">14 orders, 1,204.50 in total. Most came from one customer.</Said>
+        <Said who="you">Start a session to fix the failing refund test.</Said>
+        <ToolChip name="start_session" target="api" />
+      </Stack>
+      <Stack gap={1.5} style={{ width: scaledPx(196), flexShrink: 0, alignSelf: 'flex-end', ...panel, padding: 'var(--s-2) var(--s-3)', boxShadow: 'var(--shadow-pop)', ...tiny }}>
+        <Text size="caption" weight={600} style={{ color: 'var(--fg-0)' }}>Start a session?</Text>
+        <Text size="caption" tone="muted">my-app asks to start Claude in ~/dev/api: “Fix the failing refund test”.</Text>
+        <Row gap={2} justify="end">
+          <Button variant="outline" size="sm">Deny</Button>
+          <Button variant="primary" size="sm">Start</Button>
+        </Row>
+      </Stack>
+    </div>
   );
 }

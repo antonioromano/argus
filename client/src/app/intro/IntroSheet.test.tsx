@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { IntroSheet } from './IntroSheet.js';
+import { IntroSheet, MCP_OPT_IN_LABEL } from './IntroSheet.js';
 import type { IntroFlow } from './intro.js';
 
 let c: HTMLDivElement;
@@ -26,37 +26,38 @@ const button = (label: string) => {
 };
 const tab = (label: string) => [...document.querySelectorAll('[role="radio"]')].find((x) => x.textContent?.startsWith(label)) as HTMLButtonElement;
 
-const chatBox = () => {
+const mcpBox = () => {
   const box = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')].find((b) => {
     const id = b.getAttribute('aria-labelledby');
-    return id && document.getElementById(id)?.textContent?.includes('Open Claude sessions in Chat by default');
+    return id && document.getElementById(id)?.textContent?.includes(MCP_OPT_IN_LABEL);
   });
-  if (!box) throw new Error('no Chat by default checkbox');
+  if (!box) throw new Error('no MCP checkbox');
   return box;
 };
 const title = () => document.body.textContent ?? '';
 const next = (n = 1) => { for (let i = 0; i < n; i++) act(() => button('Next').click()); };
 
 describe('IntroSheet — What’s new', () => {
-  it('walks the five release slides, without the terminal step or beta opt-ins', () => {
+  it('walks the five database and MCP slides, without the terminal step', () => {
     render('whatsNew');
-    expect(title()).toContain('Chat view for Claude sessions');
-    expect(document.querySelector('img[alt^="A Claude session in Focus"]')).toBeTruthy();
+    expect(title()).toContain('Databases, next to your sessions');
+    expect(title()).toContain('⌘⇧D switches between Sessions and Database');
+    expect(title()).toContain('⌘I shows the data source’s details');
     expect(document.querySelector('[aria-label="Step 1 of 5"]')).toBeTruthy();
-    expect(chatBox().getAttribute('aria-checked')).toBe('false');
     next();
-    expect(title()).toContain('Session Inspector');
-    expect(title()).toContain('⌘I');
+    expect(title()).toContain('A SQL console that shows what will run');
+    expect(title()).toContain('DELIMITER');
     next();
-    expect(title()).toContain('Your session’s pull requests');
-    expect(title()).toContain('Mark ready');
+    expect(title()).toContain('Edit rows, then Submit');
+    expect(title()).toContain('Preview SQL');
     next();
-    expect(title()).toContain('Find in Files, highlighted everywhere');
+    expect(title()).toContain('Manual transactions');
+    expect(title()).toContain('Transaction open');
     next();
-    expect(title()).toContain('An icon for every macOS style');
-    for (const style of ['Default', 'Dark', 'Tinted', 'Clear']) expect(document.querySelector(`img[alt="Argus icon, ${style} style"]`)).toBeTruthy();
+    expect(title()).toContain('Claude can use Argus too');
+    expect(title()).toContain('db_query');
+    expect(mcpBox().getAttribute('aria-checked')).toBe('false');
     expect(document.querySelector('[aria-label="Step 5 of 5"]')).toBeTruthy();
-    expect(document.querySelector('[role="checkbox"]')).toBeNull();
     expect(title()).not.toContain('Pick your terminal');
     expect(() => button('Next')).toThrow();
   });
@@ -75,37 +76,39 @@ describe('IntroSheet — What’s new', () => {
 describe('IntroSheet — shortcut labels', () => {
   it('shows the shortcuts as the user has them bound', () => {
     act(() => root.render(
-      <IntroSheet flow="whatsNew" version="0.30.0" config={null} keys={{ inspector: '⌘⇧I', findInFiles: '⌥⌘F' }} onDone={vi.fn()} />,
+      <IntroSheet flow="whatsNew" version="0.38.2" config={null} keys={{ inspector: '⌘⇧I', database: '⌥⌘D' }} onDone={vi.fn()} />,
     ));
-    next();
-    expect(title()).toContain('⌘⇧I shows and hides it');
-    expect(title()).not.toContain('⌘I shows');
-    next(2);
-    expect(title()).toContain('Press ⌥⌘F in the explorer');
+    expect(title()).toContain('⌥⌘D switches between Sessions and Database');
+    expect(title()).toContain('⌘⇧I shows the data source’s details');
   });
 });
 
-describe('IntroSheet — Chat by default', () => {
-  it('Done with the box ticked turns on Chat by default', () => {
+describe('IntroSheet — Argus MCP opt-in', () => {
+  it('Done with the box ticked turns the MCP server on', () => {
     const onDone = render('whatsNew');
-    act(() => chatBox().click());
     next(4);
+    act(() => mcpBox().click());
     act(() => button('Done').click());
-    expect(onDone).toHaveBeenCalledWith({ defaultSessionView: 'chat' });
+    expect(onDone).toHaveBeenCalledWith({ mcpServerEnabled: true });
   });
 
   it('Skip with the box ticked turns it on too', () => {
     const onDone = render('whatsNew');
-    act(() => chatBox().click());
+    next(4);
+    act(() => mcpBox().click());
     act(() => button('Skip').click());
-    expect(onDone).toHaveBeenCalledWith({ defaultSessionView: 'chat' });
+    expect(onDone).toHaveBeenCalledWith({ mcpServerEnabled: true });
   });
 
-  it('starts unticked and saves nothing when left alone', () => {
-    const onDone = render('whatsNew');
-    expect(chatBox().getAttribute('aria-checked')).toBe('false');
-    expect(chatBox().getAttribute('aria-disabled')).toBeNull();
-    act(() => button('Skip').click());
+  it('shows no checkbox when the server is already on', () => {
+    const onDone = vi.fn();
+    act(() => root.render(
+      <IntroSheet flow="whatsNew" version="0.38.2" config={{ defaultRunMode: 'persistent', defaultTerminalEngine: 'web', mcpServerEnabled: true }} onDone={onDone} />,
+    ));
+    next(4);
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    expect(title()).toContain('The Argus MCP server is on');
+    act(() => button('Done').click());
     expect(onDone).toHaveBeenCalledWith({});
   });
 });

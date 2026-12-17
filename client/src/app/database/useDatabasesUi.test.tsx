@@ -218,6 +218,24 @@ describe('useDatabasesUi', () => {
     expect(mocks.test).toHaveBeenCalledTimes(2);
   });
 
+  it('showActiveSource (⌘I) opens the active tab’s data source sheet, only on the Database view', async () => {
+    mocks.list.mockResolvedValue([view('a'), view('b')]);
+    mocks.workspace.mockResolvedValue(ws([tab('t1', 'a'), tab('t2', 'b')], ['a', 'b']));
+    await mount();
+    expect(ui().showActiveSource).toBeNull();
+    act(() => ui().surface.showDatabase('t2'));
+    expect(ui().showActiveSource).not.toBeNull();
+    await act(async () => { ui().showActiveSource!(); });
+    await flush();
+    expect(document.body.textContent).toContain('Edit data source');
+    expect((sheetProps.cur as unknown as { initial?: DataSourceView }).initial?.id).toBe('b');
+  });
+
+  it('showActiveSource is null while the beta is off', async () => {
+    await mount(false);
+    expect(ui().showActiveSource).toBeNull();
+  });
+
   it('closing the active tab moves to the next one; closing the last returns to Sessions', async () => {
     mocks.list.mockResolvedValue([view('a')]);
     mocks.workspace.mockResolvedValue(ws([tab('t1'), tab('t2')], ['a']));

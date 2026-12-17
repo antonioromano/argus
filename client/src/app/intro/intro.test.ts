@@ -18,9 +18,9 @@ describe('introToShow', () => {
   });
 
   it('re-shows What’s new to a user who finished an earlier intro', () => {
-    expect(CURRENT_INTRO_ID).toBe('release-0.30');
-    expect(introToShow({ introSeen: 'beta-features', quickActionPromptedAt: '0.27.0' }, '0.30.0')).toBe('whatsNew');
-    expect(introToShow({ introSeen: 'chat-view', quickActionPromptedAt: '0.27.0' }, '0.30.0')).toBe('whatsNew');
+    expect(CURRENT_INTRO_ID).toBe('release-0.38');
+    expect(introToShow({ introSeen: 'release-0.30', quickActionPromptedAt: '0.27.0' }, '0.38.2')).toBe('whatsNew');
+    expect(introToShow({ introSeen: 'chat-view', quickActionPromptedAt: '0.27.0' }, '0.38.2')).toBe('whatsNew');
   });
 
   it('still welcomes a brand-new user rather than showing What’s new', () => {
@@ -33,21 +33,34 @@ describe('introToShow', () => {
 });
 
 describe('introConfigPatch', () => {
+  const seen = CURRENT_INTRO_ID;
+
   it('stamps the intro as seen and keeps an existing quick-action stamp', () => {
-    expect(introConfigPatch({}, '0.22.0', '0.30.0')).toEqual({ introSeen: CURRENT_INTRO_ID });
+    expect(introConfigPatch({}, '0.22.0', '0.38.2', seen)).toEqual({ introSeen: CURRENT_INTRO_ID });
   });
 
   it('stamps the quick-action prompt for a user who never had it', () => {
-    expect(introConfigPatch({}, '', '0.30.0')).toEqual({ introSeen: CURRENT_INTRO_ID, quickActionPromptedAt: '0.30.0' });
+    expect(introConfigPatch({}, '', '0.38.2', seen)).toEqual({ introSeen: CURRENT_INTRO_ID, quickActionPromptedAt: '0.38.2' });
   });
 
-  it('saves Chat by default in the same patch as introSeen', () => {
-    expect(introConfigPatch({ defaultSessionView: 'chat' }, '0.22.0', '0.30.0'))
-      .toEqual({ introSeen: CURRENT_INTRO_ID, defaultSessionView: 'chat' });
+  it('turns Databases on the first time this intro closes', () => {
+    expect(introConfigPatch({}, '0.22.0', '0.38.2', 'release-0.30'))
+      .toEqual({ introSeen: CURRENT_INTRO_ID, betaDatabase: true });
+    expect(introConfigPatch({}, '', '0.38.2', ''))
+      .toEqual({ introSeen: CURRENT_INTRO_ID, quickActionPromptedAt: '0.38.2', betaDatabase: true });
+  });
+
+  it('leaves Databases alone when the intro is reopened from Help', () => {
+    expect(introConfigPatch({}, '0.22.0', '0.38.2', seen)).not.toHaveProperty('betaDatabase');
+  });
+
+  it('saves the MCP opt-in in the same patch as introSeen', () => {
+    expect(introConfigPatch({ mcpServerEnabled: true }, '0.22.0', '0.38.2', seen))
+      .toEqual({ introSeen: CURRENT_INTRO_ID, mcpServerEnabled: true });
   });
 
   it('saves the Welcome terminal defaults', () => {
-    expect(introConfigPatch({ defaults: { runMode: 'direct', terminalEngine: 'web' } }, '0.22.0', '0.30.0'))
+    expect(introConfigPatch({ defaults: { runMode: 'direct', terminalEngine: 'web' } }, '0.22.0', '0.38.2', seen))
       .toEqual({ introSeen: CURRENT_INTRO_ID, defaultRunMode: 'direct', defaultTerminalEngine: 'web' });
   });
 });

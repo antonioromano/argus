@@ -45,6 +45,11 @@ export interface DatabasesUi {
   switcher: ReactNode | null;
   /** Beta on and a tab open: ⌘⇧D and its palette command can act. */
   available: boolean;
+  /**
+   * While the Database view shows a tab: opens its data source's sheet (details + edit).
+   * ⌘I calls it there instead of toggling the Session Inspector. Null elsewhere.
+   */
+  showActiveSource: (() => void) | null;
   /** The window's console transaction states; null while the beta is off. */
   txRegistry: DbTxRegistry | null;
   /**
@@ -106,7 +111,7 @@ const discardedMessage = (n: number): string =>
 export function useDatabasesUi(
   enabled: boolean,
   socket: Socket<ServerToClientEvents, ClientToServerEvents>,
-  options: { shortcut?: string; windowId?: string; mcpServerEnabled?: boolean } = {},
+  options: { shortcut?: string; windowId?: string; mcpServerEnabled?: boolean; onEnableMcp?: () => void } = {},
 ): DatabasesUi {
   const windowId = options.windowId ?? myWindowId;
   const db = useDataSources(enabled, socket);
@@ -591,7 +596,7 @@ export function useDatabasesUi(
   const orphaned = onDatabase && !activeDs && !listsLoading && (listsError === null || listsError === undefined);
   useEffect(() => { if (orphaned) showSessions(); }, [orphaned, showSessions]);
 
-  if (!enabled) return { section: null, overlays: null, surface, databaseView: null, switcher: null, available: false, confirmDiscardAll, txRegistry: null };
+  if (!enabled) return { section: null, overlays: null, surface, databaseView: null, switcher: null, available: false, showActiveSource: null, confirmDiscardAll, txRegistry: null };
 
   const section = (
     <DatabasesSection
@@ -689,6 +694,7 @@ export function useDatabasesUi(
           initial={sheet.initial}
           autoTest={sheet.autoTest}
           mcpServerEnabled={options.mcpServerEnabled === true}
+          onEnableMcp={options.onEnableMcp}
           create={create}
           update={updateSource}
           onClose={() => setSheet(null)}
@@ -760,7 +766,9 @@ export function useDatabasesUi(
     </>
   );
 
-  return { section, overlays, surface, databaseView, switcher, available: tabs.length > 0, confirmDiscardAll, txRegistry };
+  const showActiveSource = activeDs ? () => openEdit(activeDs) : null;
+
+  return { section, overlays, surface, databaseView, switcher, available: tabs.length > 0, showActiveSource, confirmDiscardAll, txRegistry };
 }
 
 /** The beta-off question when console transactions are open (I3), with the grid changes lost too, if any. */

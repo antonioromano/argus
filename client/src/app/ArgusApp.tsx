@@ -302,10 +302,18 @@ function DesktopInner() {
   const templatesEnabled = isBetaEnabled(config, 'betaSessionTemplates');
   // Resolved keyboard shortcuts (registry defaults + user overrides from config).
   const shortcuts = useShortcuts(config?.keyboardShortcuts, config);
+  // Agent access's "Turn on" in the data source sheet.
+  const enableMcp = useCallback(() => {
+    updateConfig({ mcpServerEnabled: true }).then(
+      () => pushToast('Argus MCP server on. Claude sessions get it when they start or restart.', 'ok'),
+      (e: unknown) => toastError(e, 'Couldn’t turn on the Argus MCP server'),
+    );
+  }, [updateConfig]);
   // Beta F14: fetches nothing, renders nothing and registers no command while off.
   const databases = useDatabasesUi(isBetaEnabled(config, 'betaDatabase'), socket, {
     shortcut: formatCombo(shortcuts.resolved['toggle-database']),
     mcpServerEnabled: config?.mcpServerEnabled === true,
+    onEnableMcp: enableMcp,
   });
   // Turning the Databases beta off (Settings, the palette, Reset all) drops its pending grid
   // changes: it asks first. Cancel aborts the whole save (null: nothing was written).
@@ -315,6 +323,10 @@ function DesktopInner() {
   const { showSessions, toggle: toggleDatabase } = databases.surface;
   const databaseShown = databases.surface.surface === 'database';
   const databaseAvailable = databases.available;
+  // ⌘I on the Database view opens the active tab's data source (details + edit) instead of
+  // the Session Inspector. Read through a ref: the callback is new each render.
+  const showActiveSourceRef = useRef(databases.showActiveSource);
+  useEffect(() => { showActiveSourceRef.current = databases.showActiveSource; });
   const { getOrderedSessions, reorder: reorderSession } = useSessionOrder();
   const { getOrderedSessions: getMosaicOrderedSessions, reorder: reorderMosaic } = useMosaicOrder();
   const groups = useGroups(socket);
@@ -645,12 +657,12 @@ function DesktopInner() {
     const flow = app.overlay?.kind === 'intro' ? app.overlay.flow : null;
     // The checklist write waits for the intro's own save: two PUTs in flight
     // can each load the old file and the later save drops the other's keys.
-    void updateConfig(introConfigPatch(result, config?.quickActionPromptedAt, version))
+    void updateConfig(introConfigPatch(result, config?.quickActionPromptedAt, version, config?.introSeen))
       .then(() => flow && disc.patch((d) => introDiscoveryPatch(flow, d, Date.now()) ?? d))
       .catch(console.error);
     if (result.openCreate) app.openOverlay({ kind: 'create' });
     else app.closeOverlay();
-  }, [app, config?.quickActionPromptedAt, updateConfig, updateStatus?.currentVersion, disc]);
+  }, [app, config?.quickActionPromptedAt, config?.introSeen, updateConfig, updateStatus?.currentVersion, disc]);
   // The five actions below act on "the focused shell" — same target as the
   // window-keydown switch cases further down (open-diff/open-files/open-shell/
   // terminal-search) and useTerminal's own clear-terminal keydown case. Each is
@@ -908,6 +920,14 @@ function DesktopInner() {
           openShellForFocused();
           break;
         case 'toggle-inspector':
+          // On the Database view ⌘I opens the data source sheet, from the console editor
+          // too (Monaco's own ⌘I, Trigger Suggest, stays on ⌃Space). Not from a field in a
+          // sheet: that would reopen the sheet over the edit.
+          if (showActiveSourceRef.current && (!isTyping || target?.closest('.argus-db-surface'))) {
+            e.preventDefault();
+            showActiveSourceRef.current();
+            break;
+          }
           if (isTyping) return;
           e.preventDefault();
           toggleInspector();
@@ -1750,7 +1770,7 @@ function DesktopInner() {
           config={config}
           keys={{
             inspector: formatCombo(shortcuts.resolved['toggle-inspector']),
-            findInFiles: formatCombo(shortcuts.resolved['find-in-files']),
+            database: formatCombo(shortcuts.resolved['toggle-database']),
           }}
           onDone={handleIntroDone}
         />

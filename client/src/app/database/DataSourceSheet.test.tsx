@@ -466,6 +466,25 @@ describe('Agent access', () => {
     expect(h.update).toHaveBeenCalledWith('ds1', expect.objectContaining({ name: 'Renamed', agentAccess: 'read' }));
   });
 
+  it('with the MCP server off, Turn on beside the warning turns it on', () => {
+    const onEnableMcp = vi.fn();
+    act(() => root.render(
+      <DataSourceSheet initial={{ ...SAVED, agentAccess: 'read' }} mcpServerEnabled={false} onEnableMcp={onEnableMcp}
+        create={vi.fn()} update={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()} />,
+    ));
+    expect(notes()).toContain(L4);
+    act(() => button('Turn on')!.click());
+    expect(onEnableMcp).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no Turn on while the server is on, or without a handler', () => {
+    render({ ...SAVED, agentAccess: 'read' });
+    expect(button('Turn on')).toBeFalsy();
+    render({ ...SAVED, agentAccess: 'read' }, false);
+    expect(notes()).toContain(L4);
+    expect(button('Turn on')).toBeFalsy();
+  });
+
   it('notes follow the settings', () => {
     render();
     expect(notes()).toBe('');
