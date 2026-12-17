@@ -229,7 +229,7 @@ function DesktopInner() {
   const keepAwake = useKeepAwake(socket);
   const backendHealth = useBackendHealth(socket);
   const { status: updateStatus, progress: updateProgress, failure: updateFailure, resetUpdateState, checkSettled: updateCheckSettled } = useUpdate(socket);
-  const { config, updateConfig, reload: reloadConfig, localEditAt: configEditAt } = useConfig();
+  const { config, updateConfig, reload: reloadConfig, localEditAt: configEditAt } = useConfig(socket);
   // Plan 009 S2: on by default; config loads after first paint, so treat
   // "not loaded yet" as on rather than flashing the bar in.
   const showStatusBar = config?.showStatusBar ?? true;

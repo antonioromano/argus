@@ -216,6 +216,7 @@ export async function setConfirmExitOnQuit(value: boolean): Promise<void> {
   const updated = { ...cfg, confirmExitOnQuit: value };
   applyConfig(updated);
   await configStore.save(updated);
+  io.emit('config:changed');
 }
 export function getConfirmQuitDirectSessions(): boolean {
   return currentConfig?.confirmQuitDirectSessions !== false;
@@ -225,6 +226,7 @@ export async function setConfirmQuitDirectSessions(value: boolean): Promise<void
   const updated = { ...cfg, confirmQuitDirectSessions: value };
   applyConfig(updated);
   await configStore.save(updated);
+  io.emit('config:changed');
 }
 // Name, status, engine and run mode for every live (non-exited) session — used
 // to populate the "exit all sessions" and "stop direct sessions" quit
@@ -701,7 +703,9 @@ app.use('/api/maintenance', createMaintenanceRoutes(new OrphanJanitor({
   },
 })));
 app.use('/api/auth', createAuthRoutes(authService));
-app.use('/api/config', createConfigRoutes(configStore, applyConfig));
+// Every window holds its own copy of config: a save from one window (or the quit dialogs above)
+// tells the rest to re-read it, so a setting such as the Databases beta reaches every window.
+app.use('/api/config', createConfigRoutes(configStore, (cfg) => { applyConfig(cfg); io.emit('config:changed'); }));
 app.use('/api/auto-approval', createAutoApprovalRoutes({
   store: autoApprovalStore,
   service: autoApprovalService,

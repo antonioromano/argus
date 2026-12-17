@@ -1479,6 +1479,8 @@ export interface ServerToClientEvents {
   'groups:changed': () => void;
   /** profiles.json changed (any window): refetch /api/profiles. */
   'profiles:changed': () => void;
+  /** config.json changed (any window, or the quit dialogs): every window re-reads /api/config. */
+  'config:changed': () => void;
   /** Beta Databases: tabs or live connections changed; refetch the workspace. Room `db:local` only. */
   'db:changed': () => void;
   /** Beta Databases: one step of a console / table-tab run. Sent to the issuing socket only. */
