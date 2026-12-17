@@ -14,4 +14,8 @@ describe('isBetaEnabled', () => {
   it('every beta flag ships off', () => {
     for (const f of BETA_FEATURES) expect(isBetaEnabled(DEFAULT_CONFIG, f.flag)).toBe(false);
   });
+
+  it('lists the Databases beta with its docs page', () => {
+    expect(BETA_FEATURES.some((f) => f.flag === 'betaDatabase' && f.docsSlug === 'database')).toBe(true);
+  });
 });

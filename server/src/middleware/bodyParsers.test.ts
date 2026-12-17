@@ -18,13 +18,18 @@ async function serve() {
   app.use('/api/agent-signals', createAgentSignalRoutes(manager, () => 'secret'));
   app.use('/api/fs', createFilesystemRoutes(manager));
   app.post('/api/echo', (req, res) => { res.json({ got: typeof req.body?.blob === 'string' }); });
+  // Stands in for the databases router's own 32 MB parser on POST /:id/exports.
+  app.post('/api/databases/:id/exports', express.json({ limit: '32mb' }), (req, res) => { res.json({ got: typeof req.body?.blob === 'string' }); });
+  // Stands in for the databases router's own 32 MB parser on POST /:id/changes.
+  app.post('/api/databases/:id/changes', express.json({ limit: '32mb' }), (req, res) => { res.json({ got: typeof req.body?.blob === 'string' }); });
+  app.post('/api/databases/:id/cell', (req, res) => { res.json({ got: typeof req.body?.blob === 'string' }); });
   app.use(errorHandler);
   const server = await new Promise<Server>((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const { port } = server.address() as AddressInfo;
   const send = (method: string, path: string, bytes: number) => fetch(`http://127.0.0.1:${port}${path}`, {
     method,
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(path === '/api/echo' ? { blob: 'x'.repeat(bytes) } : { sessionId: 'nope', path: 'a.txt', content: 'x'.repeat(bytes) }),
+    body: JSON.stringify(path === '/api/echo' || path.startsWith('/api/databases/') ? { blob: 'x'.repeat(bytes) } : { sessionId: 'nope', path: 'a.txt', content: 'x'.repeat(bytes) }),
   });
   return { send, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
@@ -63,6 +68,47 @@ test('every other route gets the 1 MB default', async () => {
   } finally {
     await close();
   }
+});
+
+test('POST /api/databases/:id/exports takes a 2 MB body; other database routes keep 1 MB', async () => {
+  const { send, close } = await serve();
+  try {
+    const ok = await send('POST', '/api/databases/abc-1/exports', 2 * MB);
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { got: true });
+    assert.equal((await send('POST', '/api/databases/abc-1/cell', 2 * MB)).status, 413);
+  } finally {
+    await close();
+  }
+});
+
+test('POST /api/databases/:id/changes takes a 2 MB body; other database routes keep 1 MB', async () => {
+  const { send, close } = await serve();
+  try {
+    const ok = await send('POST', '/api/databases/abc-1/changes', 2 * MB);
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { got: true });
+    assert.equal((await send('POST', '/api/databases/abc-1/cell', 2 * MB)).status, 413);
+  } finally {
+    await close();
+  }
+});
+
+test('parsesOwnBody: the changes pattern matches only POST /api/databases/<id>/changes', () => {
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/abc-1/changes' }), true);
+  assert.equal(parsesOwnBody({ method: 'GET', path: '/api/databases/abc-1/changes' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/abc-1/changes/x' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/a/b/changes' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/changes' }), false);
+});
+
+test('parsesOwnBody: the exports pattern matches only POST /api/databases/<id>/exports', () => {
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/abc-1/exports' }), true);
+  assert.equal(parsesOwnBody({ method: 'GET', path: '/api/databases/abc-1/exports' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/abc-1/exports/x' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/a/b/exports' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/abc-1/cell' }), false);
+  assert.equal(parsesOwnBody({ method: 'POST', path: '/api/databases/exports/e1/reveal' }), false);
 });
 
 test('parsesOwnBody matches exactly, method-aware', () => {

@@ -4,7 +4,7 @@ import { describeMenuCommands } from '../../../electron/src/menuModel.js';
 import { comboToAccelerator } from '../../../electron/src/menuShortcuts.js';
 import { acceleratorToCombo, buildCheatsheet, filterCheatsheet, queryAsCombo } from './cheatsheet.js';
 import { formatCombo } from './combo.js';
-import { CATEGORY_ORDER } from './registry.js';
+import { CATEGORY_ORDER, hiddenShortcuts, type ShortcutActionId } from './registry.js';
 import { findConflicts, resolveShortcuts } from './useShortcuts.js';
 
 const menu: MenuCommandWire[] = describeMenuCommands();
@@ -112,5 +112,15 @@ describe('Enter Full Screen row', () => {
     const row = rows(sheet()).find((r) => r.id === 'role:togglefullscreen')!;
     expect(row.keys).not.toMatch(/Ctrl\+Ctrl/);
     expect(['⌃⌘F', 'F11']).toContain(row.keys);
+  });
+});
+
+describe('beta-gated rows', () => {
+  it('lists Switch between Sessions and Database only while the Databases beta is on', () => {
+    const resolved = resolveShortcuts();
+    const build = (hidden: ReadonlySet<ShortcutActionId>) =>
+      rows(buildCheatsheet(resolved, findConflicts(resolved, hidden), {}, menu, hidden)).map((r) => r.id);
+    expect(build(hiddenShortcuts(null))).not.toContain('toggle-database');
+    expect(build(hiddenShortcuts({ betaDatabase: true }))).toContain('toggle-database');
   });
 });

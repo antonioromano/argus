@@ -33,6 +33,18 @@ export function isTrustedSender(e: IpcSenderLike, origin: string): boolean {
   }
 }
 
+/**
+ * A will-navigate target that stays in the app: exactly `origin`. A prefix test would let
+ * `http://127.0.0.1:57570` (another local server) through; an unparsable URL is never ours.
+ */
+export function isAppNavigation(url: string, origin: string): boolean {
+  try {
+    return new URL(url).origin === origin;
+  } catch {
+    return false;
+  }
+}
+
 export const isSessionId = (v: unknown): v is string =>
   typeof v === 'string' && v.length > 0 && v.length <= 128 && /^[A-Za-z0-9_-]+$/.test(v);
 

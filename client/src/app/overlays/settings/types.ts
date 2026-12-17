@@ -5,5 +5,6 @@ import type { AppConfig } from '@argus/shared';
  *  `onSave` with a patch, so a save from anywhere re-renders every pane. */
 export interface PaneProps {
   config: AppConfig;
-  onSave: (data: Partial<AppConfig>) => Promise<AppConfig>;
+  /** null: the save was cancelled; nothing was written. */
+  onSave: (data: Partial<AppConfig>) => Promise<AppConfig | null>;
 }

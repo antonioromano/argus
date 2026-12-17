@@ -10,7 +10,9 @@ import { fileURLToPath } from 'url';
 import { homedir } from 'os';
 import { randomUUID } from 'crypto';
 import { parseLaunchUrl } from './launchLink.js';
-import { createLaunchGate, type LaunchGate, type McpLaunchDecision, type McpRequester } from './launchGate.js';
+import { createLaunchGate, type LaunchGate } from './launchGate.js';
+import { createDbWriteGate, type DbWriteGate } from './dbWriteGate.js';
+import { dbWriteChanged } from './dbWriteAttention.js';
 import { systemSettingsUrl } from './systemSettings.js';
 import { appOrigin, isTrustedSender, isSessionId, isRect, isFontPx, isPlainObject, sanitizeShortcuts, menuInvokeTarget, isSettingsPayload, sanitizeLauncherImport, SETTINGS_PAYLOAD_MAX_BYTES, type IpcSenderLike } from './ipcGuards.js';
 import { backupFileName, backupsToPrune, defaultExportName } from './settingsFiles.js';
@@ -26,6 +28,8 @@ import {
 import { buildCaskCurrentCheck, buildPhase1Script, buildPhase2Script } from './brewUpdate.js';
 import { decideQuitConfirmation } from './quitPolicy.js';
 import type { QuitSummary } from './quitPolicy.js';
+import { quitTxPrompt, windowCloseTxPrompt, type OpenDbTx } from './dbTxPrompt.js';
+import { createQuitAsker } from './quitAsker.js';
 import {
   createAppWindow, destroyAppWindow, focusAppWindow, getAppWindow, getMainWindow,
   getFocusedWindowId, setKeyOverlayOwners, showWindow, saveAllWindowStates, setSecondaryCloseHandler,
@@ -38,6 +42,8 @@ import { initAppearanceHost, type AppearanceHost } from './appearanceHost.js';
 import { appEnvironment, appInfo, readBuildStamp, type AppFacts } from './appInfo.js';
 import { DOCS_URL, REPO_URL, buildIssueUrl } from './helpLinks.js';
 import { createLogRing, installConsoleCapture, readTail } from './logRing.js';
+import { mintDbRendererSecret, answerDbRendererSecret } from './dbRendererSecret.js';
+import { createDialogQueue, dbExportDialogOptions, dialogParent, sshKeyDialogOptions } from './dbExport.js';
 
 // The warn/error tail behind Help → Copy Diagnostics. Installed before the
 // server is imported so its warnings land here too (it logs to a stdout a
@@ -94,6 +100,10 @@ const SCHEME = app.isPackaged ? 'argus' : 'argus-dev';
 // read synchronously once by the preload. Registered at module load so it exists
 // before any window's preload runs.
 ipcMain.on('launch:scheme', (e) => { e.returnValue = SCHEME; });
+// Databases renderer-only gate: a per-launch secret only the app window gets (sync IPC below,
+// sender-checked). Never put in process.env, a window URL, additionalArguments or a log line:
+// every session inherits this process's env, so an agent could otherwise read it.
+const dbRendererSecret = mintDbRendererSecret();
 
 interface ApplyUpdateResult {
   success: boolean;
@@ -309,6 +319,63 @@ function loadNativeTerminalAddon(): NativeTerminalAddon | null {
   }
 }
 
+/**
+ * The Keychain addon's surface (native/vault). Structurally the same as the
+ * server's KeychainAddon (server/src/services/db/vault.ts); declared here
+ * because electron/ cannot import from server/src (rootDir) and the server is
+ * loaded dynamically as `any`.
+ */
+interface KeychainAddon {
+  get(service: string, account: string): string | null;
+  set(service: string, account: string, value: string): void;
+  remove(service: string, account: string): boolean;
+  /** Presence only: reads attributes, never the secret (no per-item ACL prompt). */
+  has(service: string, account: string): boolean;
+}
+
+/**
+ * Resolve the bundled Keychain addon, same order as the native terminal one:
+ *   1. the packaged .app (extraResources → native-vault/<arch>/argus_vault.node)
+ *   2. repo-relative electron/resources/native-vault/<arch> (staged by
+ *      `npm run build:native`)
+ */
+function resolveKeychainAddonPath(): string | null {
+  const name = 'argus_vault.node';
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resourcesPath) {
+    const bundled = join(resourcesPath, 'native-vault', process.arch, name);
+    if (existsSync(bundled)) return bundled;
+  }
+  const repo = join(__dirname, '../resources/native-vault', process.arch, name);
+  return existsSync(repo) ? repo : null;
+}
+
+/**
+ * Loads the Keychain addon for Databases secrets. Missing or broken degrades
+ * to null: the server then uses its UnavailableSecretStore, so saving a
+ * password fails visibly instead of the app failing to start.
+ */
+function loadKeychainAddon(): KeychainAddon | null {
+  if (process.platform !== 'darwin') return null;
+  const addonPath = resolveKeychainAddonPath();
+  if (!addonPath) {
+    console.warn('[keychain] addon not found, database secrets unavailable');
+    return null;
+  }
+  try {
+    const addon = nativeRequire(addonPath) as Partial<KeychainAddon>;
+    const missing = (['get', 'set', 'remove', 'has'] as const).filter((k) => typeof addon[k] !== 'function');
+    if (missing.length) {
+      console.warn('[keychain] addon is stale (missing ' + missing.join(', ') + '), database secrets unavailable');
+      return null;
+    }
+    return addon as KeychainAddon;
+  } catch (err) {
+    console.warn('[keychain] addon unavailable, database secrets unavailable:', err);
+    return null;
+  }
+}
+
 let nativeTerminal: NativeTerminalHost | null = null;
 
 // Window-lifecycle bookkeeping for native overlays. NativeTerminalHost itself
@@ -420,6 +487,7 @@ let setConfirmExitOnQuit: ((v: boolean) => Promise<void>) | null = null;
 let getConfirmQuitDirectSessions: (() => boolean) | null = null;
 let setConfirmQuitDirectSessions: ((v: boolean) => Promise<void>) | null = null;
 let getActiveSessionSummaries: (() => QuitSummary[]) | null = null;
+let getOpenDbTransactions: (() => OpenDbTx[]) | null = null;
 
 // Window-registry entry points, captured from the in-process server in main().
 interface WindowRegistryStateLike {
@@ -641,6 +709,8 @@ function postNotification(payload: NotifPayload, onNativeClick?: () => void): vo
 // Deep-link launches (argus://new, argus://run). Links arriving before the main
 // window has loaded AND session restore has settled are queued, then drained.
 let launchGate: LaunchGate | null = null;
+/** Approval cards for agent writes to prod data sources (MCP db_execute). */
+let dbWriteGate: DbWriteGate | null = null;
 let launchReady = false;
 const pendingLaunchUrls: string[] = [];
 
@@ -820,6 +890,14 @@ async function main() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const server = await import('../../server/dist/index.js') as any;
 
+  // Databases secrets live in the login Keychain. Hand the addon over before
+  // startServer() so the first request already sees it; without it the
+  // server's secret store reports itself unavailable.
+  const keychain = loadKeychainAddon();
+  if (keychain) server.setSecretBackend(keychain);
+  // Before startServer(): under Electron the Databases routes and db:* events refuse everything until set.
+  server.setDbRendererSecret(dbRendererSecret);
+
   // Native terminal overlay. The host
   // is inert (isAvailable() === false, every call a no-op) when the addon
   // didn't load, so wiring it unconditionally is safe with the flag unset.
@@ -883,6 +961,8 @@ async function main() {
   // frame of our own 127.0.0.1 page (ipcMain otherwise accepts any frame of any
   // webContents) and that the payload has the expected shape.
   const trusted = (e: IpcSenderLike) => isTrustedSender(e, appOrigin());
+  // The preload reads the Databases renderer secret once, synchronously; only our own main frame gets it.
+  ipcMain.on('db:renderer-secret', (e) => { e.returnValue = answerDbRendererSecret(e, trusted, dbRendererSecret); });
 
   // macOS appearance → renderer (accent, Reduce Transparency, Increase
   // Contrast, active window, fullscreen), and the renderer's theme → the
@@ -1214,6 +1294,20 @@ async function main() {
     return pickInFlight;
   });
 
+  // Databases export: the server asks for a path here, never the renderer. One dialog at a
+  // time; each export gets its own answer. Reveal is driven by an export id on the server.
+  const exportDialogs = createDialogQueue();
+  server.setDbExportHost({
+    pickSavePath: (o: { defaultName: string; extension: string; windowId?: string }): Promise<string | null> => exportDialogs(async () => {
+      const opts = dbExportDialogOptions(o.defaultName, o.extension, app.getPath('documents'));
+      // A sheet on the window that asked; the focused one if it has closed since.
+      const win = dialogParent(o.windowId, getAppWindow, () => BrowserWindow.getFocusedWindow());
+      const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+      return r.canceled ? null : (r.filePath ?? null);
+    }),
+    reveal: (p: string): void => { shell.showItemInFolder(p); },
+  });
+
   // Inject brew-based self-update so the in-app "Update now" button works in the desktop app.
   server.setApplyUpdateFn(applyBrewUpdate);
 
@@ -1236,6 +1330,7 @@ async function main() {
   getConfirmQuitDirectSessions = server.getConfirmQuitDirectSessions as () => boolean;
   setConfirmQuitDirectSessions = server.setConfirmQuitDirectSessions as (v: boolean) => Promise<void>;
   getActiveSessionSummaries = server.getActiveSessionSummaries as () => QuitSummary[];
+  getOpenDbTransactions = server.getOpenDbTransactions as () => OpenDbTx[];
 
   hostCreateWindowFn = server.hostCreateWindow as () => Promise<void>;
   hostDeleteWindowFn = server.hostDeleteWindow as (id: string) => Promise<void>;
@@ -1244,18 +1339,24 @@ async function main() {
 
   server.setWindowHooks({
     onCreate: (id: string) => { createAppWindow(id); },
-    onClose: (id: string) => { launchGate?.rehome(id); destroyAppWindow(id); },
+    onClose: (id: string) => { launchGate?.rehome(id); dbWriteGate?.rehome(id); destroyAppWindow(id); },
     onFocus: (id: string) => { focusAppWindow(id); },
   });
   // Secondary red-button close → server deletes the record (sessions merge back
   // to main) → onClose hook destroys the BrowserWindow.
-  setSecondaryCloseHandler((id) => { void hostDeleteWindowFn?.(id).catch(console.error); });
+  // An open console transaction in the window asks first (a reminder: closing ends no transaction).
+  setSecondaryCloseHandler((id) => {
+    void confirmWindowClose(id)
+      .then((go) => (go ? hostDeleteWindowFn?.(id) : undefined))
+      .catch(console.error);
+  });
   // Main red-button close → server promotes the oldest surviving window
   // (its BrowserWindow is adopted as the new main); with no other windows,
   // fall back to hide-and-keep-alive.
   const hostCloseMainRequestFn = server.hostCloseMainRequest as () => Promise<string | null>;
   setMainCloseHandler(() => {
     void (async () => {
+      if (!(await confirmWindowClose('main'))) return;
       const promotedId = await hostCloseMainRequestFn();
       if (!promotedId) {
         hideMainWindow();
@@ -1264,6 +1365,7 @@ async function main() {
       destroyAppWindow('main');
       adoptAsMain(promotedId);
       launchGate?.rehome(promotedId);
+      dbWriteGate?.rehome(promotedId);
     })().catch(console.error);
   });
 
@@ -1298,10 +1400,35 @@ async function main() {
       );
     },
   });
-  setInterval(() => launchGate?.tick(), 30_000).unref();
+  dbWriteGate = createDbWriteGate({
+    now: () => Date.now(),
+    newId: () => randomUUID(),
+    targetWindow: () => getFocusedWindowId(),
+    // Never steals focus (agent-initiated): a dock bounce in the background plus the notification
+    // below. An expiry carries who asked, for the window's toast.
+    changed: dbWriteChanged({
+      send: (w, hint) => sendTo(w, 'dbwrite:changed', hint),
+      appFocused: () => BrowserWindow.getFocusedWindow() !== null,
+      requestAttention: () => { if (process.platform === 'darwin') app.dock?.bounce('informational'); },
+    }),
+    notifyIfBackground: (view, w) => {
+      if (BrowserWindow.getFocusedWindow()) return;
+      // Never the statement: it can carry row values, and Notification Center keeps it.
+      postNotification(
+        { id: view.id, title: 'Database write waiting for approval', subtitle: view.dataSourceName, body: `${view.requestedBy} wants to change data`, attributeToApp: true },
+        () => focusAppWindow(dbWriteGate?.windowOf(view.id) ?? 'main'),
+      );
+    },
+  });
+  setInterval(() => { launchGate?.tick(); dbWriteGate?.tick(); }, 30_000).unref();
   // F10: MCP start_session goes through the same gate (card + approval) as a link.
-  const setMcpLaunchHook = server.setMcpLaunchHook as (fn: (v: import('@argus/shared').ValidatedLaunch, caller: McpRequester, signal?: AbortSignal) => Promise<McpLaunchDecision>) => void;
+  // Typed from the server's own export (a type-only import), so a signature change fails typecheck.
+  const setMcpLaunchHook: typeof import('../../server/dist/index.js').setMcpLaunchHook = server.setMcpLaunchHook;
   setMcpLaunchHook((v, caller, signal) => launchGate!.request(v, caller, signal));
+  // An agent's write to a prod data source waits on a card here. Without Electron (dev:web) the hook
+  // stays unset and the server refuses such writes.
+  const setMcpDbWriteHook: typeof import('../../server/dist/index.js').setMcpDbWriteHook = server.setMcpDbWriteHook;
+  setMcpDbWriteHook((req, signal) => dbWriteGate!.request(req, signal));
 
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   /** Only an Argus window's main frame may drive launches. Returns its window id. */
@@ -1335,6 +1462,25 @@ async function main() {
     if (!sender || typeof id !== 'string' || !UUID_RE.test(id)) return;
     if (launchGate?.windowOf(id) !== sender) return;
     launchGate.discard(id);
+  });
+  // DB write cards: same sender rules as launches. Approve needs a focused window's main frame;
+  // both approve and deny act only on a card of the sender's own window.
+  ipcMain.handle('dbwrite:list', (e) => {
+    const w = launchSender(e, false);
+    return w && dbWriteGate ? dbWriteGate.list(w) : [];
+  });
+  ipcMain.handle('dbwrite:approve', (e, id: unknown) => {
+    const sender = launchSender(e, true);
+    if (!sender || !dbWriteGate) return refused;
+    if (typeof id !== 'string' || !UUID_RE.test(id)) return { ok: false, error: 'Bad id' };
+    if (dbWriteGate.windowOf(id) !== sender) return refused;
+    return dbWriteGate.approve(id);
+  });
+  ipcMain.handle('dbwrite:deny', (e, id: unknown) => {
+    const sender = launchSender(e, false);
+    if (!sender || typeof id !== 'string' || !UUID_RE.test(id)) return;
+    if (dbWriteGate?.windowOf(id) !== sender) return;
+    dbWriteGate.deny(id);
   });
   ipcMain.handle('launcher:list', (e) => (launchSender(e, false) ? launchService.list() : []));
   ipcMain.handle('launcher:rename', (e, arg: { id: unknown; label: unknown }) => {
@@ -1392,6 +1538,16 @@ async function main() {
     for (const old of backupsToPrune(await readdir(dir))) await unlink(join(dir, old)).catch(() => {});
     lastSettingsFile.backup = file;
     return { ok: true, path: file };
+  });
+  // The data source sheet's SSH key picker: same gate as the settings dialogs. Answers a path only,
+  // never the file's content (the server reads the key when it connects); null when refused or canceled.
+  ipcMain.handle('db:pick-ssh-key', async (e) => {
+    const w = settingsSender(e);
+    if (!w) return null;
+    const opts = sshKeyDialogOptions(app.getPath('home'));
+    const win = getAppWindow(w);
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    return res.canceled ? null : res.filePaths[0] ?? null;
   });
   ipcMain.handle('settings:reveal', (e, which: unknown) => {
     if (!settingsSender(e)) return false;
@@ -1583,20 +1739,75 @@ function killTmuxServerBestEffort(): void {
 // Shows a quit-confirmation dialog attached to the main window when it's actually
 // visible; otherwise the window is hidden (closed to tray/dock) and parenting to it
 // would show the sheet on an invisible window, making ⌘Q appear to do nothing.
-function showQuitDialog(opts: Electron.MessageBoxOptions) {
+// `parentless` (a window-close reminder is up) never queues the quit sheet behind it.
+function showQuitDialog(opts: Electron.MessageBoxOptions, parentless = false) {
   const win = getMainWindow();
-  if (win && !win.isDestroyed() && win.isVisible()) {
+  if (!parentless && win && !win.isDestroyed() && win.isVisible()) {
     return dialog.showMessageBox(win, opts);
   }
   app.focus({ steal: true });
   return dialog.showMessageBox(opts);
 }
 
+/** Open console transactions; a failing lookup never holds up quit or a window close. */
+function openDbTransactions(): OpenDbTx[] {
+  try {
+    return getOpenDbTransactions?.() ?? [];
+  } catch (err) {
+    console.error('[db] listing open transactions failed:', err);
+    return [];
+  }
+}
+
+// Windows whose open-transaction sheet is up: a second close while it shows asks nothing more.
+const windowCloseAsking = new Set<string>();
+
+/**
+ * Closing a window whose consoles hold open transactions: a sheet on that window reminds that
+ * they stay open (closing a window ends no transaction). True to go on with the close.
+ */
+async function confirmWindowClose(windowId: string): Promise<boolean> {
+  const opts = windowCloseTxPrompt(openDbTransactions(), windowId);
+  if (!opts) return true;
+  if (windowCloseAsking.has(windowId)) return false;
+  const win = getAppWindow(windowId);
+  windowCloseAsking.add(windowId);
+  try {
+    const r = win && !win.isDestroyed() ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+    if (r.response !== 1) return false;
+    // The window may have gone, or been promoted to main, while the sheet was up.
+    return !win || (!win.isDestroyed() && windowIdOf(win.webContents) === windowId);
+  } finally {
+    windowCloseAsking.delete(windowId);
+  }
+}
+
 let quitting = false;
+// Every quit dialog goes through it: another ⌘Q while one is up shows no second one, and Cancel
+// disarms Quit & Stop All and the quitting flag the updater sets, so the app is back to normal.
+const quitAsker = createQuitAsker({
+  show: showQuitDialog,
+  closeReminderUp: () => windowCloseAsking.size > 0,
+  resetQuit: () => { setStopAllOnQuit(false); setAppQuitting(false); },
+});
 app.on('before-quit', (e) => {
   if (quitting) return;
   e.preventDefault();
+  if (quitAsker.asking) return;
 
+  // Open console transactions ask first: Cancel keeps the app before any other dialog.
+  const txOpts = quitTxPrompt(openDbTransactions());
+  if (!txOpts) {
+    askAboutSessionsAndQuit();
+    return;
+  }
+  void quitAsker.ask(txOpts).then(({ go }) => {
+    if (go) askAboutSessionsAndQuit(); // Cancel — stay open, transactions untouched.
+  });
+});
+
+/** The session confirmations (stop-all / direct), then shutdown and quit. */
+function askAboutSessionsAndQuit(): void {
   // "Quit & Stop All" (explicit menu item) sets the flag; the Confirmations setting
   // makes plain Cmd+Q terminate everything too. Either one means stop-all.
   const explicitStopAll = getStopAllOnQuit();
@@ -1662,13 +1873,11 @@ app.on('before-quit', (e) => {
       checkboxLabel: "Don't ask again",
       checkboxChecked: false,
     };
-    showQuitDialog(opts)
-      .then((r) => {
-        if (r.response === 0) return; // Cancel — stay open, sessions untouched.
-        if (r.checkboxChecked) setConfirmExitOnQuit?.(false).catch(console.error);
-        proceed();
-      })
-      .catch((err) => { console.error(err); proceed(); });
+    void quitAsker.ask(opts).then(({ go, checkboxChecked }) => {
+      if (!go) return; // Cancel — stay open, sessions untouched.
+      if (checkboxChecked) setConfirmExitOnQuit?.(false).catch(console.error);
+      proceed();
+    });
     return;
   }
 
@@ -1687,15 +1896,13 @@ app.on('before-quit', (e) => {
       checkboxLabel: "Don't ask again",
       checkboxChecked: false,
     };
-    showQuitDialog(opts)
-      .then((r) => {
-        if (r.response === 0) return; // Cancel — stay open, sessions untouched.
-        if (r.checkboxChecked) setConfirmQuitDirectSessions?.(false).catch(console.error);
-        proceed();
-      })
-      .catch((err) => { console.error(err); proceed(); });
+    void quitAsker.ask(opts).then(({ go, checkboxChecked }) => {
+      if (!go) return; // Cancel — stay open, sessions untouched.
+      if (checkboxChecked) setConfirmQuitDirectSessions?.(false).catch(console.error);
+      proceed();
+    });
     return;
   }
 
   proceed();
-});
+}

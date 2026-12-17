@@ -268,9 +268,10 @@ export function Tooltip({ content, detail, shortcut, children, position = 'top',
       children.props.onBlur?.(e);
     },
   };
-  // Disabled controls need no wrapper: Chromium (Electron) sends them
-  // mouseover/mouseenter, and React passes onMouseEnter through. A wrapper
-  // that came and went with `disabled` would remount the control and drop focus.
+  // A wrapper that came and went with `disabled` would remount the control and
+  // drop focus. A disabled <button> may get no hover at all in Electron, so a
+  // trigger that can be disabled sits in a wrapper that is always there and
+  // lets the pointer through (`pointer-events: none` while disabled; see Segmented).
   // eslint-disable-next-line react-hooks/refs -- cloneElement handler wiring; no hook ref is read during render (tooltipRef is only touched in effects)
   const cloned = cloneElement(children, { 'aria-description': description, ...handlers });
 

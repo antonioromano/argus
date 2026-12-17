@@ -1,4 +1,9 @@
 import type { SessionInfo, CreateSessionRequest, RestartSessionRequest, PathCompletionResponse, DirectoryChildrenResponse, FileContentResponse, FileSearchResponse, FindInFilesResponse, GitDiffResponse, GitFileStatusResponse, NgrokStatus, NgrokStartResponse, AppConfig, AgentDetectionResponse, AuthStatus, AuthLoginResponse, UpdateStatus, UpdateApplyResponse, PatchSelectionRequest, PatchOperationResponse, CommitRequest, CommitResponse, GitLogResponse, WriteFileRequest, WriteFileResponse, GitBranchesResponse, DiffFileResponse, GitPullAndBranchResponse, StructuredDiffResponse, BlameResponse, ChangelistStateResponse, CommitSelectionState, FileCrudResponse, SessionGroup, WorktreeMergePreviewResponse, DefinitionResponse, ReferencesResponse, ResolveImportResponse, KeepAwakeStatus, ArgusWindow, WindowRegistryState, OrphanReport, OrphanKillResponse, SearchResponse, AutoApprovalFolder, AutoApprovalFolderState, AutoApprovalRule, AddAutoApprovalRuleRequest, WorktreeFinishInfo, WorktreeFinishResponse, WorktreeFinishStep, HandoffRequest, HandoffPreviewResponse, HandoffResponse, ActivityListResponse, SessionTemplate, SaveTemplateRequest, TemplateErrorResponse, TemplateListResponse, LaunchTemplateResponse , SessionChain, CreateChainRequest, ChainListResponse, ChainAuditResponse, ChainFire, PlanUsageMap, GitSummaryResponse, SessionPrsResponse, ProfilesResponse, ProfilesState } from '@argus/shared';
+// Databases beta — its own line too, for the same reason.
+import type { DataSourceView, DataSourceInput, DataSourceListResponse, DataSourceUpdateResponse, TestConnectionResult } from '@argus/shared';
+import type { DbWorkspace, DbOpenTabRequest, DbTab, DbConnectionState, DbPage, DbSchemaInfo, DbObjectInfo, DbObjectKind, DbTableDetail } from '@argus/shared';
+import type { DbConsoleState, DbCellRequest, DbCellValue, DbExportRequest, DbExportStart, DbExportStatus } from '@argus/shared';
+import type { DbChangesetRequest, DbChangesetResponse } from '@argus/shared';
 
 // PR diff (B4) — kept on its own line, a line apart, so parallel edits to the import above don't conflict.
 import type { SessionPrDiffResponse } from '@argus/shared';
@@ -26,6 +31,9 @@ export function setToken(token: string | null): void {
     localStorage.removeItem(TOKEN_KEY);
   }
 }
+
+/** Browsers refuse a keepalive request whose body passes 64 KB; leave room for the headers. */
+const KEEPALIVE_MAX_BYTES = 60 * 1024;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -95,6 +103,37 @@ async function requireOk(res: Response): Promise<Response> {
   return res;
 }
 
+/**
+ * Databases beta: the server wants a prod whole export confirmed first (409 with `confirm`).
+ * The caller asks, then sends the same request again with `confirmed: true`.
+ */
+export class DbExportConfirmError extends ApiError {
+  constructor(message: string) {
+    super(409, message);
+    this.name = 'DbExportConfirmError';
+  }
+}
+
+/** The Databases renderer secret from the Electron preload, when this is the app window. */
+/** The header the Databases secret travels in (server dbRendererGate.ts DB_SECRET_HEADER; pinned by scripts/check-dep-sync.mjs). */
+export const DB_SECRET_HEADER = 'x-argus-db-secret';
+
+export function dbSecret(): string | undefined {
+  const s = window.electronDbAuth?.secret;
+  return typeof s === 'string' && s.length > 0 ? s : undefined;
+}
+
+/** True for a same-origin `/api/databases` or `/api/databases/…` URL: the only place the secret travels. */
+function isDatabasesUrl(url: string): boolean {
+  try {
+    const u = new URL(url, window.location.href);
+    if (u.origin !== window.location.origin) return false;
+    return u.pathname === `${API_BASE}/databases` || u.pathname.startsWith(`${API_BASE}/databases/`);
+  } catch {
+    return false;
+  }
+}
+
 export async function authFetch(
   url: string,
   init?: RequestInit,
@@ -115,6 +154,9 @@ export async function authFetch(
   // works). Harmless when not tunnelling. Without it, folder browsing over a
   // tunnel fails because the response can't be parsed as JSON.
   headers.set('ngrok-skip-browser-warning', 'true');
+  // Databases answer only the Argus window: it proves that with the per-launch secret (never on other routes).
+  const secret = dbSecret();
+  if (secret && isDatabasesUrl(url)) headers.set(DB_SECRET_HEADER, secret);
   let res: Response;
   try {
     res = await fetch(url, { ...init, headers });
@@ -1031,5 +1073,187 @@ export const api = {
   chainAudit: async (): Promise<ChainFire[]> => {
     const res = await authFetch(`${API_BASE}/chains/audit`);
     return ((await requireOk(res)).json() as Promise<ChainAuditResponse>).then((b) => b.fires);
+  },
+
+  /** Databases beta: saved connections (404 while the flag is off, 403 when exposed). */
+  listDataSources: async (): Promise<DataSourceView[]> => {
+    const res = await authFetch(`${API_BASE}/databases`);
+    return ((await requireOk(res)).json() as Promise<DataSourceListResponse>).then((b) => b.dataSources);
+  },
+
+  createDataSource: async (input: DataSourceInput): Promise<DataSourceView> => {
+    const res = await authFetch(`${API_BASE}/databases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    return (await requireOk(res)).json();
+  },
+
+  updateDataSource: async (id: string, input: DataSourceInput): Promise<DataSourceUpdateResponse> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    return (await requireOk(res)).json();
+  },
+
+  deleteDataSource: async (id: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+  },
+
+  /** Test a saved connection with its stored secrets. */
+  testDataSource: async (id: string): Promise<TestConnectionResult> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/test`, { method: 'POST' });
+    return (await requireOk(res)).json();
+  },
+
+  /** Test an unsaved form; `id` lets the server reuse that source's saved password for the same target. */
+  testDataSourceInput: async (input: DataSourceInput & { id?: string }): Promise<TestConnectionResult> => {
+    const res = await authFetch(`${API_BASE}/databases/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    return (await requireOk(res)).json();
+  },
+
+  /** Databases beta: open tabs and live connections. */
+  getDbWorkspace: async (): Promise<DbWorkspace> => {
+    const res = await authFetch(`${API_BASE}/databases/workspace`);
+    return (await requireOk(res)).json();
+  },
+
+  /** Opens a tab, or returns the one already open for the same target. */
+  openDbTab: async (r: DbOpenTabRequest): Promise<DbTab> => {
+    const res = await authFetch(`${API_BASE}/databases/tabs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(r),
+    });
+    return (await requireOk(res)).json();
+  },
+
+  closeDbTab: async (tabId: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/tabs/${encodeURIComponent(tabId)}`, { method: 'DELETE' }));
+  },
+
+  connectDataSource: async (id: string): Promise<DbConnectionState> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/connect`, { method: 'POST' });
+    return (await requireOk(res)).json();
+  },
+
+  disconnectDataSource: async (id: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/disconnect`, { method: 'POST' }));
+  },
+
+  listDbSchemas: async (id: string, offset: number): Promise<DbPage<DbSchemaInfo>> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/schemas?offset=${encodeURIComponent(offset)}`);
+    return (await requireOk(res)).json();
+  },
+
+  listDbObjects: async (id: string, schema: string, kind: DbObjectKind, offset: number): Promise<DbPage<DbObjectInfo>> => {
+    // Names go in the query, not the path: '..' would be collapsed as a dot-segment there.
+    const q = `schema=${encodeURIComponent(schema)}&kind=${encodeURIComponent(kind)}&offset=${encodeURIComponent(offset)}`;
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/objects?${q}`);
+    return (await requireOk(res)).json();
+  },
+
+  /** 404 "Table not found." when it no longer exists. */
+  describeDbTable: async (id: string, schema: string, table: string): Promise<DbTableDetail> => {
+    const res = await authFetch(
+      `${API_BASE}/databases/${encodeURIComponent(id)}/table?schema=${encodeURIComponent(schema)}&name=${encodeURIComponent(table)}`,
+    );
+    return (await requireOk(res)).json();
+  },
+
+  /** A console tab's saved text and the window that owns it. */
+  getDbConsole: async (tabId: string): Promise<DbConsoleState> => {
+    const res = await authFetch(`${API_BASE}/databases/consoles/${encodeURIComponent(tabId)}`);
+    return (await requireOk(res)).json();
+  },
+
+  /**
+   * Saves a console's text; 409 when another window owns it, 413 when it is too long.
+   * `keepalive` (the page is going away) lets the request outlive the page, when the body fits
+   * the browser's 64 KB keepalive budget.
+   */
+  saveDbConsole: async (tabId: string, windowId: string, text: string, opts?: { keepalive?: boolean }): Promise<void> => {
+    const body = JSON.stringify({ windowId, text });
+    const keepalive = !!opts?.keepalive && new TextEncoder().encode(body).length <= KEEPALIVE_MAX_BYTES;
+    await requireOk(await authFetch(`${API_BASE}/databases/consoles/${encodeURIComponent(tabId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      ...(keepalive ? { keepalive: true } : {}),
+    }));
+  },
+
+  /** Makes this window the console's owner (last window wins). */
+  claimDbConsole: async (tabId: string, windowId: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/consoles/${encodeURIComponent(tabId)}/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ windowId }),
+    }));
+  },
+
+  /** The full value of one cell, by its table's primary key (names in the body). */
+  fetchDbCell: async (id: string, req: DbCellRequest, signal?: AbortSignal): Promise<DbCellValue> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/cell`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+      signal,
+    });
+    return (await requireOk(res)).json();
+  },
+
+  /**
+   * Grid changes in one transaction. Every answer of the transaction is a 200 (`preview`,
+   * `confirm`, `applied`, or `failed` = rolled back); anything else (invalid changeset, unknown
+   * source, read-only source, a save already running for the table) rejects with an ApiError.
+   * No AbortSignal on purpose: aborting wouldn't stop the server's transaction, and the
+   * `applied` answer (which resets the edits and forgets the table) would be lost.
+   */
+  submitDbChanges: async (id: string, req: DbChangesetRequest): Promise<DbChangesetResponse> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/changes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    return (await requireOk(res)).json();
+  },
+
+  /**
+   * Export a result to a file the user picks in the save dialog (Electron main). `{ canceled: true }`
+   * when the dialog was dismissed; a prod whole export not yet confirmed throws DbExportConfirmError.
+   */
+  startDbExport: async (id: string, req: DbExportRequest): Promise<DbExportStart> => {
+    const res = await authFetch(`${API_BASE}/databases/${encodeURIComponent(id)}/exports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+    if (res.status === 409) {
+      const body = await res.clone().json().catch(() => null) as { error?: unknown; confirm?: unknown } | null;
+      if (body?.confirm === true) throw new DbExportConfirmError(typeof body.error === 'string' ? body.error : 'Confirm the export first.');
+    }
+    return (await requireOk(res)).json();
+  },
+
+  getDbExport: async (exportId: string): Promise<DbExportStatus> => {
+    const res = await authFetch(`${API_BASE}/databases/exports/${encodeURIComponent(exportId)}`);
+    return (await requireOk(res)).json();
+  },
+
+  cancelDbExport: async (exportId: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/exports/${encodeURIComponent(exportId)}`, { method: 'DELETE' }));
+  },
+
+  /** Shows the exported file in Finder; it goes by export id, so no path reaches the renderer. */
+  revealDbExport: async (exportId: string): Promise<void> => {
+    await requireOk(await authFetch(`${API_BASE}/databases/exports/${encodeURIComponent(exportId)}/reveal`, { method: 'POST' }));
   },
 };

@@ -10,6 +10,8 @@ import type {
   AppConfig,
   AppEnvironment,
   ClientToServerEvents,
+  DbWriteApprovalRequest,
+  DbWriteDecision,
   ServerToClientEvents,
   SessionInfo,
   ValidatedLaunch,
@@ -30,6 +32,20 @@ import { accountName } from './services/accountName.js';
 import { ChainStore } from './persistence/ChainStore.js';
 import { ChainEngine } from './services/chains/ChainEngine.js';
 import { createChainRoutes } from './routes/chains.js';
+import { createDatabaseRoutes } from './routes/databases.js';
+import { createDbRendererGate } from './middleware/dbRendererGate.js';
+import { DataSourceService } from './services/db/DataSourceService.js';
+import { DataSourceStore } from './persistence/DataSourceStore.js';
+import { testConnection } from './services/db/testConnection.js';
+import { mysqlDriver } from './services/db/drivers/mysql.js';
+import { createDbWiring } from './services/db/dbWiring.js';
+import type { DbExportHost } from './services/db/export/ExportService.js';
+import { connectOptionsFor, sshTargetFor } from './services/db/connectOptions.js';
+import { DbTabStore } from './persistence/DbTabStore.js';
+import { DbConsoleStore } from './persistence/DbConsoleStore.js';
+import { DbTxMarkerStore } from './persistence/DbTxMarkerStore.js';
+import { DbHistoryStore } from './persistence/DbHistoryStore.js';
+import { DB_LOCAL_ROOM } from './socket/rooms.js';
 import { createActivityRoutes } from './routes/activity.js';
 import { cleanupOldHandoffs, typeWhenReady } from './services/handoff.js';
 import { BROADCAST_ENTER_DELAY_MS, SessionInputQueue } from './socket/broadcast.js';
@@ -78,11 +94,13 @@ import { createJsonBodyParser } from './middleware/bodyParsers.js';
 import { createDebugScrollRoute } from './routes/debugScroll.js';
 import { createAgentSignalRoutes } from './routes/agentSignals.js';
 import { getOrCreateSignalSecret } from './services/agentSignals/token.js';
+import { KeychainSecretStore, UnavailableSecretStore, type KeychainAddon, type SecretStore } from './services/db/vault.js';
 import { resolveSignalBin } from './services/agentSignals/resolveBin.js';
 import { registerProcessHandlers } from './process/globalHandlers.js';
 import { scrubParentAgentEnv } from './utils/scrubParentAgentEnv.js';
 import { createMcpRoutes } from './routes/mcp.js';
 import { createMcpTools, type McpCaller, type LaunchDecision } from './services/mcp/tools.js';
+import { createDbMcpTools } from './services/mcp/dbTools.js';
 import { MCP_PATH } from './services/mcp/injection.js';
 
 registerProcessHandlers();
@@ -102,6 +120,13 @@ const _filesystemOptions: { pickFolder?: () => Promise<string | null>; trash?: S
 
 export function setPickFolderFn(fn: () => Promise<string | null>): void {
   _filesystemOptions.pickFolder = fn;
+}
+
+// Databases export: the save dialog and Reveal in Finder, injected by Electron main (same
+// pattern as setPickFolderFn). The only source of an export path; without it exports are 501.
+let _dbExportHost: DbExportHost | undefined;
+export function setDbExportHost(host: DbExportHost): void {
+  _dbExportHost = host;
 }
 
 // Before anything spawns: an Argus started from a Claude Code terminal must not
@@ -174,6 +199,8 @@ function applyConfig(cfg: AppConfig): void {
   sessionManager.setWorktreeLifecycleEnabled(isBetaEnabled(cfg, 'betaWorktreeLifecycle'));
   sessionManager.setActivityTimelineEnabled(isBetaEnabled(cfg, 'betaActivityTimeline'));
   sessionManager.setUsageMeterConfig({ enabled: cfg.showUsageMeter !== false, plan: isPlanPartOn(cfg) });
+  // Beta Databases switched off: close every console session, pool and export now, not after the idle timeout.
+  void dbWiring.applyBeta().catch((err) => console.error('[db] closing pools failed:', err));
 }
 
 // Quit-time getters consumed by electron/src/main.ts (in-process, no IPC).
@@ -326,10 +353,34 @@ export async function hostLaunch(v: ValidatedLaunch, windowId: string, launcherI
   return session;
 }
 /** F10: the Electron launch gate's entry for MCP start_session (approval card). */
-type McpLaunchHook = (v: ValidatedLaunch, caller: Pick<McpCaller, 'sessionId' | 'name'>, signal?: AbortSignal) => Promise<LaunchDecision>;
+export type McpLaunchHook = (v: ValidatedLaunch, caller: Pick<McpCaller, 'sessionId' | 'name'>, signal?: AbortSignal) => Promise<LaunchDecision>;
 let mcpLaunchHook: McpLaunchHook | undefined;
 export function setMcpLaunchHook(fn: McpLaunchHook): void {
   mcpLaunchHook = fn;
+}
+/** The Electron DB write gate (approval card) for an agent's prod write; unset → such writes are refused. */
+export type McpDbWriteHook = (req: DbWriteApprovalRequest, signal?: AbortSignal) => Promise<DbWriteDecision>;
+let mcpDbWriteHook: McpDbWriteHook | undefined;
+export function setMcpDbWriteHook(fn: McpDbWriteHook): void {
+  mcpDbWriteHook = fn;
+}
+/** Native Keychain addon, handed in by the Electron main process (Databases beta). */
+let secretBackend: KeychainAddon | undefined;
+export function setSecretBackend(addon: KeychainAddon): void {
+  secretBackend = addon;
+}
+/**
+ * Databases renderer-only gate: one per process, shared by the routes and the socket handshake.
+ * Under Electron it refuses everything until main hands over the per-launch secret; in plain-node
+ * dev:web it stays open (documented residual, see middleware/dbRendererGate.ts).
+ */
+const dbRendererGate = createDbRendererGate({ embedded: !!process.versions.electron });
+/** Electron main calls this once, before startServer(). The secret is never logged or put in process.env. */
+export function setDbRendererSecret(secret: string): void {
+  dbRendererGate.setSecret(secret);
+}
+export function getSecretStore(): SecretStore {
+  return secretBackend ? new KeychainSecretStore(secretBackend) : new UnavailableSecretStore();
 }
 let sessionsRestored: Promise<void> = Promise.resolve();
 /** Resolves once restoreSessions (started in the background by startServer) settles. */
@@ -415,7 +466,7 @@ app.use(MCP_PATH, createMcpRoutes({
     const s = sessionManager.getSessionInfo(id);
     return s ? { sessionId: s.id, name: s.name } : undefined;
   },
-  tools: createMcpTools({
+  tools: [...createMcpTools({
     listSessions: () => sessionManager.getAllSessions(),
     getSession: (id) => sessionManager.getSessionInfo(id),
     tail: (id, lines) => sessionManager.tailLines(id, lines),
@@ -430,6 +481,9 @@ app.use(MCP_PATH, createMcpRoutes({
     },
     interrupt: (id) => sharedInputQueue.write(id, '\x1b'),
   }, os.homedir()),
+  // Databases beta: hidden while it is off. dbWiring and isDatabaseEnabled are declared further
+  // down; these closures read them only when a request arrives, after startup.
+  ...createDbMcpTools(() => dbWiring.agent, () => isDatabaseEnabled())],
 }));
 
 // Auth middleware — before routes
@@ -547,6 +601,63 @@ app.use('/api/chains', createChainRoutes({
   isEnabled: () => isBetaEnabled(currentConfig, 'betaSessionChains'),
   engine: chainEngine,
 }));
+// Beta Databases: /api/databases (404 while the flag is off, 403 off-machine).
+const isDatabaseEnabled = () => isBetaEnabled(currentConfig, 'betaDatabase');
+// The secret store is passed as a getter so a later setSecretBackend takes effect.
+const dataSourceService = new DataSourceService({ store: new DataSourceStore(path.join(dataDir, 'datasources.json')), secrets: getSecretStore });
+// db:changed is payload-less and goes only to the local-only room, never io.emit.
+const dbWiring = createDbWiring({
+  isEnabled: isDatabaseEnabled,
+  emitChanged: () => { io.to(DB_LOCAL_ROOM).emit('db:changed'); },
+  // Wrapped once in the wiring's SSH tunnel; no service gets this driver unwrapped (G1).
+  driver: mysqlDriver,
+  // The Keychain is read only here, when a pool or session opens (may throw → 502 in ConnectionManager).
+  // The Argus SSH key is read later still, only when a tunnel has to open (`loadKey`).
+  resolve: (id) => {
+    const view = dataSourceService.get(id);
+    if (!view) return null;
+    const { hasPassword: _p, hasSshPassphrase: _s, ...ds } = view;
+    const { password, sshPassphrase } = dataSourceService.resolveSecrets(id);
+    return {
+      ...connectOptionsFor(ds, password),
+      ssh: sshTargetFor(ds, { sshPassphrase, argusKey: () => dataSourceService.readArgusKey(id) }),
+    };
+  },
+  dataSource: (id) => dataSourceService.get(id),
+  tabStore: new DbTabStore(path.join(dataDir, 'dbtabs.json')),
+  consoleStore: new DbConsoleStore(path.join(dataDir, 'dbconsoles.json')),
+  historyStore: new DbHistoryStore(path.join(dataDir, 'dbhistory.json')),
+  exportHost: () => _dbExportHost,
+  // The MCP db tools read every source live; agent access is checked per call (never cached).
+  dataSources: () => dataSourceService.list(),
+  requestWrite: () => mcpDbWriteHook,
+  // Payload-light (no SQL, no rows), local-only room, beta on only.
+  onAgentWrite: (a) => { if (isDatabaseEnabled()) io.to(DB_LOCAL_ROOM).emit('db:agent-activity', a); },
+  // Console transactions: the wiring calls these only while the beta is on. Local-only room, no SQL.
+  // The wiring gates these on the beta already; checked here too, like onAgentWrite.
+  emitTx: (e) => { if (isDatabaseEnabled()) io.to(DB_LOCAL_ROOM).emit('db:tx', e); },
+  emitTxLost: (e) => { if (isDatabaseEnabled()) io.to(DB_LOCAL_ROOM).emit('db:tx-lost', e); },
+  isLiveWindow: (id) => windowRegistry.getState().windows.some((w) => w.id === id),
+  // Open console transactions (tab id, source name, since: no SQL); leftovers at startup were lost to a crash.
+  txMarkerStore: new DbTxMarkerStore(path.join(dataDir, 'dbtx.json')),
+});
+app.use('/api/databases', createDatabaseRoutes({
+  isEnabled: isDatabaseEnabled,
+  rendererGate: dbRendererGate,
+  service: dataSourceService,
+  testConnection: (ds, s) => testConnection(ds, s, mysqlDriver),
+  connections: dbWiring.connections,
+  tabs: dbWiring.tabs,
+  consoleText: dbWiring.consoleText,
+  consoles: dbWiring.consoles,
+  exports: dbWiring.exports,
+  changes: dbWiring.changes,
+  agent: dbWiring.agent,
+  tunnels: dbWiring.tunnels,
+  history: dbWiring.history,
+  takeLostAtStartup: dbWiring.takeLostAtStartup,
+  onDataSourcesChanged: dbWiring.notifyChanged,
+}));
 // Pass the mutable options object directly so the filesystem route reads the current
 // pickFolder fn at request time — Electron sets it via setPickFolderFn() before the
 // first request arrives, and the CLI path leaves it undefined (falling through to osascript).
@@ -613,6 +724,8 @@ app.use('/api/windows', createWindowRoutes(
 setupSocketHandler(io, sessionManager, authService, updateService, {
   inputQueue: sharedInputQueue,
   onUserInput: (id) => chainEngine.noteUserInput(id),
+  // db:result goes back to the issuing local socket only (never a room, never io.emit).
+  db: { rendererGate: dbRendererGate, isEnabled: isDatabaseEnabled, consoles: dbWiring.consoles },
 });
 
 // Production static file serving
@@ -693,9 +806,19 @@ export async function startServer(): Promise<void> {
     });
 }
 
+// Consoles, exports, changesets and agent statements stop together, then the pools close, then the SSH tunnels last (G5; see
+// createDbWiring's quit), all under one 5 s deadline. Each step logs its own failure, so none holds up quit.
+const closeDbConnections = (): Promise<void> => dbWiring.quit();
+
+/** Console transactions still open, for Electron's quit and window-close dialogs; [] while the beta is off (F16, in the wiring). */
+export function getOpenDbTransactions(): { dataSourceName: string; windowId: string | null }[] {
+  return dbWiring.openTransactions();
+}
+
 export async function shutdownServer(): Promise<void> {
   updateService.stop();
-  await sessionManager.shutdown();
+  // Database pools close alongside the sessions, not before them; a failing close never holds up the sessions.
+  await Promise.all([closeDbConnections(), sessionManager.shutdown()]);
   await ngrokService.stop();
 }
 
@@ -704,7 +827,8 @@ export async function shutdownServer(): Promise<void> {
 // menu item.
 export async function shutdownServerStoppingAll(): Promise<void> {
   updateService.stop();
-  await sessionManager.stopAllAndShutdown();
+  // Database pools close alongside the sessions, not before them; a failing close never holds up the sessions.
+  await Promise.all([closeDbConnections(), sessionManager.stopAllAndShutdown()]);
   await ngrokService.stop();
 }
 

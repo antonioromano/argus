@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SHORTCUTS, SHORTCUTS_BY_ID, type ShortcutActionId } from './registry.js';
+import { SHORTCUTS, SHORTCUTS_BY_ID, hiddenShortcuts, type ShortcutActionId } from './registry.js';
 import { resolveShortcuts, matchEvent, findConflicts } from './useShortcuts.js';
 import { isMac } from '../utils/platform.js';
 
@@ -116,5 +116,31 @@ describe('keyboard shortcuts sheet', () => {
   it('flags a rebind onto ⌘/ as a conflict', () => {
     const clash = findConflicts(resolveShortcuts({ 'command-palette': 'mod+/' }));
     expect(clash.has('command-palette') && clash.has('show-shortcuts')).toBe(true);
+  });
+});
+
+describe('beta-gated shortcuts', () => {
+  const dbOn = { betaDatabase: true };
+
+  it('binds Switch between Sessions and Database to ⌘⇧D under the Databases beta', () => {
+    const a = SHORTCUTS_BY_ID['toggle-database'];
+    expect(a).toMatchObject({ label: 'Switch between Sessions and Database', category: 'Navigation', defaultCombo: 'mod+shift+d', beta: 'betaDatabase' });
+  });
+
+  it('hides it while the beta is off and shows it once on', () => {
+    expect(hiddenShortcuts(null).has('toggle-database')).toBe(true);
+    expect(hiddenShortcuts({ betaDatabase: false }).has('toggle-database')).toBe(true);
+    expect(hiddenShortcuts(dbOn).has('toggle-database')).toBe(false);
+    expect(hiddenShortcuts(null).has('new-session')).toBe(false);
+  });
+
+  it('a hidden action neither matches nor conflicts', () => {
+    const resolved = resolveShortcuts({ 'open-diff': 'mod+shift+d' });
+    const off = hiddenShortcuts(null);
+    expect(matchEvent(press('D', { shiftKey: true }), resolved, undefined, off)).toBe('open-diff');
+    expect(findConflicts(resolved, off).size).toBe(0);
+    const on = hiddenShortcuts(dbOn);
+    expect([...findConflicts(resolved, on)].sort()).toEqual(['open-diff', 'toggle-database']);
+    expect(matchEvent(press('D', { shiftKey: true }), resolveShortcuts(), undefined, on)).toBe('toggle-database');
   });
 });

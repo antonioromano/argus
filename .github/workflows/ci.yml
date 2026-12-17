@@ -106,3 +106,9 @@ jobs:
           node -e "const a=require('./electron/resources/native-terminal/arm64/argus_native_terminal.node');
           for (const k of ['create','setFrame','feed','gridSize','setFontSize','destroy'])
           if (typeof a[k] !== 'function') { console.error('missing export', k); process.exit(1); }"
+
+      - name: Keychain addon loads and exports its surface
+        run: >
+          node -e "const a=require('./electron/resources/native-vault/arm64/argus_vault.node');
+          for (const k of ['get','set','remove','has'])
+          if (typeof a[k] !== 'function') { console.error('missing export', k); process.exit(1); }"

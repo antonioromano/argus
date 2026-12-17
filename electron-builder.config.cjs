@@ -33,6 +33,10 @@ module.exports = {
     'client/dist/**',
     'shared/dist/**',
     'node_modules/**',
+    // ssh2's optional crypto binding is built for the system Node at `npm
+    // install` and is ABI-incompatible with Electron; without it ssh2 falls
+    // back to its pure-JS crypto.
+    '!node_modules/ssh2/lib/protocol/crypto/build{,/**}',
     'package.json',
   ],
   // The ripgrep binary (server symbol search) ships inside @vscode/ripgrep's
@@ -101,6 +105,16 @@ module.exports = {
     {
       from: 'electron/resources/native-terminal',
       to: 'native-terminal',
+      filter: ['**/*'],
+    },
+    // Keychain addon for Databases secrets, built per-arch by the same
+    // `npm run build:native` into electron/resources/native-vault/<arch>/.
+    // extraResources for the same dlopen reason; resolved at runtime as
+    // resourcesPath/native-vault/${process.arch}/argus_vault.node
+    // (see resolveKeychainAddonPath in electron/src/main.ts).
+    {
+      from: 'electron/resources/native-vault',
+      to: 'native-vault',
       filter: ['**/*'],
     },
     // Layered macOS 26 app icon (Default / Dark / Tinted / Clear), compiled

@@ -27,6 +27,10 @@ export interface ToolDef<C> {
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: Record<string, boolean>;
+  /** False hides the tool: absent from tools/list, and a tools/call answers as for an unknown tool. Read per request. */
+  enabled?: () => boolean;
+  /** Appended to the initialize instructions while the tool is enabled (once per distinct text). */
+  instructions?: string;
   /** Throw ToolError for a caller-facing failure (returned as isError, not a protocol error). */
   run(args: Record<string, unknown>, ctx: C): Promise<ToolResult>;
 }
@@ -46,6 +50,13 @@ export interface RpcResponse {
   result?: unknown;
   error?: { code: number; message: string };
 }
+
+const isEnabled = <C>(t: ToolDef<C>): boolean => t.enabled?.() !== false;
+
+const BASE_INSTRUCTIONS =
+  'Argus runs coding-agent sessions side by side. start_session asks the user to approve a new session ' +
+  '(blocks until they decide); list_sessions / read_session show what every session is doing; ' +
+  'send_input and stop_session work only on sessions you started.';
 
 const isId = (v: unknown): v is Id => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v));
 const fail = (id: Id | null, code: number, message: string): RpcResponse => ({ jsonrpc: '2.0', id, error: { code, message } });
@@ -78,10 +89,7 @@ export async function handleRpc<C>(msg: unknown, tools: readonly ToolDef<C>[], c
           protocolVersion: version,
           capabilities: { tools: { listChanged: false } },
           serverInfo: SERVER_INFO,
-          instructions:
-            'Argus runs coding-agent sessions side by side. start_session asks the user to approve a new session ' +
-            '(blocks until they decide); list_sessions / read_session show what every session is doing; ' +
-            'send_input and stop_session work only on sessions you started.',
+          instructions: BASE_INSTRUCTIONS + [...new Set(tools.filter(isEnabled).map((t) => t.instructions ?? ''))].join(''),
         },
       };
     }
@@ -91,14 +99,14 @@ export async function handleRpc<C>(msg: unknown, tools: readonly ToolDef<C>[], c
       return {
         jsonrpc: '2.0', id,
         result: {
-          tools: tools.map((t) => ({
+          tools: tools.filter(isEnabled).map((t) => ({
             name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema,
             ...(t.annotations ? { annotations: t.annotations } : {}),
           })),
         },
       };
     case 'tools/call': {
-      const tool = tools.find((t) => t.name === params.name);
+      const tool = tools.find((t) => t.name === params.name && isEnabled(t));
       if (!tool) return fail(id, RPC.invalidParams, `Unknown tool: ${String(params.name)}`);
       const args = params.arguments ?? {};
       if (!args || typeof args !== 'object' || Array.isArray(args)) return fail(id, RPC.invalidParams, 'Arguments must be an object');

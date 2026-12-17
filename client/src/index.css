@@ -1086,7 +1086,19 @@ body {
   flex-direction: column;
   min-width: 0;
   background: var(--bg-0);
+  /* The Database surface (beta) is laid over the Sessions surface. */
+  position: relative;
 }
+/* Mosaic / Focus. Stays mounted under the Database surface: hidden, never
+   display:none, so terminals keep their size and nothing refits. */
+.argus-surface-sessions {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.argus-surface-sessions[data-hidden] { visibility: hidden; }
 
 /* "OTHERS" chip strip above the focused shell. */
 .argus-chip-strip {
@@ -1125,6 +1137,12 @@ body {
 .argus-viewctl-seg:hover { background: var(--bg-3); color: var(--fg-1); }
 .argus-viewctl-seg[aria-pressed="true"] { background: var(--bg-3); color: var(--fg-0); }
 .argus-viewctl-count { color: var(--fg-3); font-size: var(--t-caption); }
+/* Databases beta: Sessions | Database. Same segments as the View control, each
+   in a wrapper that carries the tooltip (a disabled button gets no hover). */
+.argus-surfacectl-item { display: inline-flex; }
+.argus-surfacectl-item + .argus-surfacectl-item { border-left: var(--hairline) solid var(--line-2); }
+.argus-viewctl-seg:disabled { cursor: default; color: var(--fg-4); }
+.argus-viewctl-seg:disabled:hover { background: transparent; color: var(--fg-4); }
 .argus-titlebar-slot {
   display: inline-flex;
   align-items: center;
@@ -3617,6 +3635,427 @@ button.argus-qa-grip:focus-visible { outline: 2px solid var(--sys-accent); outli
 .argus-tree-empty-action { all: unset; cursor: pointer; color: var(--accent); }
 .argus-tree-empty-action:hover { text-decoration: underline; }
 .argus-tree-empty-action:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: 2px; }
+/* Databases beta: the sidebar section. Hover changes background only; the
+   header ＋ is always laid out and only fades in, so nothing reflows. */
+.argus-db-section { display: flex; flex-direction: column; margin-bottom: var(--s-2); }
+.argus-db-head { padding: var(--s-1) var(--s-2); }
+.argus-db-head .argus-db-add { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.argus-db-head:hover .argus-db-add,
+.argus-db-head:focus-within .argus-db-add { opacity: 1; }
+.argus-db-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--row-pad-y) var(--s-2);
+  border-radius: var(--r-2);
+  color: var(--fg-1);
+  font-size: var(--t-sm);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease);
+}
+.argus-db-row:hover { background: var(--bg-2); color: var(--fg-0); }
+.argus-db-row:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-row[data-prod="true"] { box-shadow: inset 2px 0 0 var(--danger); }
+.argus-db-name { flex: 1; min-width: 0; }
+.argus-db-engine {
+  flex-shrink: 0;
+  padding: 0 var(--s-1);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-1);
+  font-family: var(--font-mono);
+  font-size: var(--t-eyebrow);
+  color: var(--fg-2);
+}
+.argus-db-prod {
+  flex-shrink: 0;
+  padding: 0 var(--s-1);
+  border-radius: var(--r-1);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: var(--t-eyebrow);
+  letter-spacing: var(--tracking-eye);
+}
+/* Idle dot; green while the source has a live connection. */
+.argus-db-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--line-3); }
+.argus-db-dot[data-connected] { background: var(--ok); }
+.argus-db-chevron { display: inline-flex; flex-shrink: 0; color: var(--fg-3); transition: transform var(--dur-fast) var(--ease); }
+.argus-db-chevron[data-open] { transform: rotate(90deg); }
+/* An expanded source's tabs and New console row, indented under its name. */
+.argus-db-children { display: flex; flex-direction: column; padding-left: var(--s-4); }
+.argus-db-children .argus-inline-surface-error { padding: var(--s-1) var(--s-2); }
+.argus-db-status { padding: var(--row-pad-y) var(--s-2); color: var(--fg-3); font-size: var(--t-sm); }
+.argus-db-tab { color: var(--fg-2); }
+.argus-db-tab[aria-current="true"] { background: var(--bg-3); color: var(--fg-0); }
+/* The × is always laid out (reserved space) and only fades in on hover/focus. */
+.argus-db-tab .argus-db-tab-close { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.argus-db-tab:hover .argus-db-tab-close,
+.argus-db-tab:focus-within .argus-db-tab-close { opacity: 1; }
+/* Unsaved grid changes: a dot after the tab's title (sidebar row and strip). Its slot is laid
+   out on every tab, transparent while nothing is pending, so a dot appearing never reflows. */
+.argus-db-tab-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: transparent; }
+.argus-db-tab-dot[data-pending] { background: var(--accent); }
+.argus-db-new-console { color: var(--fg-2); }
+.argus-db-pick { border: 0; background: transparent; font: inherit; width: 100%; box-sizing: border-box; text-align: left; }
+.argus-db-port { width: 96px; flex-shrink: 0; }
+.argus-db-link { font-size: var(--t-caption); }
+.argus-db-test { padding-top: var(--s-2); border-top: 1px solid var(--line-1); }
+/* The Argus public key and host key fingerprints: one selectable block that wraps anywhere. */
+.argus-db-pubkey {
+  padding: var(--s-1-5) var(--s-2); border: 1px solid var(--line-1); border-radius: var(--r-2);
+  background: var(--bg-1); color: var(--fg-1); overflow-wrap: anywhere; user-select: all;
+}
+/* Schema tree: each level indents by one step; leaves (columns, indexes) are
+   not interactive, so they get no hover. System schemas are muted. */
+.argus-db-tree { display: flex; flex-direction: column; min-height: 0; }
+.argus-db-tree-group { display: flex; flex-direction: column; padding-left: var(--s-3); }
+.argus-db-tree-group .argus-inline-surface-error { padding: var(--s-1) var(--s-2); }
+.argus-db-tree-row[data-system] { color: var(--fg-3); }
+.argus-db-tree-row[aria-selected="true"] { background: var(--bg-3); color: var(--fg-0); }
+.argus-db-chevron[data-hidden] { visibility: hidden; }
+.argus-db-leaf { cursor: default; color: var(--fg-2); }
+.argus-db-leaf:hover { background: transparent; color: var(--fg-2); }
+.argus-db-leaf-icon { display: inline-flex; flex-shrink: 0; width: var(--icon-sm); color: var(--warn); }
+.argus-db-more { color: var(--fg-3); }
+
+/* Database surface (beta): tab strip, breadcrumb, tree + tab body, status row. */
+.argus-db-surface {
+  --db-tree-w: 280px;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-0);
+}
+.argus-db-strip {
+  display: flex;
+  flex-shrink: 0;
+  overflow-x: auto;
+  background: var(--material-toolbar);
+  border-bottom: var(--hairline) solid var(--line-2);
+}
+.argus-db-strip-item {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 260px;
+  padding-right: var(--s-1);
+  border-right: var(--hairline) solid var(--line-2);
+  color: var(--fg-2);
+  transition: background var(--dur-fast) var(--ease);
+}
+.argus-db-strip-item:hover { background: var(--bg-2); color: var(--fg-0); }
+.argus-db-strip-item[data-active] { background: var(--bg-0); color: var(--fg-0); box-shadow: inset 0 -2px 0 var(--accent); }
+.argus-db-strip-item[data-prod] { background: var(--danger-bg); }
+.argus-db-strip-item[data-prod][data-active] { box-shadow: inset 0 -2px 0 var(--danger); }
+.argus-db-strip-tab {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3);
+  font-size: var(--t-sm);
+  cursor: pointer;
+}
+.argus-db-strip-tab:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-strip-title { min-width: 0; }
+.argus-db-strip-source { min-width: 0; }
+.argus-db-strip-item .argus-db-tab-close { opacity: 0; transition: opacity var(--dur-fast) var(--ease); }
+.argus-db-strip-item:hover .argus-db-tab-close,
+.argus-db-strip-item:focus-within .argus-db-tab-close,
+.argus-db-strip-item[data-active] .argus-db-tab-close { opacity: 1; }
+/* The surface when its lists couldn’t load: the error, then Back to Sessions. */
+.argus-db-surface-error { padding-bottom: var(--s-6); }
+/* The disconnected tree: idle until Connect. */
+.argus-db-tree-idle { display: flex; flex-direction: column; min-height: 100%; }
+.argus-db-crumbs {
+  flex-shrink: 0;
+  padding: var(--s-1-5) var(--s-4);
+  border-bottom: var(--hairline) solid var(--line-2);
+  color: var(--fg-1);
+}
+.argus-db-crumbs[data-prod] { background: var(--danger-bg); color: var(--danger); }
+.argus-db-body { flex: 1; min-height: 0; display: flex; }
+.argus-db-tree-pane {
+  width: var(--db-tree-w);
+  flex-shrink: 0;
+  overflow: auto;
+  padding: var(--s-1);
+  border-right: var(--hairline) solid var(--line-2);
+}
+.argus-db-tab-body { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+/* Every visited console stays mounted (Monaco keeps undo, cursor and scroll); only the active one shows. */
+.argus-db-console-slot { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; }
+.argus-db-console-slot[data-hidden] { visibility: hidden; }
+.argus-db-statusrow {
+  flex-shrink: 0;
+  padding: var(--s-1) var(--s-4);
+  border-top: var(--hairline) solid var(--line-2);
+  background: var(--material-toolbar);
+}
+/* Result grid (Databases beta, DataGrip style): sticky header row and row-number gutter, one
+ * line per cell. Rows are absolutely placed by the virtualizer; hover only tints. */
+.argus-db-grid-wrap { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--bg-0); }
+.argus-db-grid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  color: var(--fg-1);
+}
+.argus-db-grid[data-empty] { flex: none; }
+/* Cells are picked as a whole (click, shift-click, gutter, ⌘A), never as text. */
+.argus-db-grid { user-select: none; }
+.argus-db-grid:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-grid-canvas { position: relative; width: max-content; min-width: 100%; }
+.argus-db-grid-header,
+.argus-db-grid-row { display: grid; box-sizing: border-box; }
+.argus-db-grid-header { position: sticky; top: 0; z-index: 2; background: var(--bg-2); }
+.argus-db-grid-row { position: absolute; left: 0; width: 100%; }
+.argus-db-grid-row:hover { background: var(--bg-1); }
+.argus-db-grid-head,
+.argus-db-grid-corner,
+.argus-db-grid-cell,
+.argus-db-grid-gutter {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 var(--s-2);
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  border-right: var(--hairline) solid var(--line-2);
+  border-bottom: var(--hairline) solid var(--line-2);
+}
+.argus-db-grid-head {
+  gap: var(--s-1);
+  cursor: default;
+  user-select: none;
+  color: var(--fg-0);
+  font-weight: 600;
+  border-bottom-color: var(--line-1);
+}
+.argus-db-grid-head:hover { background: var(--bg-3); }
+.argus-db-grid-arrow { flex-shrink: 0; color: var(--accent); }
+.argus-db-grid-corner { position: sticky; left: 0; z-index: 3; background: var(--bg-2); border-bottom-color: var(--line-1); }
+.argus-db-grid-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  justify-content: flex-end;
+  background: var(--bg-1);
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.argus-db-grid-row[data-active] .argus-db-grid-gutter { color: var(--fg-1); }
+.argus-db-grid-cell { display: block; align-content: center; text-overflow: ellipsis; }
+.argus-db-grid-cell[data-numeric],
+.argus-db-grid-head[data-numeric] { text-align: right; justify-content: flex-end; }
+/* Pending grid changes (Plan 4): background and decoration only, never size. A selected cell's
+   tint covers its change tint; the failed row's danger tint covers the rest. */
+.argus-db-grid-cell[data-edit="modified"] { background: var(--info-bg); }
+.argus-db-grid-cell[data-edit="added"] { background: var(--diff-add); }
+.argus-db-grid-cell[data-edit="deleted"] { color: var(--fg-3); text-decoration: line-through; }
+.argus-db-grid-row[data-edit="failed"] .argus-db-grid-cell { background: var(--danger-bg); }
+.argus-db-grid-row[data-edit="added"] .argus-db-grid-gutter { color: var(--fg-1); }
+.argus-db-grid-cell[data-editing] { position: relative; overflow: visible; }
+.argus-db-cell-editor {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  margin: 0;
+  padding: 0 var(--s-2);
+  box-sizing: border-box;
+  border: none;
+  background: var(--bg-0);
+  color: var(--fg-0);
+  font: inherit;
+  text-align: inherit;
+  user-select: text;
+}
+.argus-db-cell-editor:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-cell-loading { color: var(--fg-3); }
+/* The selection: a tint only (background, never size), under the active cell's outline. */
+.argus-db-grid-cell[data-selected],
+.argus-db-grid-head[data-selected] { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.argus-db-grid-row[data-selected] .argus-db-grid-gutter { background: color-mix(in srgb, var(--accent) 18%, var(--bg-1)); color: var(--fg-0); }
+.argus-db-grid-cell[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.argus-db-grid-head[aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+.argus-db-null { color: var(--fg-3); font-style: italic; }
+.argus-db-trunc { color: var(--fg-3); }
+.argus-db-grid-foot {
+  flex-shrink: 0;
+  padding: var(--s-1) var(--s-3);
+  border-top: var(--hairline) solid var(--line-2);
+  background: var(--material-toolbar);
+}
+/* Cell viewer: a side panel in the results area. */
+.argus-db-cellviewer {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-1);
+  border-left: var(--hairline) solid var(--line-2);
+}
+.argus-db-cellviewer-head { flex-shrink: 0; padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3); border-bottom: var(--hairline) solid var(--line-2); }
+.argus-db-cellviewer-value {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--s-2) var(--s-3);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  color: var(--fg-1);
+  user-select: text;
+}
+.argus-db-cellviewer-hex { word-break: break-all; }
+.argus-db-cellviewer-edit { resize: none; border: none; background: var(--bg-0); }
+.argus-db-cellviewer-edit:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-cellviewer-foot { flex-shrink: 0; padding: var(--s-2) var(--s-3); border-top: var(--hairline) solid var(--line-2); }
+/* Console editor: the statement ⌘↵ would run (soft tint + a gutter bar) and, stronger, the one a run is executing. Background and a border inside the gutter's own width only: line height never changes. */
+.argus-db-stmt { background: var(--accent-bg); }
+.argus-db-stmt-running { background: var(--accent-glow); }
+.argus-db-stmt-gutter { box-sizing: border-box; border-left: 2px solid var(--accent); }
+/* Console tab: toolbar, editor on top (40 % of the tab body), results below. */
+.argus-db-console {
+  --db-console-editor-h: 40%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.argus-db-console-toolbar {
+  flex-shrink: 0;
+  padding: var(--s-1) var(--s-2);
+  border-bottom: var(--hairline) solid var(--line-2);
+  background: var(--material-toolbar);
+}
+.argus-db-console-toolbar .argus-db-console-tx {
+  padding-left: var(--s-2);
+  border-left: var(--hairline) solid var(--line-2);
+}
+.argus-db-console-editor {
+  flex: 0 0 var(--db-console-editor-h);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-bottom: var(--hairline) solid var(--line-2);
+}
+.argus-db-console-results { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* Table tab: toolbar (shares the console's), then the rows. */
+.argus-db-table { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* The table tab's WHERE filter: a keyword label, the SQL in mono, and Clear filter once applied. */
+.argus-db-filter {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: var(--ctl-h-sm);
+  padding: 0 var(--s-1) 0 var(--s-2);
+  background: var(--bg-3);
+  border: var(--hairline) solid var(--line-control);
+  border-radius: var(--r-2);
+}
+.argus-db-filter:focus-within { outline: 2px solid var(--sys-accent); outline-offset: -1px; }
+.argus-db-filter-label {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--t-caption);
+  color: var(--fg-3);
+}
+.argus-db-filter-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg-0);
+  font-family: var(--font-mono);
+  font-size: var(--t-body);
+}
+.argus-db-filter-input::placeholder { color: var(--fg-3); }
+/* Results of a run: a tab per statement, then the grid (and cell viewer) or a message. */
+.argus-db-results { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.argus-db-results-tabs {
+  flex-shrink: 0;
+  display: flex;
+  gap: var(--s-1);
+  padding: var(--s-1) var(--s-2) 0;
+  overflow-x: auto;
+  border-bottom: var(--hairline) solid var(--line-2);
+}
+.argus-db-results-tab {
+  flex-shrink: 0;
+  padding: var(--s-1) var(--s-2);
+  border: 0;
+  border-radius: var(--r-2) var(--r-2) 0 0;
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--t-xs);
+  cursor: pointer;
+}
+.argus-db-results-tab:hover { background: var(--bg-2); color: var(--fg-0); }
+.argus-db-results-tab[aria-selected="true"] { color: var(--fg-0); box-shadow: inset 0 -2px 0 var(--accent); }
+.argus-db-results-tab[data-tone="danger"] { color: var(--danger); }
+.argus-db-results-tab[data-tone="danger"][aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--danger); }
+.argus-db-results-tab:focus-visible { outline: 2px solid var(--sys-accent); outline-offset: -2px; }
+.argus-db-results-body { flex: 1; min-height: 0; display: flex; }
+.argus-db-results-grid { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.argus-db-results-toolbar {
+  flex-shrink: 0;
+  padding: var(--s-1) var(--s-2);
+  border-bottom: var(--hairline) solid var(--line-2);
+  background: var(--material-toolbar);
+}
+.argus-db-results-viewer { flex: 0 0 36%; min-width: 0; min-height: 0; }
+/* Grid editing: the edit bar (or the read-only line, or the detail's load error) sits between
+   the toolbar and an editable grid. Its height never depends on hover. */
+.argus-db-edit-bar {
+  flex-shrink: 0;
+  min-width: 0;
+  padding: var(--s-1) var(--s-2);
+  border-bottom: var(--hairline) solid var(--line-2);
+}
+.argus-db-edit-failure { min-width: 0; flex: 0 1 auto; }
+/* Preview SQL: the server's statements, read-only, selectable. */
+.argus-db-preview-sql {
+  margin: 0;
+  max-height: 50vh;
+  overflow: auto;
+  padding: var(--s-2) var(--s-3);
+  border: var(--hairline) solid var(--line-2);
+  border-radius: var(--r-2);
+  background: var(--bg-1);
+  font-family: var(--font-mono);
+  font-size: var(--t-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+/* Export sheet: the Rows choice is native radios with a label and an optional hint line;
+   Delimiter and Quote are one character each, so their fields stay narrow. */
+.argus-db-export-label { color: var(--fg-2); }
+.argus-db-export-scope { display: flex; align-items: flex-start; gap: var(--s-2); cursor: pointer; }
+.argus-db-export-scope input { margin: var(--s-0-5) 0 0; accent-color: var(--accent); }
+.argus-db-export-scope[data-disabled] { cursor: not-allowed; }
+/* Only the choice dims: a hint saying why it is off stays readable. */
+.argus-db-export-scope[data-disabled] > input,
+.argus-db-export-scope[data-disabled] .argus-db-export-scope-title { opacity: 0.5; }
+.argus-db-export-char { width: calc(var(--s-8) * 2); flex-shrink: 0; }
+.argus-db-results-message { flex: 1; min-width: 0; padding: var(--s-2) var(--s-3); overflow: auto; }
 /* Error state inside a settings pane or inspector section: left-aligned, not centred in the pane. */
 .argus-inline-surface-error { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); padding: var(--s-2) 0; }
 .argus-inline-surface-error .argus-error-actions { justify-content: flex-start; }

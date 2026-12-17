@@ -44,6 +44,50 @@ if (missing.length > 0) {
 console.log(`✔ dep-sync: all ${serverDeps.length} server runtime deps present in root package.json`);
 
 // ---------------------------------------------------------------------------
+// Check 1b: every package the packaged server or main process imports is a ROOT dependency.
+// ---------------------------------------------------------------------------
+// Check 1 trusts server/package.json; a dep declared only at the root (exceljs, loaded lazily with
+// `import('exceljs')` for XLSX export) or not declared anywhere (hoisted from another package)
+// slips past it. Scan the shipped sources instead: each static or dynamic bare import that isn't
+// a Node builtin, `electron` or a workspace package must be in root "dependencies", or the
+// packaged app throws ERR_MODULE_NOT_FOUND the first time that code runs.
+
+const { builtinModules } = await import('node:module');
+const BUILTINS = new Set(builtinModules.flatMap((m) => [m, `node:${m}`]));
+/** `import … from 'x'`, `export … from 'x'`, `import 'x'` and `import('x')`; type-only imports erase. */
+const BARE_IMPORT = /(?:^|[;\s])(?:import\s+(?!type\b)(?:[^;'"]*?\sfrom\s*)?|export\s+(?!type\b)[^;'"]*?\sfrom\s*|import\s*\(\s*)['"]([^'"./][^'"]*)['"]/g;
+const packageOf = (spec) => (spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]);
+
+function shippedTsFiles(dir) {
+  const out = [];
+  for (const entry of readdirSync(path.join(repoRoot, dir))) {
+    const rel = path.join(dir, entry);
+    if (statSync(path.join(repoRoot, rel)).isDirectory()) out.push(...shippedTsFiles(rel));
+    else if (entry.endsWith('.ts') && !entry.endsWith('.test.ts') && !entry.endsWith('.d.ts')) out.push(rel);
+  }
+  return out;
+}
+
+const unbundled = [];
+for (const file of ['server/src', 'electron/src'].flatMap(shippedTsFiles)) {
+  const src = readFileSync(path.join(repoRoot, file), 'utf8');
+  for (const [, spec] of src.matchAll(BARE_IMPORT)) {
+    const pkg = packageOf(spec);
+    if (BUILTINS.has(spec) || BUILTINS.has(pkg) || pkg === 'electron' || pkg.startsWith('@argus/')) continue;
+    if (!rootDeps.has(pkg)) unbundled.push(`${file}: '${spec}'`);
+  }
+}
+
+if (unbundled.length > 0) {
+  console.error('✖ dep-sync: shipped code imports packages missing from ROOT package.json dependencies:');
+  for (const u of unbundled) console.error(`    ${u}`);
+  console.error('\n  electron-builder bundles only root dependencies into app.asar. Add each package there.');
+  process.exit(1);
+}
+
+console.log('✔ dep-sync: every package server/src + electron/src import is a root dependency (exceljs included)');
+
+// ---------------------------------------------------------------------------
 // Check 2: no runtime (value) imports of a workspace package from packaged code.
 // ---------------------------------------------------------------------------
 
@@ -128,6 +172,25 @@ const DUPLICATED_CONSTS = [
   // Renderer ↔ Electron main: main cannot import renderer code either.
   { name: 'TERMINAL_SCROLLBACK', shared: 'client/src/constants/terminal.ts', server: 'electron/src/nativeTerminal/constants.ts' },
   { name: 'DOCS_URL', shared: 'client/src/constants/docs.ts', server: 'electron/src/helpLinks.ts' },
+  // Approval cards arm Run this long; main refuses an earlier DB write approve.
+  { name: 'START_DELAY_MS', shared: 'client/src/app/ui/useArming.ts', server: 'electron/src/dbWriteGate.ts' },
+  { name: 'NO_SUCH_PENDING_WRITE', shared: 'client/src/hooks/useDbWriteApprovals.ts', server: 'electron/src/dbWriteGate.ts' },
+  // Databases console: the renderer refuses a run past the server's limits with the server's words.
+  { name: 'MAX_STATEMENTS_PER_RUN', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
+  { name: 'CONSOLE_TEXT_MAX_BYTES', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
+  { name: 'RUN_STATEMENTS_MAX_BYTES', shared: 'client/src/app/database/sqlStatements.ts', server: 'server/src/services/db/limits.ts' },
+  // Databases export: the sheet points to Whole result before a rows body would hit the route's limit.
+  { name: 'EXPORT_BODY_MAX_BYTES', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/limits.ts' },
+  // The export sheet refuses a delimiter with the server's own words.
+  { name: 'DELIMITER_MESSAGE', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/export/writers.ts' },
+  // Grid Submit refuses past the server's limit before sending.
+  { name: 'MAX_CHANGES_PER_SUBMIT', shared: 'client/src/app/database/editModel.ts', server: 'server/src/services/db/limits.ts' },
+  // A table tab's filter field stops at the server's limit.
+  { name: 'FILTER_MAX_CHARS', shared: 'client/src/app/database/runStore.ts', server: 'server/src/services/db/limits.ts' },
+  // Copy quotes identifiers with a copy of the server's quoteIdent.
+  { name: 'MAX_IDENT_CHARS', shared: 'client/src/app/database/copyFormats.ts', server: 'server/src/services/db/classify.ts' },
+  // The renderer-only Databases gate: the header the window sends and the server reads.
+  { name: 'DB_SECRET_HEADER', shared: 'client/src/services/api.ts', server: 'server/src/middleware/dbRendererGate.ts' },
 ];
 
 /** Read `[export ]const NAME = /…/flags;` out of a TS source file, as its literal text. */
@@ -143,7 +206,46 @@ function regexLiteral(file, name) {
 const DUPLICATED_REGEXES = [
   { name: 'FLAG_PATTERN', shared: 'client/src/settings-backup/parseSettingsFile.ts', server: 'server/src/routes/config.ts' },
   { name: 'COMMAND_PATTERN', shared: 'client/src/settings-backup/parseSettingsFile.ts', server: 'server/src/routes/config.ts' },
+  // Databases: an export writes the same SQL as Copy (shared/test-fixtures/db-copy-export-parity.json pins the rest).
+  { name: 'NUMBER_LITERAL', shared: 'client/src/app/database/copyFormats.ts', server: 'server/src/services/db/export/writers.ts' },
+  // Grid editing: the renderer shows read-only (or refuses the value) where planChangeset would refuse.
+  { name: 'BINARY_TYPE_RE', shared: 'client/src/app/database/editability.ts', server: 'server/src/services/db/cellValue.ts' },
+  { name: 'TRANSACTIONAL_ENGINE_RE', shared: 'client/src/app/database/editability.ts', server: 'server/src/services/db/changeset.ts' },
+  { name: 'LONE_SURROGATE', shared: 'client/src/app/database/editModel.ts', server: 'server/src/services/db/changeset.ts' },
 ];
+
+/** `[export ]function NAME(…) { … }` out of a TS source file, braces balanced, whitespace collapsed. */
+function functionSource(file, name) {
+  const src = readFileSync(path.join(repoRoot, file), 'utf8');
+  const m = new RegExp(`(?:export )?function ${name}\\s*\\(`).exec(src);
+  if (!m) return null;
+  const open = src.indexOf('{', m.index);
+  let depth = 0;
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) {
+      return src.slice(m.index, i + 1).replace(/^export /, '').replace(/\s+/g, ' ');
+    }
+  }
+  return null;
+}
+
+// Functions copied across the boundary: the renderer's check must accept exactly what the server does.
+const DUPLICATED_FUNCTIONS = [
+  { name: 'validDelimiters', shared: 'client/src/app/database/useDbExport.ts', server: 'server/src/services/db/export/writers.ts' },
+  // The data source sheet asks before a save the server will reconnect for (pending grid edits are dropped).
+  { name: 'canonical', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
+  { name: 'needsReconnect', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
+  // The sheet asks for a secret before a test the server won't pair a saved one with (G3).
+  { name: 'sameSshKeyTarget', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
+  { name: 'sameTarget', shared: 'client/src/app/database/dataSourceForm.ts', server: 'server/src/routes/databases.ts' },
+];
+
+const functionDrift = DUPLICATED_FUNCTIONS.filter((f) => {
+  const a = functionSource(f.shared, f.name);
+  const b = functionSource(f.server, f.name);
+  return a === null || b === null || a !== b;
+}).map((f) => `${f.name}: ${f.shared} and ${f.server} differ (or one is missing)`);
 
 const regexDrift = DUPLICATED_REGEXES.filter((r) => {
   const a = regexLiteral(r.shared, r.name);
@@ -151,7 +253,7 @@ const regexDrift = DUPLICATED_REGEXES.filter((r) => {
   return a === null || b === null || a !== b;
 }).map((r) => `${r.name}: ${r.shared}=${regexLiteral(r.shared, r.name)} vs ${r.server}=${regexLiteral(r.server, r.name)}`);
 
-const drifted = [...regexDrift, ...DUPLICATED_CONSTS.filter((c) => {
+const drifted = [...functionDrift, ...regexDrift, ...DUPLICATED_CONSTS.filter((c) => {
   const a = constValue(c.shared, c.name);
   const b = constValue(c.server, c.name);
   return a === null || b === null || a !== b;
@@ -164,7 +266,7 @@ if (drifted.length > 0) {
   process.exit(1);
 }
 
-console.log(`✔ dep-sync: ${DUPLICATED_CONSTS.length + DUPLICATED_REGEXES.length} cross-boundary constant(s) in sync`);
+console.log(`✔ dep-sync: ${DUPLICATED_CONSTS.length + DUPLICATED_REGEXES.length + DUPLICATED_FUNCTIONS.length} cross-boundary constant(s) in sync`);
 
 /**
  * Read `export const NAME[: Type] = { … }` out of a TS source file and return
@@ -296,3 +398,85 @@ if (headlessVersion && /^6\.0\./.test(headlessVersion)) {
 } else {
   console.log('✔ dep-sync: @xterm/headless patch not applicable (not 6.0.x or not installed)');
 }
+
+// ---------------------------------------------------------------------------
+// Check 5: ssh2 ships without native code.
+// ---------------------------------------------------------------------------
+// ssh2 (Databases SSH tunnel) has two optional native pieces, both built for the
+// system Node at `npm install` and ABI-incompatible with Electron:
+//  - `cpu-features`: the root `overrides` entry (`file:./scripts/stubs/cpu-features`)
+//    only keeps npm from downloading and building the real package. npm resolves
+//    that `file:` path from ssh2's own folder, so the lockfile's `resolved`
+//    (node_modules/ssh2/scripts/stubs/cpu-features) points at a path that does not
+//    exist and npm leaves a dangling `node_modules/cpu-features` link to it;
+//    scripts/postinstall.js removes that link. A symlink out of the tree is what
+//    electron-builder can ship dangling (ruling G11), so at either place ssh2 can
+//    load it from (the root, or ssh2's own node_modules) only "absent" or a real
+//    directory holding the stub passes.
+//  - lib/protocol/crypto/build: excluded from app.asar in electron-builder's
+//    `files`, AFTER 'node_modules/**' (a later include would bring it back).
+// ssh2 wraps both in try/catch and falls back to pure JS.
+
+const { lstatSync } = await import('node:fs');
+const { createRequire } = await import('node:module');
+const SSH2_BINDING_EXCLUSION = '!node_modules/ssh2/lib/protocol/crypto/build{,/**}';
+const STUB_VERSION = '0.0.0-argus-stub';
+
+const ssh2Problems = [];
+if (!rootDeps.has('ssh2')) {
+  ssh2Problems.push('ssh2 is not in ROOT package.json "dependencies" (the packaged app would not bundle it)');
+}
+
+let cpuFound = false;
+for (const rel of ['node_modules/cpu-features', 'node_modules/ssh2/node_modules/cpu-features']) {
+  const dir = path.join(repoRoot, rel);
+  let stat = null;
+  try {
+    stat = lstatSync(dir);
+  } catch {
+    continue; /* absent: ssh2 runs without it */
+  }
+  cpuFound = true;
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    ssh2Problems.push(
+      `${rel} is a symlink (or not a directory); electron-builder can ship it dangling.\n` +
+        '      Run `node scripts/postinstall.js` (or `npm install` without --ignore-scripts) to remove it.',
+    );
+    continue;
+  }
+  let version = null;
+  try {
+    version = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).version;
+  } catch {
+    /* unreadable: reported below */
+  }
+  if (version !== STUB_VERSION) {
+    ssh2Problems.push(
+      `${rel} is version ${version}, not the stub ${STUB_VERSION}: its native addon would ship.\n` +
+        '      Keep the root "overrides" entry for cpu-features, delete the folder and run `npm install`.',
+    );
+  }
+}
+
+const builderConfig = createRequire(import.meta.url)(path.join(repoRoot, 'electron-builder.config.cjs'));
+const builderFiles = Array.isArray(builderConfig.files) ? builderConfig.files : [];
+const exclusionAt = builderFiles.lastIndexOf(SSH2_BINDING_EXCLUSION);
+const includeAt = builderFiles.lastIndexOf('node_modules/**');
+if (exclusionAt === -1) {
+  ssh2Problems.push(
+    `electron-builder.config.cjs "files" lacks '${SSH2_BINDING_EXCLUSION}': ssh2's Node-ABI binding would ship.`,
+  );
+} else if (includeAt === -1 || exclusionAt < includeAt) {
+  ssh2Problems.push(
+    `electron-builder.config.cjs "files" has '${SSH2_BINDING_EXCLUSION}' before 'node_modules/**' (or no such include):\n` +
+      "      patterns apply in order, so a later include brings ssh2's Node-ABI binding back. Move the exclusion after it.",
+  );
+}
+
+if (ssh2Problems.length > 0) {
+  console.error('✖ dep-sync: ssh2 would ship native code the packaged app cannot load:');
+  for (const p of ssh2Problems) console.error(`    ${p}`);
+  process.exit(1);
+}
+
+console.log(`✔ dep-sync: ssh2 bundled without native code (cpu-features ${cpuFound ? 'stub' : 'absent'}, crypto binding excluded)`);

@@ -47,7 +47,7 @@ export interface SettingsTransfer {
  * open dialog, parse, preview; on apply, back the current state up first, then
  * the three ordered writes of applyImport.
  */
-export function useSettingsTransfer(config: AppConfig, onSave: (patch: Partial<AppConfig>) => Promise<AppConfig>): SettingsTransfer {
+export function useSettingsTransfer(config: AppConfig, onSave: (patch: Partial<AppConfig>) => Promise<AppConfig | null>): SettingsTransfer {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [applying, setApplying] = useState(false);
   const bridge = typeof window === 'undefined' ? undefined : window.electronSettings;
@@ -99,7 +99,12 @@ export function useSettingsTransfer(config: AppConfig, onSave: (patch: Partial<A
         return;
       }
       const deps: ApplyDeps = {
-        updateConfig: onSave,
+        // null: the user kept unsaved database changes the import would drop (Databases beta off).
+        updateConfig: async (patch) => {
+          const saved = await onSave(patch);
+          if (saved === null) throw new Error('cancelled to keep unsaved database changes');
+          return saved;
+        },
         createTemplate: (req) => api.createTemplate(req),
         updateTemplate: (id, req) => api.updateTemplate(id, req),
         importLaunchers: async (items) => {

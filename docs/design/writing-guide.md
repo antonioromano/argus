@@ -19,7 +19,8 @@ nouns are capitalized.
 | New session | New Session |
 
 Proper nouns keep their capitals: Argus, Claude, Codex, Gemini, GitHub, Mac, macOS, ngrok, tmux, and the
-named surfaces **Focus**, **Mosaic**, **Session Inspector**, **Waiting Inbox**, plus the terminal kinds
+named surfaces **Focus**, **Mosaic**, **Session Inspector**, **Waiting Inbox**, the main-area surfaces
+**Sessions** and **Database** (Databases beta: "Switch to Database"), plus the terminal kinds
 **Universal**, **Advanced** and **Native**.
 
 ## 2. Title Case in menus

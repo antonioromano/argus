@@ -2,6 +2,7 @@ import { BrowserWindow, app, shell, screen } from 'electron';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { readFileSync, writeFileSync } from 'fs';
+import { isAppNavigation } from './ipcGuards.js';
 import { resolveMenuTarget } from './menuTarget.js';
 import { trafficLights, DEFAULT_TITLEBAR_H } from './titlebarMetrics.js';
 import { debounce, resolveInitialBounds, MIN_WIDTH, MIN_HEIGHT } from './windowBounds.js';
@@ -217,7 +218,7 @@ export function createAppWindow(windowId: string): BrowserWindow {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
-    if (url.startsWith(appOrigin)) return; // in-app nav (reload, routing) OK
+    if (isAppNavigation(url, appOrigin)) return; // in-app nav (reload, routing) OK
     e.preventDefault();
     if (/^(https?:|mailto:)/.test(url)) shell.openExternal(url);
   });

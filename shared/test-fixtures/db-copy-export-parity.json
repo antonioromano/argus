@@ -1,0 +1,94 @@
+{
+  "comment": "One input, the text Copy puts on the clipboard for it, pinned for both sides: client/src/app/database/copyFormats.parity.test.ts checks formatCopy, server/src/services/db/export/writers.test.ts checks the export writers (file = this text + a final newline). Binary cells are {binaryHex} here; the server side gets them as Buffers.",
+  "columns": [
+    {
+      "name": "id",
+      "type": "LONGLONG",
+      "schema": "app",
+      "table": "items",
+      "tableAlias": "i",
+      "orgName": "id",
+      "primaryKey": true,
+      "numeric": true
+    },
+    {
+      "name": "label",
+      "type": "VAR_STRING",
+      "schema": "app",
+      "table": "items",
+      "tableAlias": "i",
+      "orgName": "label",
+      "primaryKey": false,
+      "numeric": false
+    },
+    {
+      "name": "note",
+      "type": "BLOB",
+      "schema": "app",
+      "table": "items",
+      "tableAlias": "i",
+      "orgName": "note",
+      "primaryKey": false,
+      "numeric": false
+    },
+    {
+      "name": "raw",
+      "type": "BLOB",
+      "schema": "app",
+      "table": "items",
+      "tableAlias": "i",
+      "orgName": "raw",
+      "primaryKey": false,
+      "numeric": false
+    },
+    {
+      "name": "amount",
+      "type": "NEWDECIMAL",
+      "schema": "app",
+      "table": "items",
+      "tableAlias": "i",
+      "orgName": "amount",
+      "primaryKey": false,
+      "numeric": true
+    }
+  ],
+  "rows": [
+    [
+      1,
+      "a,b",
+      "q\"q",
+      {
+        "binaryHex": "0xcafe"
+      },
+      "12.50"
+    ],
+    [
+      2,
+      "t\tt",
+      "l1\nl2",
+      {
+        "binaryHex": "0x"
+      },
+      null
+    ],
+    [
+      "9007199254740993",
+      null,
+      "O'Brien \\ a|b\r\nend",
+      null,
+      "-1e3"
+    ]
+  ],
+  "expected": {
+    "csv": "id,label,note,raw,amount\n1,\"a,b\",\"q\"\"q\",0xcafe,12.50\n2,t\tt,\"l1\nl2\",0x,\n9007199254740993,,\"O'Brien \\ a|b\r\nend\",,-1e3",
+    "csv:noHeaders": "1,\"a,b\",\"q\"\"q\",0xcafe,12.50\n2,t\tt,\"l1\nl2\",0x,\n9007199254740993,,\"O'Brien \\ a|b\r\nend\",,-1e3",
+    "tsv": "id\tlabel\tnote\traw\tamount\n1\ta,b\t\"q\"\"q\"\t0xcafe\t12.50\n2\t\"t\tt\"\t\"l1\nl2\"\t0x\t\n9007199254740993\t\t\"O'Brien \\ a|b\r\nend\"\t\t-1e3",
+    "tsv:noHeaders": "1\ta,b\t\"q\"\"q\"\t0xcafe\t12.50\n2\t\"t\tt\"\t\"l1\nl2\"\t0x\t\n9007199254740993\t\t\"O'Brien \\ a|b\r\nend\"\t\t-1e3",
+    "markdown": "| id | label | note | raw | amount |\n| --- | --- | --- | --- | --- |\n| 1 | a,b | q\"q | 0xcafe | 12.50 |\n| 2 | t\tt | l1<br>l2 | 0x |  |\n| 9007199254740993 |  | O'Brien \\ a\\|b<br>end |  | -1e3 |",
+    "markdown:noHeaders": "| 1 | a,b | q\"q | 0xcafe | 12.50 |\n| 2 | t\tt | l1<br>l2 | 0x |  |\n| 9007199254740993 |  | O'Brien \\ a\\|b<br>end |  | -1e3 |",
+    "json": "[\n  {\n    \"id\": 1,\n    \"label\": \"a,b\",\n    \"note\": \"q\\\"q\",\n    \"raw\": \"0xcafe\",\n    \"amount\": \"12.50\"\n  },\n  {\n    \"id\": 2,\n    \"label\": \"t\\tt\",\n    \"note\": \"l1\\nl2\",\n    \"raw\": \"0x\",\n    \"amount\": null\n  },\n  {\n    \"id\": \"9007199254740993\",\n    \"label\": null,\n    \"note\": \"O'Brien \\\\ a|b\\r\\nend\",\n    \"raw\": null,\n    \"amount\": \"-1e3\"\n  }\n]",
+    "json:noHeaders": "[\n  [\n    1,\n    \"a,b\",\n    \"q\\\"q\",\n    \"0xcafe\",\n    \"12.50\"\n  ],\n  [\n    2,\n    \"t\\tt\",\n    \"l1\\nl2\",\n    \"0x\",\n    null\n  ],\n  [\n    \"9007199254740993\",\n    null,\n    \"O'Brien \\\\ a|b\\r\\nend\",\n    null,\n    \"-1e3\"\n  ]\n]",
+    "sql-insert": "INSERT INTO `app`.`items` (`id`, `label`, `note`, `raw`, `amount`) VALUES (1, 'a,b', 'q\"q', 0xcafe, 12.50);\nINSERT INTO `app`.`items` (`id`, `label`, `note`, `raw`, `amount`) VALUES (2, 't\tt', 'l1\nl2', X'', NULL);\nINSERT INTO `app`.`items` (`id`, `label`, `note`, `raw`, `amount`) VALUES (9007199254740993, NULL, 'O''Brien \\\\ a|b\r\nend', NULL, -1e3);",
+    "sql-insert:noHeaders": "INSERT INTO `app`.`items` (`id`, `label`, `note`, `raw`, `amount`) VALUES (1, 'a,b', 'q\"q', 0xcafe, 12.50);\nINSERT INTO `app`.`items` (`id`, `label`, `note`, `raw`, `amount`) VALUES (2, 't\tt', 'l1\nl2', X'', NULL);\nINSERT INTO `app`.`items` (`id`, `label`, `note`, `raw`, `amount`) VALUES (9007199254740993, NULL, 'O''Brien \\\\ a|b\r\nend', NULL, -1e3);"
+  }
+}

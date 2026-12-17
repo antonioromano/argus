@@ -1,3 +1,6 @@
+import type { AppConfig, BetaFlag } from '@argus/shared';
+import { isBetaEnabled } from '../utils/betaFlags.js';
+
 /**
  * The single source of truth for renderer keyboard shortcuts.
  *
@@ -19,6 +22,7 @@ export type ShortcutActionId =
   | 'open-shell'
   | 'toggle-inspector'
   | 'toggle-theme'
+  | 'toggle-database'
   | 'terminal-search'
   | 'clear-terminal'
   | 'terminal-newline'
@@ -43,6 +47,9 @@ export interface ShortcutAction {
   note?: string;
   /** Defaults to 'global'. */
   scope?: ShortcutScope;
+  /** A beta feature's action: while that flag is off it is hidden from Settings
+   *  and the cheatsheet, never matches a keystroke and never counts as a conflict. */
+  beta?: BetaFlag;
 }
 
 export const SHORTCUTS: readonly ShortcutAction[] = [
@@ -68,6 +75,10 @@ export const SHORTCUTS: readonly ShortcutAction[] = [
   // dedupe gate (see useMenuCommandHandlers). Monaco binds ⌘⇧L (Select All
   // Occurrences): the menu item is gated while an editor has focus.
   { id: 'toggle-theme', label: 'Toggle light and dark theme', category: 'Navigation', defaultCombo: 'mod+shift+l' },
+  // Databases beta. Renderer keydown only: the app menu has no beta gating, so
+  // the native menu item (and with it ⌘⇧D over a native terminal) waits for the
+  // beta to graduate.
+  { id: 'toggle-database', label: 'Switch between Sessions and Database', category: 'Navigation', defaultCombo: 'mod+shift+d', beta: 'betaDatabase' },
   // Shares ⌘⇧F with session-search on purpose (VS Code's Find in Files key): while
   // the explorer scope is active its action wins (see keyboard/scopes).
   { id: 'find-in-files', label: 'Find in files', category: 'Explorer', defaultCombo: 'mod+shift+f', scope: 'explorer', note: 'While the file explorer is open' },
@@ -88,3 +99,11 @@ export const SHORTCUTS_BY_ID: Record<ShortcutActionId, ShortcutAction> = Object.
 export const CATEGORY_ORDER: ShortcutCategory[] = ['Sessions', 'Navigation', 'Explorer', 'Terminal', 'Help'];
 
 export const scopeOf = (a: ShortcutAction): ShortcutScope => a.scope ?? 'global';
+
+const NONE: ReadonlySet<ShortcutActionId> = new Set();
+
+/** Actions whose beta feature is off in `config` (see `ShortcutAction.beta`). */
+export function hiddenShortcuts(config: Partial<AppConfig> | null | undefined): ReadonlySet<ShortcutActionId> {
+  const out = SHORTCUTS.filter((a) => a.beta && !isBetaEnabled(config, a.beta)).map((a) => a.id);
+  return out.length ? new Set(out) : NONE;
+}

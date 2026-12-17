@@ -123,7 +123,7 @@ export function createConfigRoutes(configStore: ConfigStore, onConfigChange?: (c
 
   router.put('/', asyncHandler(async (req, res) => {
     const current = await configStore.load();
-    const { defaultAgent, customAgents, agentFlags, notificationsEnabled, notifyOnWaiting, notifyOnDone, notifyOnPrChecks, notificationSound, showClock, clockShowSeconds, showStatusBar, restoreLayoutOnLaunch, othersFolderName, preventSleepWhileRunning, confirmCloseShell, exitSessionsOnQuit, confirmExitOnQuit, keyboardShortcuts, uiFontSize, codeFontSize, mosaicWaitingStyle, mosaicOrientation, density, debugToolsEnabled, ptyBackend, tileQuickActions, showTerminalBadge, tileRunningIndicator, quickActionPromptedAt, introSeen, defaultTerminalEngine, defaultRunMode, confirmQuitDirectSessions, launchFolderRoots, showUsageMeter, usageMeterParts, usageWarnContext, usageWarnPlan, showPrStatus, inspectorSide, inspectorVisible, inspectorWidth, inspectorCollapsed, autoApprovalEnabled, mcpServerEnabled, claudeRenderer, defaultSessionView, betaActivityTimeline, betaWorktreeLifecycle, betaSessionTemplates, betaHandoff, betaSessionChains, showTips, discovery } = req.body;
+    const { defaultAgent, customAgents, agentFlags, notificationsEnabled, notifyOnWaiting, notifyOnDone, notifyOnPrChecks, notificationSound, showClock, clockShowSeconds, showStatusBar, restoreLayoutOnLaunch, othersFolderName, preventSleepWhileRunning, confirmCloseShell, exitSessionsOnQuit, confirmExitOnQuit, keyboardShortcuts, uiFontSize, codeFontSize, mosaicWaitingStyle, mosaicOrientation, density, debugToolsEnabled, ptyBackend, tileQuickActions, showTerminalBadge, tileRunningIndicator, quickActionPromptedAt, introSeen, defaultTerminalEngine, defaultRunMode, confirmQuitDirectSessions, launchFolderRoots, showUsageMeter, usageMeterParts, usageWarnContext, usageWarnPlan, showPrStatus, inspectorSide, inspectorVisible, inspectorWidth, inspectorCollapsed, autoApprovalEnabled, mcpServerEnabled, claudeRenderer, defaultSessionView, betaActivityTimeline, betaWorktreeLifecycle, betaSessionTemplates, betaHandoff, betaSessionChains, betaDatabase, showTips, discovery } = req.body;
 
     if (keyboardShortcuts !== undefined && !isStringRecord(keyboardShortcuts)) {
       res.status(400).json({ error: 'keyboardShortcuts must be an object of string action ids to string combos.' });
@@ -259,6 +259,7 @@ export function createConfigRoutes(configStore: ConfigStore, onConfigChange?: (c
       betaSessionTemplates: typeof betaSessionTemplates === 'boolean' ? betaSessionTemplates : current.betaSessionTemplates,
       betaHandoff: typeof betaHandoff === 'boolean' ? betaHandoff : current.betaHandoff,
       betaSessionChains: typeof betaSessionChains === 'boolean' ? betaSessionChains : current.betaSessionChains,
+      betaDatabase: typeof betaDatabase === 'boolean' ? betaDatabase : current.betaDatabase,
       showTips: typeof showTips === 'boolean' ? showTips : current.showTips,
       discovery: discovery !== undefined ? sanitizeDiscovery(discovery, current.discovery) : current.discovery,
     };

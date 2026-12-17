@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import type { LaunchActionResult, PendingLaunchView, SaveAsLauncher } from '@argus/shared';
 import { Button, Icon, Row, Stack, Text } from '../../components/primitives/index.js';
+import { START_DELAY_MS, useArming } from './useArming.js';
 
-export const START_DELAY_MS = 1000;
+export { START_DELAY_MS };
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'launcher';
 
 interface Props {
@@ -21,31 +22,15 @@ export function PendingLaunchCard({ view, index, onApprove, onDiscard }: Props) 
   const [trust, setTrust] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  // Start arms START_DELAY_MS after the card appears, and re-arms whenever the
-  // card moves (index) or the window regains focus (epoch), so a click aimed
-  // elsewhere can't approve it. `armKey` identifies the current arming period;
-  // the ref mirrors the completed one so a click landing before React
-  // re-renders still sees the truth.
-  const [epoch, setEpoch] = useState(0);
-  const [armedKey, setArmedKey] = useState('');
-  const armedKeyRef = useRef('');
-  const armKey = `${index}:${epoch}`;
-  const armed = armedKey === armKey;
-  useEffect(() => {
-    const t = setTimeout(() => { armedKeyRef.current = armKey; setArmedKey(armKey); }, START_DELAY_MS);
-    return () => clearTimeout(t);
-  }, [armKey]);
-  useEffect(() => {
-    const onFocus = () => { armedKeyRef.current = ''; setEpoch((n) => n + 1); };
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, []);
+  // Start arms START_DELAY_MS after the card appears and re-arms when it moves or the window
+  // regains focus (useArming), so a click aimed elsewhere can't approve it.
+  const { armed, isArmed } = useArming(index);
 
   const canUpdate = view.source === 'run' && !!view.launcherId && view.warnings.some((w) => w.kind === 'launcher-changed');
   const busy = view.state === 'starting';
   const expired = view.state === 'expired';
   const start = async () => {
-    if (armedKeyRef.current !== armKey || busy || expired) return;
+    if (!isArmed() || busy || expired) return;
     const saveAs: SaveAsLauncher | undefined = canUpdate && update
       ? { id: view.launcherId!, label: view.label, overwrite: true }
       : view.source === 'new' && save && view.canSaveAsLauncher ? { id: saveId, label: saveLabel } : undefined;

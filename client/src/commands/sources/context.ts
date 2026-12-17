@@ -34,6 +34,12 @@ export interface CommandContext {
   toggleInspector(): void;
   /** The handler a registered keyboard scope (the explorer) owns for `id`, if active. */
   scopedHandler(id: ShortcutActionId): (() => void) | null;
+  /** Databases beta on and at least one database tab open. */
+  databaseAvailable: boolean;
+  /** This window shows the Database surface. */
+  databaseShown: boolean;
+  /** Flip this window between the Sessions and Database surfaces. */
+  toggleDatabase(): void;
 
   // sources/view.ts
   inspectorSide: 'left' | 'right';

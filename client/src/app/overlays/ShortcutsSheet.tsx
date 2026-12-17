@@ -13,6 +13,8 @@ interface ShortcutsSheetProps {
   resolved: ResolvedShortcuts;
   conflicts: ReadonlySet<ShortcutActionId>;
   overrides?: Record<string, string>;
+  /** Registry actions to leave out (a beta that is off). */
+  hidden?: ReadonlySet<ShortcutActionId>;
   onClose: () => void;
   /** Open Settings on the given pane (always 'keyboard' here). */
   onCustomize: (pane: 'keyboard') => void;
@@ -23,7 +25,7 @@ interface ShortcutsSheetProps {
  * Shortcuts; plan 002). Generated from the registry and the live app menu, so
  * a rebind in Settings → Keyboard shows up the next time it opens.
  */
-export function ShortcutsSheet({ resolved, conflicts, overrides, onClose, onCustomize }: ShortcutsSheetProps) {
+export function ShortcutsSheet({ resolved, conflicts, overrides, hidden, onClose, onCustomize }: ShortcutsSheetProps) {
   const [query, setQuery] = useState('');
   // Asked once per window (describeMenu caches); outside Electron it is [] and
   // the sheet shows the registry and the system roles only.
@@ -35,8 +37,8 @@ export function ShortcutsSheet({ resolved, conflicts, overrides, onClose, onCust
   }, []);
 
   const groups = useMemo(
-    () => buildCheatsheet(resolved, conflicts, overrides, menu),
-    [resolved, conflicts, overrides, menu],
+    () => buildCheatsheet(resolved, conflicts, overrides, menu, hidden),
+    [resolved, conflicts, overrides, menu, hidden],
   );
   const shown = useMemo(() => filterCheatsheet(groups, query), [groups, query]);
 

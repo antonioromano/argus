@@ -27,6 +27,8 @@ const PROPER = new Set([
   'Argus', 'Claude', 'Codex', 'Gemini', 'GitHub', 'Mac', 'macOS', 'ngrok', 'tmux',
   'Focus', 'Mosaic', 'Session', 'Inspector', 'Waiting', 'Inbox', 'Find', 'Jump',
   'Universal', 'Advanced', 'Native', 'Chat',
+  // The main area's two surfaces (Databases beta): "Switch between Sessions and Database".
+  'Sessions', 'Database',
 ]);
 
 /** Words after the first that break sentence case (acronyms and symbols pass). */

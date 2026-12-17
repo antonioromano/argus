@@ -199,6 +199,7 @@ export interface AppConfig {
   betaSessionTemplates?: boolean; // F10
   betaHandoff?: boolean; // F12
   betaSessionChains?: boolean; // F13
+  betaDatabase?: boolean; // F14
   // In-app tips: a one-time hint the first time a feature would help (default: true).
   showTips?: boolean;
   /** Tips, notification ask, beta promos and the getting-started checklist.
@@ -250,7 +251,8 @@ export type BetaFlag =
   | 'betaWorktreeLifecycle'
   | 'betaSessionTemplates'
   | 'betaHandoff'
-  | 'betaSessionChains';
+  | 'betaSessionChains'
+  | 'betaDatabase';
 
 /**
  * Claude Code's terminal renderer for sessions Argus spawns.
@@ -321,6 +323,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   betaSessionTemplates: false,
   betaHandoff: false,
   betaSessionChains: false,
+  betaDatabase: false,
   showTips: true,
   discovery: { tipsSeen: [], tipLastShownAt: 0, notifAskedAt: 0, used: [], checklistStartedAt: 0, checklistDone: [], checklistDismissed: false, betaPromosHidden: [] },
 };
@@ -1364,6 +1367,17 @@ export interface ClientToServerEvents {
   'ct:leave': (sessionId: string) => void;
   'ct:input': (payload: { sessionId: string; data: string }) => void;
   'ct:resize': (payload: { sessionId: string; cols: number; rows: number }) => void;
+  // Beta Databases (local, unexposed sockets only)
+  /** Run statements in a console (or the page query of a table tab). Results stream as `db:result` to this socket. */
+  'db:run': (req: DbRunRequest, ack: (a: DbRunAck) => void) => void;
+  /** Load the next page of one result of a run. */
+  'db:fetch-more': (req: DbFetchMoreRequest, ack: (a: DbSimpleAck) => void) => void;
+  /** Stop a run (KILL QUERY on a side connection). */
+  'db:cancel': (req: { tabId: string; runId: string }) => void;
+  /** Switch a console's transaction mode (manual = autocommit off). */
+  'db:tx-mode': (req: DbTxModeRequest, ack: (a: DbTxAck) => void) => void;
+  /** Commit or roll back a console's open transaction. */
+  'db:tx-end': (req: DbTxEndRequest, ack: (a: DbTxAck) => void) => void;
 }
 
 /**
@@ -1465,6 +1479,16 @@ export interface ServerToClientEvents {
   'groups:changed': () => void;
   /** profiles.json changed (any window): refetch /api/profiles. */
   'profiles:changed': () => void;
+  /** Beta Databases: tabs or live connections changed; refetch the workspace. Room `db:local` only. */
+  'db:changed': () => void;
+  /** Beta Databases: one step of a console / table-tab run. Sent to the issuing socket only. */
+  'db:result': (e: DbResultEvent) => void;
+  /** Beta Databases: an agent write changed rows on a data source. Room `db:local` only. */
+  'db:agent-activity': (a: DbAgentActivity) => void;
+  /** Beta Databases: a console's transaction state changed. Room `db:local` only. */
+  'db:tx': (e: DbTxEvent) => void;
+  /** Beta Databases: a console's open transaction was rolled back because its connection closed. Room `db:local` only. */
+  'db:tx-lost': (e: DbTxLost) => void;
   /** Beta F13: a chain was created, removed, armed, disarmed or fired; refetch. */
   'chains:changed': () => void;
   // Companion terminal responses
@@ -2186,3 +2210,213 @@ export interface ProfilesResponse extends ProfilesState {
 export const PROFILE_NAME_MAX = 40;
 export const PROFILE_AVATAR_MAX = 16;
 export const PROFILE_MAX = 20;
+
+// ---- Databases ----
+
+export type DbEngine = 'mysql';
+export type DataSourceColor = 'none' | 'test' | 'prod';
+/**
+ * verify = TLS with certificate chain + host name checks; encrypt = TLS without
+ * checks (self-signed dev servers); off = no TLS. Missing means the default:
+ * off for loopback hosts, verify for everything else.
+ */
+export type TlsMode = 'verify' | 'encrypt' | 'off';
+export type SshKeySource = 'file' | 'argus';
+/** keySource missing = 'file'. 'file' needs keyPath; 'argus' has no keyPath and a server-set publicKey. */
+export interface DataSourceSsh {
+  host: string; port: number; user: string;
+  keySource?: SshKeySource; keyPath?: string;
+  /** OpenSSH public key of the Argus key pair. Set by the server only; ignored in input. */
+  publicKey?: string;
+  hostKeyFingerprint?: string;
+}
+export interface DataSource {
+  id: string; name: string; engine: DbEngine;
+  host: string; port: number; user: string; database?: string;
+  color: DataSourceColor; readOnly: boolean;
+  ssh?: DataSourceSsh;
+  options?: { tls?: TlsMode; connectTimeoutMs?: number };
+  /** What Argus sessions may do through the MCP db tools. Missing = 'off'; read-only wins. */
+  agentAccess?: DbAgentAccess;
+}
+/** What the renderer sees: never a secret. */
+export interface DataSourceView extends DataSource { hasPassword: boolean; hasSshPassphrase: boolean }
+/**
+ * Create/update body. `password`: undefined = unchanged, '' = clear, other = set.
+ * `regenerateSshKey`: replace the Argus key pair on save.
+ */
+export interface DataSourceInput extends Omit<DataSource, 'id'> { password?: string; sshPassphrase?: string; regenerateSshKey?: boolean }
+export type TestConnectionStepId = 'ssh' | 'sshAuth' | 'connect' | 'login' | 'query';
+export interface TestConnectionStep { id: TestConnectionStepId; ok: boolean; ms: number; error?: string }
+export interface SshHostKeyCheck { status: 'unknown' | 'mismatch'; fingerprint: string; expected?: string }
+export interface TestConnectionResult { ok: boolean; steps: TestConnectionStep[]; serverVersion?: string; hostKey?: SshHostKeyCheck }
+export interface DataSourceListResponse { dataSources: DataSourceView[] }
+/** PUT answer: `reconnected` — the update closed the source's pool and sessions (runs and grid edits are gone). */
+export interface DataSourceUpdateResponse extends DataSourceView { reconnected: boolean }
+export type DbTabKind = 'table' | 'console';
+export interface DbTab { id: string; dataSourceId: string; kind: DbTabKind; title: string; schema?: string; table?: string; createdAt: number }
+export interface DbOpenTabRequest { dataSourceId: string; kind: DbTabKind; schema?: string; table?: string }
+export interface DbConnectionState { dataSourceId: string; serverVersion: string }
+/**
+ * `owners`: console tab id → id of the window that owns it (in memory on the server; lost on restart).
+ * `transactions`: console tab id → its transaction state. `lostTransactions`: names of data sources whose
+ * transactions were lost in a crash (shown once).
+ */
+export interface DbWorkspace {
+  tabs: DbTab[]; connections: DbConnectionState[]; owners: Record<string, string>;
+  transactions: Record<string, DbTxState>; lostTransactions?: string[];
+}
+/** A console tab's transaction as its session last reported it. `since`: when it opened (ms epoch), null when closed. `manual`: autocommit off. `seq` grows on every change; keep the highest. */
+export interface DbTxState { open: boolean; since: number | null; manual: boolean; seq: number }
+export interface DbTxModeRequest { tabId: string; windowId: string; manual: boolean }
+export interface DbTxEndRequest {
+  tabId: string; windowId: string; action: 'commit' | 'rollback'; confirmed?: boolean;
+  /** The `since` of the open transaction the user answered about. Given and not the tab's current open one: nothing runs. */
+  since?: number | null;
+}
+export type DbTxAck = { ok: true; state: DbTxState } | { ok: false; error: string } | { ok: false; confirm: { target: string } };
+export interface DbTxEvent { tabId: string; state: DbTxState }
+/**
+ * Rolled back because its connection closed. `windowId`: the console's owner, null when none.
+ * `duringCommit`: the connection closed while a COMMIT was in flight, so it may have applied.
+ */
+export interface DbTxLost { tabId: string; dataSourceName: string; windowId: string | null; duringCommit?: true }
+/** Agent access to a data source (MCP db tools). The effective level is the stricter of this and `readOnly`. */
+export type DbAgentAccess = 'off' | 'read' | 'readwrite';
+/** An agent write on a prod-colored source waiting for the user's approval card. */
+export interface DbWriteApprovalRequest {
+  dataSourceId: string; dataSourceName: string;
+  /** `name (host[/database])` as shown on the card. */
+  target: string;
+  statement: string;
+  requester: { sessionId: string; name: string };
+}
+export type DbWriteDecision = { ok: true } | { ok: false; error: string };
+export interface PendingDbWriteView {
+  id: string; dataSourceName: string; target: string; statement: string; requestedBy: string; receivedAt: number;
+}
+/** Payload of main's `dbwrite:changed` hint. `expired`: a card left because nobody answered it in
+ *  time (not an approve, deny or abort), so the window can say so. */
+export interface DbWriteChangedHint { expired?: { id: string; requestedBy: string } }
+export type DbHistoryOutcome = 'ok' | 'error' | 'denied';
+export interface DbHistoryEntry {
+  id: string; dataSourceId: string; at: number;
+  /** Only 'agent' in this plan; the history UI plan adds 'console'. */
+  source: 'agent';
+  sessionId: string; sessionName: string;
+  sql: string; kind: 'read' | 'write'; outcome: DbHistoryOutcome;
+  rowCount?: number; affectedRows?: number; error?: string;
+}
+export interface DbHistoryResponse { entries: DbHistoryEntry[] }
+/**
+ * An agent write that ran, or (`notRun`, a short reason) a prod write the user approved that
+ * didn't run after all; the renderer shows a toast for each. Never carries the statement.
+ */
+export type DbAgentActivity =
+  | { dataSourceName: string; sessionName: string; affectedRows: number; notRun?: undefined }
+  | { dataSourceName: string; sessionName: string; notRun: string };
+export interface DbPage<T> { items: T[]; offset: number; hasMore: boolean }
+export interface DbSchemaInfo { name: string; system: boolean }
+export type DbObjectKind = 'table' | 'view';
+export interface DbObjectInfo { name: string; kind: DbObjectKind }
+/**
+ * `generated`: a VIRTUAL / STORED generated column (read-only cell); an expression default
+ * (`DEFAULT_GENERATED`) is not one. `autoIncrement`: may be left empty in a new row.
+ */
+export interface DbColumnInfo { name: string; type: string; nullable: boolean; primaryKey: boolean; defaultValue: string | null; generated: boolean; autoIncrement: boolean }
+export interface DbIndexInfo { name: string; unique: boolean; columns: string[] }
+export interface DbForeignKeyInfo { name: string; columns: string[]; refSchema: string; refTable: string; refColumns: string[] }
+/** `engine` from information_schema.TABLES (`InnoDB`, `MyISAM`, …); null when the server reports none. */
+export interface DbTableDetail { columns: DbColumnInfo[]; indexes: DbIndexInfo[]; foreignKeys: DbForeignKeyInfo[]; engine: string | null }
+
+// Consoles and result grids (the `db:run` / `db:result` protocol).
+/** A cell the server didn't send as a plain value: text over 64 KB, or any binary value (hex preview). */
+export interface DbCellLong { kind: 'text' | 'binary'; preview: string; bytes: number; truncated: boolean }
+export type DbCell = string | number | null | DbCellLong;
+/**
+ * `table` is the column's origin table (empty for an expression), `tableAlias` the name the
+ * statement gave it (`FROM t a` → `a`): a self-join has two aliases of one table.
+ */
+export interface DbResultColumn { name: string; type: string; schema: string; table: string; tableAlias: string; orgName: string; primaryKey: boolean; numeric: boolean }
+/** A table tab's page query: user SQL placed in `WHERE (…)`, and one ORDER BY column (the PK is appended as tiebreak). */
+export interface DbTableQuery { filter?: string; orderBy?: { column: string; dir: 'asc' | 'desc' } }
+/** `table`: table tabs only; ignored for consoles. */
+export interface DbRunRequest { tabId: string; windowId: string; runId: string; statements?: string[]; confirmed?: boolean; table?: DbTableQuery }
+export type DbRunAck =
+  | { ok: true }
+  | { ok: false; error: string }
+  /** `commitsOpenTx`: a transaction is (or will be) open on the console and a statement here commits it implicitly. */
+  | { ok: false; confirm: { target: string; statements: string[]; commitsOpenTx?: true } };
+export interface DbFetchMoreRequest { tabId: string; runId: string; index: number }
+export type DbSimpleAck = { ok: true } | { ok: false; error: string };
+/** Why the server marks a result not editable (DbResultEvent `columns`). */
+export type DbNotEditable = 'set-operation';
+export type DbResultEvent =
+  /**
+   * `notEditable`: the server knows the rows can't be edited whatever the column metadata says
+   * ('set-operation': a top-level UNION / INTERSECT / EXCEPT may mix rows of other tables).
+   */
+  | { runId: string; index: number; type: 'columns'; sql: string; columns: DbResultColumn[]; notEditable?: DbNotEditable }
+  | { runId: string; index: number; type: 'rows'; offset: number; rows: DbCell[][] }
+  | { runId: string; index: number; type: 'done'; rowCount: number; hasMore: boolean; elapsedMs: number }
+  | { runId: string; index: number; type: 'ok'; affectedRows: number; info: string; elapsedMs: number }
+  | { runId: string; index: number; type: 'error'; message: string }
+  | { runId: string; type: 'end'; cancelled: boolean };
+export interface DbConsoleState { text: string; owner: string | null }
+export interface DbCellRequest { schema: string; table: string; column: string; key: Record<string, string | number | null> }
+export interface DbCellValue { kind: 'text' | 'binary'; value: string; bytes: number }
+
+// Grid editing: the changeset protocol (Plan 4). Values are literal strings end to end; the server never converts them.
+export type DbEditValue = string | null;
+export type DbKeyValue = string | number | null;
+/** `key` is exactly the table's primary key; `original` holds the loaded value of each column in `set`. */
+export type DbRowChange =
+  | { op: 'update'; key: Record<string, DbKeyValue>; set: Record<string, DbEditValue>; original: Record<string, DbKeyValue> }
+  | { op: 'insert'; values: Record<string, DbEditValue> }
+  | { op: 'delete'; key: Record<string, DbKeyValue> };
+/** `tabId`: the console whose result is being edited; with a transaction open there, the changes run inside it. */
+export interface DbChangesetRequest { schema: string; table: string; changes: DbRowChange[]; dryRun?: boolean; confirmed?: boolean; tabId?: string }
+export type DbChangesetResponse =
+  | { kind: 'preview'; statements: string[] }
+  | { kind: 'confirm'; target: string; updates: number; inserts: number; deletes: number }
+  /** `inTransaction`: applied inside the console's open transaction (not committed yet). */
+  | { kind: 'applied'; updated: number; inserted: number; deleted: number; inTransaction?: true }
+  /** Rolled back. `change` = index into the request's `changes`, null when no single change failed (timeout, COMMIT). */
+  | { kind: 'failed'; change: number | null; error: string };
+
+// Export to a file (Plan 3b).
+export type DbExportFormat = 'csv' | 'tsv' | 'json' | 'jsonl' | 'sql' | 'markdown' | 'xlsx';
+/**
+ * `delimiter` and `quote` apply to CSV (one character each, not a line break, not the same). `nullAs` is how
+ * CSV, TSV, Markdown and XLSX write NULL; `dates: 'iso'` writes DATETIME and TIMESTAMP values
+ * as `YYYY-MM-DDTHH:MM:SS[.fff]` (no zone added). `escapeFormulas` ("Escape spreadsheet formulas",
+ * on by default) prefixes a CSV or TSV cell starting with `=`, `+`, `-`, `@`, TAB or CR with `'`.
+ */
+export interface DbExportOptions { format: DbExportFormat; delimiter: string; quote: string; headers: boolean; nullAs: 'empty' | 'NULL'; dates: 'asIs' | 'iso'; escapeFormulas: boolean }
+/** 'rows' = the selection or the loaded rows, sent in the body; 'whole' = the statement run again on the server. */
+export type DbExportScope = 'rows' | 'whole';
+export interface DbExportRequest {
+  options: DbExportOptions; scope: DbExportScope; confirmed?: boolean;
+  /** Suggested file name without extension, e.g. the table or "result". */
+  name: string;
+  /** scope 'rows' */ columns?: DbResultColumn[]; rows?: DbCell[][];
+  /**
+   * scope 'rows': the columns to write, as indexes into `columns` (all when absent). Every column
+   * is sent so the server can complete a cut value by its table's key even when the key isn't written.
+   */
+  cols?: number[];
+  /** scope 'whole' */ source?: { tabId: string; runId: string; index: number };
+  /** The requesting window's id: the save dialog opens as a sheet on it (never a path). */
+  windowId?: string;
+}
+/**
+ * An export's progress. `fileName` is the base name only: no path ever reaches the renderer.
+ * `truncatedCells`: values written as their 64 KB preview (their full value couldn't be read).
+ * `changedCells` / `warning`: XLSX values changed to fit Excel (cut to its 32,767-character cell
+ * limit, or stripped of control characters XML can't hold), each counted once.
+ */
+export interface DbExportStatus {
+  id: string; state: 'running' | 'done' | 'error' | 'cancelled'; rows: number; fileName: string;
+  error?: string; truncatedCells?: number; changedCells?: number; warning?: string;
+}
+export type DbExportStart = { canceled: true } | DbExportStatus;

@@ -1,4 +1,7 @@
-import type { AppInfo, HelpActionResult, Launcher, LaunchActionResult, MenuCommandWire, PendingLaunchView, SaveAsLauncher } from '@argus/shared';
+import type {
+  AppInfo, DbWriteChangedHint, DbWriteDecision, HelpActionResult, Launcher, LaunchActionResult, MenuCommandWire,
+  PendingDbWriteView, PendingLaunchView, SaveAsLauncher,
+} from '@argus/shared';
 import type { LauncherImportItem, LauncherImportResult } from '../settings-backup/applyImport.js';
 
 /** True when the renderer is running on macOS (Electron always is, but kept explicit). */
@@ -85,8 +88,32 @@ export interface ElectronHelpBridge {
   reportIssue(): Promise<HelpActionResult>;
 }
 
+/** Databases renderer-only gate: the per-launch secret main hands only to the app window's preload.
+ *  Sent on /api/databases* requests and in the socket handshake; never stored or logged. */
+export interface ElectronDbAuthBridge {
+  readonly secret?: string;
+}
+
+/** Databases dialogs. The SSH key picker answers a path only, never the file's content; null when canceled. */
+export interface ElectronDatabasesBridge {
+  pickSshKeyFile(): Promise<string | null>;
+}
+
+/** Approval cards for agent writes to prod data sources (preload `electronDbWrite`). Main approves
+ *  only for a focused window's main frame and only that window's own cards. */
+export interface ElectronDbWriteBridge {
+  list(): Promise<PendingDbWriteView[]>;
+  approve(id: string): Promise<DbWriteDecision>;
+  deny(id: string): Promise<void>;
+  /** `hint.expired` names a card that left because nobody answered it in time. */
+  onChanged(cb: (hint?: DbWriteChangedHint) => void): () => void;
+}
+
 declare global {
   interface Window {
+    electronDbAuth?: ElectronDbAuthBridge;
+    electronDbWrite?: ElectronDbWriteBridge;
+    electronDatabases?: ElectronDatabasesBridge;
     electronApp?: ElectronAppBridge;
     electronHelp?: ElectronHelpBridge;
     electronNotifications?: ElectronNotificationsBridge;

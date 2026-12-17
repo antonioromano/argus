@@ -70,4 +70,13 @@ export const BETA_FEATURES: readonly BetaFeature[] = [
     caveats: [{ text: 'Once by default' }, { text: 'Types into the target session', warn: true }, { text: 'At most 10 per hour each' }],
     docsSlug: 'session-chains',
   },
+  {
+    flag: 'betaDatabase',
+    ref: 'F14',
+    label: 'Databases',
+    description: 'Browse and edit MySQL databases next to your sessions, with passwords kept in the Keychain.',
+    how: 'Sidebar → Databases → ＋',
+    caveats: [{ text: 'MySQL only' }, { text: 'This Mac only, not over the tunnel' }],
+    docsSlug: 'database',
+  },
 ];

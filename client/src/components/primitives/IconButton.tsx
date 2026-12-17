@@ -21,6 +21,8 @@ interface IconButtonProps {
   shortcut?: string;
   /** Muted second tooltip line (e.g. state); also exposed as aria-description. */
   detail?: string;
+  /** -1 keeps it out of the tab order (a control reached another way, e.g. Delete on its row). */
+  tabIndex?: number;
 }
 
 export function IconButton({
@@ -37,6 +39,7 @@ export function IconButton({
   tooltip = true,
   shortcut,
   detail,
+  tabIndex,
 }: IconButtonProps) {
   const dim = size === 'sm' ? 'var(--ctl-h-sm)' : 'var(--ctl-h-md)';
   const iconSize = size === 'sm' ? 12 : 14;
@@ -64,6 +67,7 @@ export function IconButton({
       aria-description={detail}
       aria-keyshortcuts={shortcut ? ariaShortcut(shortcut) : undefined}
       aria-pressed={pressed}
+      tabIndex={tabIndex}
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       className={btnClass}

@@ -13,7 +13,7 @@
 import { DEFAULT_CONFIG, type AppConfig } from '@argus/shared';
 import type { PaneId } from './registry.js';
 import { SHORTCUTS } from '../../../keyboard/registry.js';
-import { BETA_FEATURES } from '../../../utils/betaFlags.js';
+import { BETA_FEATURES, isBetaEnabled } from '../../../utils/betaFlags.js';
 import { KIND_LABEL, kindOf } from '../../ui/terminalKind.js';
 import {
   BACKEND_OPTIONS,
@@ -369,18 +369,23 @@ const BASE: readonly SettingDescriptor[] = [
 ];
 
 /** One row per shortcut, generated so the keyboard registry stays the source of its copy. */
-const SHORTCUT_SETTINGS: readonly SettingDescriptor[] = SHORTCUTS.map((s) => ({
-  id: `shortcut:${s.id}`,
-  pane: 'keyboard' as const,
-  section: s.category,
-  label: s.label,
-  hint: s.note,
-  keywords: ['shortcut', 'keyboard', 'binding', 'hotkey'],
-  keys: ['keyboardShortcuts'],
-  kind: 'custom' as const,
-  modified: (c: AppConfig) => !s.fixed && c.keyboardShortcuts?.[s.id] !== undefined,
-  format: (c: AppConfig) => c.keyboardShortcuts?.[s.id] ?? s.defaultCombo,
-}));
+const SHORTCUT_SETTINGS: readonly SettingDescriptor[] = SHORTCUTS.map((s) => {
+  const beta = s.beta;
+  return {
+    id: `shortcut:${s.id}`,
+    pane: 'keyboard' as const,
+    section: s.category,
+    label: s.label,
+    hint: s.note,
+    keywords: ['shortcut', 'keyboard', 'binding', 'hotkey'],
+    keys: ['keyboardShortcuts'],
+    kind: 'custom' as const,
+    modified: (c: AppConfig) => !s.fixed && c.keyboardShortcuts?.[s.id] !== undefined,
+    format: (c: AppConfig) => c.keyboardShortcuts?.[s.id] ?? s.defaultCombo,
+    // A beta's shortcut exists only while that beta is on (search skips it too).
+    ...(beta ? { visibleWhen: (c: AppConfig) => isBetaEnabled(c, beta) } : {}),
+  };
+});
 
 /** One row per beta flag, generated from BETA_FEATURES for the same reason. */
 const BETA_SETTINGS: readonly SettingDescriptor[] = BETA_FEATURES.map((f) => ({

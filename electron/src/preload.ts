@@ -227,6 +227,32 @@ contextBridge.exposeInMainWorld('electronNotifications', {
   },
 });
 
+// Databases renderer-only gate: the per-launch secret, read once at preload time (main answers only
+// our own app window's main frame). Sent on /api/databases* requests and in the socket handshake.
+contextBridge.exposeInMainWorld('electronDbAuth', {
+  secret: (() => { try { const s = ipcRenderer.sendSync('db:renderer-secret'); return typeof s === 'string' ? s : undefined; } catch { return undefined; } })(),
+});
+
+// Databases dialogs. The SSH key picker hands back a path only; the server reads the key when it connects.
+contextBridge.exposeInMainWorld('electronDatabases', {
+  pickSshKeyFile: () => ipcRenderer.invoke('db:pick-ssh-key'),
+});
+
+// Approval cards for agent writes to prod data sources. Main checks the sender (a focused Argus
+// window's main frame to approve) and that the card belongs to that window.
+contextBridge.exposeInMainWorld('electronDbWrite', {
+  // Inline type imports: a top-level `import type` would make this script a module.
+  list: (): Promise<import('@argus/shared').PendingDbWriteView[]> => ipcRenderer.invoke('dbwrite:list'),
+  approve: (id: string): Promise<import('@argus/shared').DbWriteDecision> => ipcRenderer.invoke('dbwrite:approve', id),
+  deny: (id: string): Promise<void> => ipcRenderer.invoke('dbwrite:deny', id),
+  // The hint names a card that expired (main's tick), so the window can toast it; else undefined.
+  onChanged: (cb: (hint?: import('@argus/shared').DbWriteChangedHint) => void) => {
+    const l = (_e: unknown, hint?: import('@argus/shared').DbWriteChangedHint) => cb(hint);
+    ipcRenderer.on('dbwrite:changed', l);
+    return () => ipcRenderer.off('dbwrite:changed', l);
+  },
+});
+
 // Deep-link launch approvals. Approval/launcher writes are validated in main
 // (sender must be a focused Argus window's main frame).
 contextBridge.exposeInMainWorld('electronLaunch', {

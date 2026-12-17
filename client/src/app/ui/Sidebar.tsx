@@ -51,6 +51,8 @@ interface SidebarProps {
   sessionTree?: ReactNode;
   /** Session Inspector (stacked layout): fills the space below the tree. Hidden while collapsed. */
   inspector?: ReactNode;
+  /** Databases beta: the data source list, after the tree and before the checklist. Hidden while collapsed. */
+  databases?: ReactNode;
   /** Getting-started checklist: top of the slot below the tree. Rendered collapsed too (it shows a rail row then). */
   checklist?: ReactNode;
   /** Reports the collapsed state, so the app knows whether `inspector` is actually on screen. */
@@ -61,7 +63,7 @@ interface SidebarProps {
   toggleRequest?: number;
 }
 
-export function Sidebar({ version, ngrokConnected, sessionTree, inspector, checklist, onCollapsedChange, expandRequest, toggleRequest }: SidebarProps) {
+export function Sidebar({ version, ngrokConnected, sessionTree, databases, inspector, checklist, onCollapsedChange, expandRequest, toggleRequest }: SidebarProps) {
   const [collapsed, setCollapsed] = useState<boolean>(readSidebarCollapsed);
   const [animating, setAnimating] = useState<'collapsing' | 'collapsing-2' | 'expanding' | 'expanding-2' | null>(null);
   const { sidebarW } = useDensity();
@@ -349,6 +351,7 @@ export function Sidebar({ version, ngrokConnected, sessionTree, inspector, check
         </div>
       )}
 
+      {databases && !collapsed && <div data-sidebar-no-toggle>{databases}</div>}
       {checklist && <div data-sidebar-no-toggle style={{ display: 'contents' }}>{checklist}</div>}
       {inspector && !collapsed
         ? <div className="argus-sidebar-inspector">{inspector}</div>

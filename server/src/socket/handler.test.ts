@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setupSocketHandler, dropUnauthorizedSockets } from './handler.js';
+import { DB_LOCAL_ROOM } from './rooms.js';
+import { createDbRendererGate } from '../middleware/dbRendererGate.js';
 import { AuthService } from '../services/AuthService.js';
 import type { Server, Socket } from 'socket.io';
 import type { SessionManager } from '../services/SessionManager.js';
@@ -130,7 +132,8 @@ test('the handshake records token + exposure on socket.data for later re-checks'
   const auth = new AuthService();
   const s = fakeSocket('t1');
   gateResult(auth, s);
-  assert.deepEqual(s.data, { token: 't1', exposedRequest: false });
+  // dbRenderer: no db deps (so no renderer gate) → never the app window.
+  assert.deepEqual(s.data, { token: 't1', exposedRequest: false, dbRenderer: false });
 });
 
 // S11: sockets were only checked at the handshake.
@@ -191,4 +194,134 @@ test('setupSocketHandler re-checks live sockets the moment a password is set', (
   assert.equal(s.disconnected, false);
   auth.setPassword('pw');
   assert.equal(s.disconnected, true, 'a socket admitted before enforcement must not keep its session');
+});
+
+/** Drive the real connection handler with a socket carrying the given handshake data. */
+function connectWith(data: Record<string, unknown> | undefined): Set<string> {
+  const joined = new Set<string>();
+  let connection: ((socket: Socket) => void) | undefined;
+  const io = {
+    use: () => io,
+    on: (ev: string, fn: (socket: Socket) => void) => { if (ev === 'connection') connection ??= fn; return io; },
+  };
+  setupSocketHandler(
+    io as unknown as Server,
+    {} as SessionManager,
+    new AuthService(),
+    { broadcastToSocket: () => {}, checkForUpdate: async () => {} } as unknown as UpdateService,
+  );
+  const socket = {
+    id: 's1',
+    handshake: { auth: {}, query: {} },
+    data,
+    on: () => {},
+    emit: () => {},
+    join: (room: string) => { joined.add(room); },
+    leave: (room: string) => { joined.delete(room); },
+  } as unknown as Socket;
+  connection!(socket);
+  return joined;
+}
+
+test('exposed sockets never join db:local', () => {
+  assert.equal(DB_LOCAL_ROOM, 'db:local');
+  assert.equal(connectWith({ exposedRequest: false, dbRenderer: true }).has(DB_LOCAL_ROOM), true, 'the local Argus window joins');
+  assert.equal(connectWith({ exposedRequest: false }).has(DB_LOCAL_ROOM), false, 'a local socket without the renderer secret does not');
+  assert.equal(connectWith({ exposedRequest: true, dbRenderer: true }).has(DB_LOCAL_ROOM), false, 'exposure wins over the secret');
+  assert.equal(connectWith({ exposedRequest: true }).has(DB_LOCAL_ROOM), false, 'an exposed socket does not');
+  assert.equal(connectWith({}).has(DB_LOCAL_ROOM), false, 'no recorded exposure → treated as exposed');
+  assert.equal(connectWith(undefined).has(DB_LOCAL_ROOM), false, 'no socket.data → treated as exposed');
+});
+
+/** Drive the real connection handler with db deps; returns the socket's listener counts. */
+function dbListenersWith(data: Record<string, unknown> | undefined): Record<string, number> {
+  const listeners = new Map<string, number>();
+  let connection: ((socket: Socket) => void) | undefined;
+  const io = {
+    use: () => io,
+    on: (ev: string, fn: (socket: Socket) => void) => { if (ev === 'connection') connection ??= fn; return io; },
+  };
+  setupSocketHandler(
+    io as unknown as Server,
+    {} as SessionManager,
+    new AuthService(),
+    { broadcastToSocket: () => {}, checkForUpdate: async () => {} } as unknown as UpdateService,
+    { db: { rendererGate: { allows: () => true }, isEnabled: () => true, consoles: { run: async () => ({ ok: true }), fetchMore: async () => ({ ok: true }), cancel: async () => {}, dropSink: () => {} } } },
+  );
+  const socket = {
+    id: 's1',
+    handshake: { auth: {}, query: {} },
+    data,
+    on: (ev: string) => { listeners.set(ev, (listeners.get(ev) ?? 0) + 1); },
+    listeners: (ev: string) => Array(listeners.get(ev) ?? 0),
+    emit: () => {},
+    join: () => {},
+    leave: () => {},
+  } as unknown as Socket;
+  connection!(socket);
+  const out: Record<string, number> = {};
+  for (const ev of ['db:run', 'db:fetch-more', 'db:cancel']) out[ev] = socket.listeners(ev).length;
+  return out;
+}
+
+test('db: socket events are attached only to local sockets', () => {
+  const none = { 'db:run': 0, 'db:fetch-more': 0, 'db:cancel': 0 };
+  assert.deepEqual(dbListenersWith({ exposedRequest: false }), { 'db:run': 1, 'db:fetch-more': 1, 'db:cancel': 1 });
+  assert.deepEqual(dbListenersWith({ exposedRequest: true }), none);
+  assert.deepEqual(dbListenersWith({}), none);
+  assert.deepEqual(dbListenersWith(undefined), none);
+});
+
+const DB_SECRET = 'handler-test-renderer-secret-0123456789abcdef';
+
+/** Run the real handshake gate, then the real connection handler, for a loopback socket. */
+function handshakeAndConnect(auth: Record<string, unknown>): { err: Error | undefined; joined: Set<string>; data: Record<string, unknown> } {
+  const gate = createDbRendererGate({ embedded: true });
+  gate.setSecret(DB_SECRET);
+  let mw: Middleware | undefined;
+  let connection: ((socket: Socket) => void) | undefined;
+  const io = {
+    use: (fn: Middleware) => { mw ??= fn; return io; },
+    on: (ev: string, fn: (socket: Socket) => void) => { if (ev === 'connection') connection ??= fn; return io; },
+  };
+  setupSocketHandler(
+    io as unknown as Server,
+    {} as SessionManager,
+    new AuthService(),
+    { broadcastToSocket: () => {}, checkForUpdate: async () => {} } as unknown as UpdateService,
+    { db: { rendererGate: gate, isEnabled: () => true, consoles: { run: async () => ({ ok: true }), fetchMore: async () => ({ ok: true }), cancel: async () => {}, dropSink: () => {} } } },
+  );
+  const joined = new Set<string>();
+  const data: Record<string, unknown> = {};
+  const socket = {
+    id: 's1',
+    handshake: { auth, query: {} },
+    request: { headers: { host: '127.0.0.1:5757' }, socket: { remoteAddress: '127.0.0.1' } },
+    data,
+    on: () => {},
+    emit: () => {},
+    join: (room: string) => { joined.add(room); },
+    leave: (room: string) => { joined.delete(room); },
+  } as unknown as Socket;
+  let err: Error | undefined;
+  mw!(socket, (e) => { err = e; });
+  if (!err) connection!(socket);
+  return { err, joined, data };
+}
+
+test('db: a loopback socket without the renderer secret connects but never joins db:local', () => {
+  for (const auth of [{}, { dbSecret: 'wrong' }, { dbSecret: ['x'] }]) {
+    const r = handshakeAndConnect(auth);
+    assert.equal(r.err, undefined, 'sessions still work');
+    assert.equal(r.data.dbRenderer, false);
+    assert.equal(r.joined.has(DB_LOCAL_ROOM), false, JSON.stringify(auth));
+  }
+});
+
+test('db: a loopback socket with the right renderer secret joins db:local, and the secret is not stored', () => {
+  const r = handshakeAndConnect({ dbSecret: DB_SECRET });
+  assert.equal(r.err, undefined);
+  assert.equal(r.data.dbRenderer, true);
+  assert.equal(r.joined.has(DB_LOCAL_ROOM), true);
+  assert.ok(!JSON.stringify(r.data).includes(DB_SECRET), 'the secret itself is not kept on the socket');
 });

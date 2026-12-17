@@ -1,13 +1,14 @@
 import type { Server, Socket } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents } from '@argus/shared';
 import type { SessionManager } from '../services/SessionManager.js';
-import { chatRoom } from './rooms.js';
+import { chatRoom, DB_LOCAL_ROOM } from './rooms.js';
 import { authVerdict, type AuthService } from '../services/AuthService.js';
 import { isExposedRequest } from '../middleware/exposure.js';
 import type { UpdateService } from '../services/UpdateService.js';
 import { createOutputCoalescer, type OutputCoalescer } from '../utils/outputCoalescer.js';
 import { BROADCAST_RATE, SessionInputQueue, SlidingWindowLimiter, runBroadcast, validateBroadcast } from './broadcast.js';
 import { clampGrid } from '../utils/clampGrid.js';
+import { attachDbSocketHandlers, type DbSocketDeps } from './dbHandler.js';
 
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
 
@@ -46,6 +47,8 @@ export const SOCKET_REVALIDATE_MS = 60_000;
 interface SocketAuthData {
   token?: string;
   exposedRequest?: boolean;
+  /** The handshake presented the per-launch Databases renderer secret (the secret itself is not kept). */
+  dbRenderer?: boolean;
 }
 
 function socketVerdict(authService: AuthService, data: SocketAuthData | undefined) {
@@ -141,6 +144,8 @@ export function setupSocketHandler(
     inputQueue?: SessionInputQueue;
     /** A user keystroke reached a session (beta F13 waits for a quiet moment before typing). */
     onUserInput?: (sessionId: string) => void;
+    /** Beta Databases console events (`db:run` / `db:fetch-more` / `db:cancel`); local sockets only. */
+    db?: DbSocketDeps;
   } = {},
 ): void {
   // One input queue for all connections: keystrokes and broadcasts to a session
@@ -155,6 +160,7 @@ export function setupSocketHandler(
       // Same per-request exposure rule as HTTP: a socket through a tunnel Argus
       // didn't start must authenticate even while authService.exposed is false.
       exposedRequest: req ? isExposedRequest(req.headers, req.socket?.remoteAddress) : true,
+      dbRenderer: opts.db?.rendererGate.allows(socket.handshake.auth?.dbSecret) === true,
     };
     // Kept on the socket so it can be re-checked after the handshake.
     if (socket.data !== undefined) Object.assign(socket.data, data);
@@ -173,6 +179,14 @@ export function setupSocketHandler(
     console.log(`Client connected: ${socket.id}`);
     if (socket.handshake.query?.client === 'mobile') {
       mobileSocketIds.add(socket.id);
+    }
+    // Beta Databases: only the Argus window on this Mac (it presented the renderer
+    // secret) hears `db:changed`. Missing handshake data counts as exposed and as
+    // no secret (fail closed). Other local sockets get db handlers that only refuse.
+    const authData = socket.data as SocketAuthData | undefined;
+    if (authData?.exposedRequest === false) {
+      if (authData.dbRenderer === true) void socket.join(DB_LOCAL_ROOM);
+      if (opts.db) attachDbSocketHandlers(socket, opts.db);
     }
     // Re-emit cached update status so late-joining clients see the button,
     // then trigger a fresh check (cooldown-guarded to avoid hammering GitHub)
