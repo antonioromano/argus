@@ -69,8 +69,9 @@ import { ProfileAvatar } from './profile/ProfileAvatar.js';
 import { ProfilePromptCard } from './profile/ProfilePromptCard.js';
 import { ProfileSheet } from './profile/ProfileSheet.js';
 import { useProfileController } from './profile/useProfileController.js';
-import { introConfigPatch, introDiscoveryPatch, introToShow } from './intro/intro.js';
+import { introConfigPatch, introDiscoveryPatch, introToShow, type IntroFlow } from './intro/intro.js';
 import { IntroSheet, type IntroResult } from './intro/IntroSheet.js';
+import { useIntroAutoShow } from './intro/useIntroAutoShow.js';
 import { ShortcutsSheet } from './overlays/ShortcutsSheet.js';
 import { AboutSheet } from './overlays/AboutSheet.js';
 import { runHelpAction } from './helpActions.js';
@@ -615,22 +616,24 @@ function DesktopInner() {
     app.openOverlay({ kind: 'search' });
   }, [app]);
 
-  // One-time What's new / Welcome (see intro/intro.ts). Opened once per launch,
-  // and only when nothing else is on screen; the ref keeps a slow config write
-  // from re-opening it right after the user closes it.
+  // One-time What's new / Welcome (see intro/intro.ts): opened once per launch,
+  // in the window the user is in (useIntroAutoShow), and only when nothing
+  // else is on screen there.
   const pendingIntro = introToShow(config, updateStatus?.currentVersion);
-  const introAutoShownRef = useRef(false);
-  // The update check gave up (failed or slow): the profile card was released
-  // without the intro. A late answer must not open the intro over a profile
-  // setup already under way; it shows on the next launch instead.
-  useEffect(() => {
-    if (updateCheckSettled && !updateStatus) introAutoShownRef.current = true;
-  }, [updateCheckSettled, updateStatus]);
-  useEffect(() => {
-    if (!pendingIntro || introAutoShownRef.current || app.overlay) return;
-    introAutoShownRef.current = true;
-    app.openOverlay({ kind: 'intro', flow: pendingIntro });
-  }, [pendingIntro, app]);
+  const closeOverlay = app.closeOverlay;
+  const openIntro = useCallback((flow: IntroFlow) => app.openOverlay({ kind: 'intro', flow }), [app]);
+  useIntroAutoShow({
+    pending: pendingIntro,
+    windowId: windowsApi.myWindowId,
+    overlayOpen: !!app.overlay,
+    introOpen: app.overlay?.kind === 'intro',
+    // The update check gave up (failed or slow): the profile card was released
+    // without the intro. A late answer must not open the intro over a profile
+    // setup already under way; it shows on the next launch instead.
+    blocked: updateCheckSettled && !updateStatus,
+    open: openIntro,
+    close: closeOverlay,
+  });
   // Contextual discovery (tips, notification ask). Main window only: config is
   // not pushed across windows, so a second writer would race on stale state.
   const isMainWindow = windowsApi.myWindowId === MAIN_WINDOW_ID;

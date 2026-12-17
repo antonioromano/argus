@@ -425,6 +425,17 @@ export const api = {
     }));
   },
 
+  /** Ask to be the window that shows the one-time intro sheet (first focused window wins). */
+  claimIntro: async (windowId: string): Promise<boolean> => {
+    const res = await authFetch(`${API_BASE}/intro/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ windowId }),
+    });
+    await requireOk(res);
+    return ((await res.json()) as { granted: boolean }).granted;
+  },
+
   getWindows: async (): Promise<WindowRegistryState> => {
     const res = await authFetch(`${API_BASE}/windows`);
     await requireOk(res);

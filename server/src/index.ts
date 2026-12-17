@@ -76,6 +76,7 @@ import { NgrokService } from './services/NgrokService.js';
 import { SleepPreventionService } from './services/SleepPreventionService.js';
 import { KeepAwakeService } from './services/KeepAwakeService.js';
 import { createKeepAwakeRoutes } from './routes/keepAwake.js';
+import { createIntroRoutes } from './routes/intro.js';
 import { isPlanPartOn } from './utils/usageMeter.js';
 import { OrphanJanitor } from './services/OrphanJanitor.js';
 import { createMaintenanceRoutes } from './routes/maintenance.js';
@@ -673,6 +674,10 @@ app.use('/api', createGitRoutes(sessionManager, gitService, changelistStore, com
 app.use('/api', createSessionPrRoutes(sessionManager));
 app.use('/api/ngrok', createNgrokRoutes(ngrokService, authService));
 app.use('/api/keep-awake', createKeepAwakeRoutes(keepAwakeService));
+// Which window shows the one-time What's new / Welcome sheet (in memory, per launch).
+app.use('/api/intro', createIntroRoutes({
+  isWindowOpen: (id) => windowRegistry.getState().windows.some((w) => w.id === id),
+}));
 // Plan usage per agent account (the usage meter); live updates ride `usage:plan`.
 // Plan 009 S1: argusd/tmux health for the status bar; changes also go out as
 // `backend:health`, this covers a client that connects after the last change.
