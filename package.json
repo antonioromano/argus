@@ -59,6 +59,9 @@
     "vitest": "^4.1.8"
   },
   "overrides": {
-    "cpu-features": "file:./scripts/stubs/cpu-features"
+    "cpu-features": "file:./scripts/stubs/cpu-features",
+    "chainsaw": {
+      "traverse": "0.3.9"
+    }
   }
 }

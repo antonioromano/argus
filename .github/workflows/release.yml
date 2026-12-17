@@ -166,6 +166,13 @@ jobs:
       - name: Install Rosetta (x64 smoke test)
         run: softwareupdate --install-rosetta --agree-to-license
 
+      # electron-builder rebuilds the dependency tree and can nest a hoisted
+      # package where the root can't reach it (v0.38.0 shipped without
+      # call-bind-apply-helpers). The smoke test sees only what startup loads;
+      # this checks every package in the asar resolves its dependencies.
+      - name: Check packaged dependencies resolve
+        run: node scripts/check-asar-deps.mjs dist/mac-arm64/Argus.app/Contents/Resources/app.asar dist/mac/Argus.app/Contents/Resources/app.asar
+
       - name: Smoke test packaged apps
         run: |
           smoke() {
