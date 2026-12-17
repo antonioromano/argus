@@ -12,6 +12,7 @@ import { isBetaEnabled } from '../utils/betaFlags.js';
 export type ShortcutActionId =
   | 'new-session'
   | 'close-shell'
+  | 'jump-to-session'
   | 'command-palette'
   | 'waiting-inbox'
   | 'session-search'
@@ -55,6 +56,10 @@ export interface ShortcutAction {
 export const SHORTCUTS: readonly ShortcutAction[] = [
   { id: 'new-session', label: 'New session', category: 'Sessions', defaultCombo: 'mod+n' },
   { id: 'close-shell', label: 'Close active session', category: 'Sessions', defaultCombo: 'mod+w', fixed: true, note: 'Set by the app menu' },
+  // Chrome's tab keys: ⌘1–⌘8 open the session at that place in this window's
+  // sidebar, ⌘9 the last one. Handled by position in ArgusApp (sessionJump.ts),
+  // not by this combo, which stands for the whole set in Settings and the sheet.
+  { id: 'jump-to-session', label: 'Open the session at that place in the sidebar', category: 'Sessions', defaultCombo: 'mod+1', fixed: true, note: '⌘1–⌘8 by place, ⌘9 the last one' },
   { id: 'command-palette', label: 'Toggle Find & Jump', category: 'Navigation', defaultCombo: 'mod+k' },
   { id: 'waiting-inbox', label: 'Waiting Inbox (every session that needs you)', category: 'Navigation', defaultCombo: 'mod+shift+j' },
   // ⌘⇧F: Monaco binds ⌘F, ⌥⌘F and ⇧⌥F but not ⌘⇧F, so the menu accelerator

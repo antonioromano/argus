@@ -72,6 +72,7 @@ import { useProfileController } from './profile/useProfileController.js';
 import { introConfigPatch, introDiscoveryPatch, introToShow, type IntroFlow } from './intro/intro.js';
 import { IntroSheet, type IntroResult } from './intro/IntroSheet.js';
 import { useIntroAutoShow } from './intro/useIntroAutoShow.js';
+import { jumpDigit, jumpTarget, sidebarOrder } from './sessionJump.js';
 import { ShortcutsSheet } from './overlays/ShortcutsSheet.js';
 import { AboutSheet } from './overlays/AboutSheet.js';
 import { runHelpAction } from './helpActions.js';
@@ -744,6 +745,11 @@ function DesktopInner() {
   const counts = useMemo(() => deriveCounts(orderedSessions), [orderedSessions]);
   const grouped = groups.groupedSessions(orderedSessions);
 
+  // ⌘1–⌘9 jump by sidebar place (sessionJump.ts); a ref so the keydown
+  // listener is not rebound on every session update.
+  const jumpOrderRef = useRef<SessionInfo[]>([]);
+  jumpOrderRef.current = sidebarOrder(grouped, windowsApi.isForeign);
+
   // A deleted group simply yields no active group → filter falls away on its own.
   const activeGroup = groups.groups.find((g) => g.id === activeGroupId) ?? null;
   const groupFilterIds = activeGroupId === '__others__'
@@ -839,6 +845,23 @@ function DesktopInner() {
     }
     link.href = href;
   }, [sessions]);
+
+  // ⌘1–⌘8: the session at that place in this window's sidebar; ⌘9: the last
+  // one (Chrome's tab keys, sessionJump.ts). Capture phase: a focused terminal
+  // or Monaco editor would otherwise take the keystroke first and it would never
+  // reach the window. Live everywhere except under a sheet or the palette.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const digit = jumpDigit(e);
+      if (digit === null || app.overlay) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const id = jumpTarget(jumpOrderRef.current, digit);
+      if (id) openSessionGuarded(id);
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [app.overlay, openSessionGuarded]);
 
   // Global keyboard shortcuts — resolved from the registry (overridable in settings).
   // Terminal-scoped actions (clear, newline, search-when-focused) are owned by useTerminal;

@@ -7,6 +7,7 @@ import type { CommandContext } from './context.js';
 export const PALETTE_SHORTCUT_EXCLUDE: Readonly<Partial<Record<ShortcutActionId, string>>> = {
   'terminal-newline': 'types into the terminal; not an action',
   'command-palette': 'is the palette',
+  'jump-to-session': 'picks a session by sidebar place; the palette already finds every session by name',
 };
 
 /**

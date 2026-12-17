@@ -44,9 +44,9 @@ describe('shortcut registry', () => {
     expect(matchEvent(press('d', { shiftKey: true }), resolved)).toBe('open-diff');
   });
 
-  it('keeps every action rebindable except the two that are owned elsewhere', () => {
+  it('keeps every action rebindable except the ones owned elsewhere or set by place', () => {
     const fixed = SHORTCUTS.filter((s) => s.fixed).map((s) => s.id);
-    expect(fixed).toEqual(['close-shell', 'terminal-newline']);
+    expect(fixed).toEqual(['close-shell', 'jump-to-session', 'terminal-newline']);
     expect(SHORTCUTS_BY_ID['open-diff'].fixed).toBeUndefined();
   });
 });
