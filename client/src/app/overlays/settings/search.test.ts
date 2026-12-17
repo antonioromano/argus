@@ -61,6 +61,6 @@ describe('visiblePanes', () => {
   });
 
   it('shows every pane for an empty query', () => {
-    expect(visiblePanes('').length).toBe(12);
+    expect(visiblePanes('').length).toBe(13);
   });
 });

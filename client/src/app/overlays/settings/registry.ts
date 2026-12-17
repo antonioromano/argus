@@ -25,6 +25,7 @@ import {
   ShieldCheck,
   FlaskConical,
   Settings2,
+  Plug,
 } from 'lucide-react';
 import { DEFAULT_CONFIG, type AppConfig } from '@argus/shared';
 import { SETTINGS, isSettingModified, paneConfigKeys, sameValue, type SettingDescriptor } from './catalog.js';
@@ -35,6 +36,7 @@ export type PaneId =
   | 'agents'
   | 'isolation'
   | 'launchers'
+  | 'argus-mcp'
   | 'general'
   | 'auto-approval'
   | 'notifications'
@@ -61,7 +63,7 @@ export interface PaneDef {
 }
 
 /*
- * Twelve panes. 0.24 had seventeen, five of them holding one or two keys
+ * Thirteen panes (Argus MCP came in 0.38.2). 0.24 had seventeen, five of them holding one or two keys
  * (Typography, Toolbar, Groups, Power, Developer) plus Confirmations. Those were
  * folded into the pane whose subject they share; their keyword lists came with
  * them, so every word that used to find a setting still does (see the legacy
@@ -111,7 +113,14 @@ const PANE_DEFS: readonly Omit<PaneDef, 'keys'>[] = [
     label: 'Launchers',
     group: 'Workspace',
     icon: Rocket,
-    keywords: ['launcher', 'deep link', 'argus://', 'url', 'link', 'run', 'jarvar', 'dashboard', 'approve', 'roots', 'template', 'templates', 'multi-session', 'spawn', 'mcp', 'orchestrator', 'orchestrate', 'start_session'],
+    keywords: ['launcher', 'deep link', 'argus://', 'url', 'link', 'run', 'jarvar', 'dashboard', 'approve', 'roots', 'template', 'templates', 'multi-session', 'spawn'],
+  },
+  {
+    id: 'argus-mcp',
+    label: 'Argus MCP',
+    group: 'Workspace',
+    icon: Plug,
+    keywords: ['mcp', 'mcp server', 'model context protocol', 'orchestrator', 'orchestrate', 'tools', 'agent', 'claude', 'start_session', 'list_sessions', 'read_session', 'send_input', 'stop_session', 'db_list', 'db_describe', 'db_query', 'db_execute', 'database', 'agent access', 'data source'],
   },
   {
     id: 'general',

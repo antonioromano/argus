@@ -99,6 +99,7 @@ export const SETTINGS_PANE_LABEL: Readonly<Record<PaneId, string>> = {
   agents: 'Agents',
   isolation: 'Worktrees',
   launchers: 'Launchers',
+  'argus-mcp': 'Argus MCP',
   general: 'General',
   'auto-approval': 'Auto-approval',
   notifications: 'Notifications',

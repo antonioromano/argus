@@ -26,6 +26,7 @@ import { ThemePane } from './settings/panes/ThemePane.js';
 import { ShellHeaderPane } from './settings/panes/ShellHeaderPane.js';
 import { AgentsPane } from './settings/panes/AgentsPane.js';
 import { IsolationPane } from './settings/panes/IsolationPane.js';
+import { ArgusMcpPane } from './settings/panes/ArgusMcpPane.js';
 import { LaunchersPane } from './settings/panes/LaunchersPane.js';
 import { GeneralPane } from './settings/panes/GeneralPane.js';
 import { AutoApprovalPane } from './settings/panes/AutoApprovalPane.js';
@@ -203,6 +204,7 @@ export function SettingsOverlay({
       case 'agents': return <AgentsPane {...paneProps} onSaveFlag={onSaveFlag} onDeleteFlag={onDeleteFlag} />;
       case 'isolation': return <IsolationPane sessions={sessions} />;
       case 'launchers': return <LaunchersPane {...paneProps} />;
+      case 'argus-mcp': return <ArgusMcpPane {...paneProps} />;
       case 'general': return <GeneralPane {...paneProps} />;
       case 'auto-approval': return <AutoApprovalPane {...paneProps} />;
       case 'notifications': return <NotificationsPane {...paneProps} />;

@@ -54,11 +54,11 @@ describe('pane registry', () => {
     expect(resolvePaneId('general')).toBe('general');
   });
 
-  it('has twelve panes after the consolidation', () => {
-    expect(PANES.length).toBe(12);
+  it('has thirteen panes (twelve after the consolidation, plus Argus MCP)', () => {
+    expect(PANES.length).toBe(13);
     expect(PANES.map((p) => p.id)).toEqual([
       'theme', 'shell-header',
-      'agents', 'isolation', 'launchers',
+      'agents', 'isolation', 'launchers', 'argus-mcp',
       'general', 'auto-approval', 'notifications', 'keyboard',
       'runtime', 'remote', 'beta',
     ]);

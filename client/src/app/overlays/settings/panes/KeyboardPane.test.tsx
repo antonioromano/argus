@@ -29,10 +29,11 @@ describe('KeyboardPane — beta-gated shortcuts', () => {
   it('its catalog row is hidden, and not found by settings search, while off', () => {
     const s = SETTINGS_BY_ID['shortcut:toggle-database'];
     const on = { ...DEFAULT_CONFIG, betaDatabase: true };
-    expect(isSettingVisible(s, DEFAULT_CONFIG)).toBe(false);
+    const off = { ...DEFAULT_CONFIG, betaDatabase: false };
+    expect(isSettingVisible(s, off)).toBe(false);
     expect(isSettingVisible(s, on)).toBe(true);
     const hit = (c: AppConfig) => searchSettings('sessions and database', c).some((h) => h.setting.id === s.id);
-    expect(hit(DEFAULT_CONFIG)).toBe(false);
+    expect(hit(off)).toBe(false);
     expect(hit(on)).toBe(true);
   });
 });

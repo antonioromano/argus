@@ -241,10 +241,10 @@ const BASE: readonly SettingDescriptor[] = [
     format: (c) => (c.launchFolderRoots ?? []).join(', '),
   },
   {
-    id: 'mcpServerEnabled', pane: 'launchers', section: 'Argus MCP server',
-    label: 'Let Claude sessions orchestrate Argus',
-    hint: 'New and restarted Claude sessions get an argus MCP server: start sessions (each one opens an approval card), list and read sessions, and send input to or interrupt the ones they started. Running sessions pick it up on restart.',
-    keywords: ['mcp', 'orchestrator', 'orchestrate', 'start_session', 'mcp server'],
+    id: 'mcpServerEnabled', pane: 'argus-mcp', section: 'Argus MCP server',
+    label: 'Let Claude sessions use Argus',
+    hint: 'Claude sessions get an argus MCP server: they can start sessions (each one asks you first), list and read sessions, send input to or interrupt the ones they started, and query the data sources you open to agents.',
+    keywords: ['mcp', 'orchestrator', 'orchestrate', 'start_session', 'mcp server', 'db_query', 'agent access'],
     // It hands sessions control over Argus: open it in Settings, never flip it from the palette.
     keys: ['mcpServerEnabled'], kind: 'toggle', palette: 'open',
   },
