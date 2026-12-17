@@ -1,13 +1,13 @@
 cask "argus" do
-  version "0.38.1"
+  version "0.38.2"
 
   on_arm do
-    sha256 "4b8304c352e647002aa200f7d9748fbe2ff3a2f40e33f1d3d7c55e2eb3cb913f"
+    sha256 "00b77754ef763750abce3e2c5b8cd96bb19e73e56f0df3ff50917c8461377a80"
     url "https://github.com/antonioromano/argus/releases/download/v#{version}/Argus-#{version}-arm64.dmg"
   end
 
   on_intel do
-    sha256 "43d2f431b8c8af7f06de6159dd1be16c73a5cd54001d169e6318b2a9f671a9c6"
+    sha256 "3460cc736d39b83eaaece27b08abba53c0e60c713f9e96cfc6ac95f9db2f78b0"
     url "https://github.com/antonioromano/argus/releases/download/v#{version}/Argus-#{version}.dmg"
   end
 
