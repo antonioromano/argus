@@ -367,6 +367,10 @@ export function ChatComposer({ sessionId, status, onSubmit, onStop, stopping, pe
           disabled={exited}
           placeholder={exited ? 'Session has exited — restart it to continue.' : (ghost ?? 'Message Claude…')}
           aria-label="Message"
+          // iOS Safari otherwise reads this field as a contact form and its keyboard
+          // offers the user's home address: say it holds no autofillable data.
+          name="argus-chat-message"
+          autoComplete="off"
           role="combobox"
           aria-expanded={slashOpen}
           aria-controls="argus-chat-slash"
