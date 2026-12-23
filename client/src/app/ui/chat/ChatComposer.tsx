@@ -462,6 +462,11 @@ export function ChatComposer({ sessionId, status, onSubmit, onStop, stopping, pe
                   ? 'Enter for a new line · ⌘Enter to send'
                   : 'Enter to send · Shift+Enter for a new line'}
           </span>
+          {status === 'running' && onStop && canSend && (
+            // While Claude works, a typed message is queued: Send sits beside Stop, so a
+            // phone (whose keyboard Enter may be hidden or mean a new line) can queue too.
+            <IconButton icon={SendHorizontal} label="Send" size="sm" onClick={send} />
+          )}
           {status === 'running' && onStop ? (
             <Tooltip content={STOP_LABEL}>
               <button

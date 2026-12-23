@@ -129,6 +129,19 @@ describe('ChatComposer — Stop', () => {
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
+  it('puts Send beside Stop once there is a message to queue', () => {
+    const onSubmit = render({ status: 'running', onStop: vi.fn() });
+    const box = container.querySelector('textarea')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'next: run the tests');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(stopButton()).not.toBeNull();
+    act(() => sendButton()!.click());
+    expect(onSubmit).toHaveBeenCalledWith('next: run the tests', expect.any(Array));
+    expect(sendButton()).toBeNull();
+  });
+
   it('shows Send when idle or waiting, and without a stop handler', () => {
     render({ status: 'idle', onStop: vi.fn() });
     expect(stopButton()).toBeNull();
