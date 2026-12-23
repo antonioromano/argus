@@ -42,11 +42,34 @@ opens Electron. The first run takes a few minutes; later ones are faster.
 The dev app runs **next to an installed Argus** without touching it: its own
 port (5403, the installed app uses 5757), its own profile (`argus-dev`), daemon
 socket and `argus-dev://` deep links. Settings start empty in the dev profile,
-so an ngrok token or a remote password set in the installed app must be set
-again there.
+so the remote-access password must be set again there (the ngrok authtoken
+lives in ngrok's own config and is shared).
 
 To try the phone view, enable the tunnel from the dev app and open its URL on
-the phone (see [Remote access](site/features/remote.md)).
+the phone (see [Remote access](site/features/remote.md)). The tunnel needs the
+ngrok CLI, logged in once:
+
+```bash
+brew install ngrok
+ngrok config add-authtoken <your-token>
+```
+
+### Server and client without Electron
+
+For fast hot-reload work on the UI, `npm run dev:web` runs the server on 5401
+and the Vite client on 5402 (it proxies `/api` and `/socket.io` to 5401), with
+its own data dir (`data-dev`) and tmux socket. Electron is the only supported
+client, so check the result in `npm run dev` too.
+
+The server reads two environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ARGUS_PORT` (or `PORT`) | `5401` | port for the API, WebSocket and static assets |
+| `ARGUS_DATA_DIR` (or `DATA_DIR`) | `~/.argus` | sessions, config, logs |
+
+Electron sets both itself (port 5757 packaged, 5403 in `npm run dev`; data in
+the app's profile folder).
 
 ## Before you commit
 
