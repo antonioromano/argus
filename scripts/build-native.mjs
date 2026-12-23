@@ -77,15 +77,27 @@ const electronVersion = execFileSync(
   { cwd: repoRoot, encoding: 'utf8' },
 ).trim();
 
+// Swift 6.4 (Xcode 26.4+) made the new `swiftbuild` system SwiftPM's default.
+// It writes to `.build/out/{Products,Intermediates.noindex}/…`, with no
+// `<arch>-apple-macosx/release/` directory, but this script, binding.gyp's
+// include/-L paths and the staging below all rely on that per-arch layout:
+// the header check failed and `npm run dev` stopped. Ask for the native build
+// system explicitly, but only where `swiftbuild` is the default (`swift build
+// --help` says so), so older toolchains such as CI's run the exact command
+// they always did. `native` is deprecated there; when SwiftPM removes it, the
+// paths above must move to `swift build --show-bin-path` instead.
+const swiftBuildSystemArgs = /default:\s*swiftbuild/.test(
+  execFileSync('swift', ['build', '--help'], { encoding: 'utf8' }),
+)
+  ? ['--build-system', 'native']
+  : [];
+
 for (const { nodeArch, swiftArch } of ARCHES) {
   console.log(`\n[build-native] === ${nodeArch} ===`);
 
-  console.log(`[build-native] swift build -c release --arch ${swiftArch}`);
-  execFileSync(
-    'swift',
-    ['build', '-c', 'release', '--arch', swiftArch, '--package-path', swiftPackagePath],
-    { stdio: 'inherit' },
-  );
+  const swiftArgs = ['build', '-c', 'release', '--arch', swiftArch, ...swiftBuildSystemArgs, '--package-path', swiftPackagePath];
+  console.log(`[build-native] swift ${swiftArgs.slice(0, -2).join(' ')}`);
+  execFileSync('swift', swiftArgs, { stdio: 'inherit' });
 
   ensureSwiftHeader(swiftArch);
 

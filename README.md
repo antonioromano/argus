@@ -107,6 +107,7 @@ The installed app keeps `argus://`; the two never collide. If the dev app is not
 ## Project Docs
 
 - [`docs/reviews/2026-10-11-argus-review.md`](docs/reviews/2026-10-11-argus-review.md) — the current full-app review: security, bugs, performance, hygiene, feature ideas, with fix status
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — set up a Mac to build and run Argus from source: prerequisites, first run, common errors
 - [`docs/solutions/`](docs/solutions/) — write-ups of past problems and their fixes
 - [`CLAUDE.md`](CLAUDE.md) — architecture notes, commands and the release recipe
 
