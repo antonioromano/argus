@@ -19,6 +19,7 @@ interface Props {
   model?: string;
   modelSet?: string;
   onUploadImage?: (file: File) => Promise<string>;
+  onUploadFile?: (file: File) => Promise<string>;
   onSetMode?: (mode: string) => Promise<boolean>;
   onStop?: () => void;
   suggestion?: string;
@@ -37,6 +38,7 @@ function render(props: Props = {}) {
         model={props.model}
         modelSet={props.modelSet}
         onUploadImage={props.onUploadImage}
+        onUploadFile={props.onUploadFile}
         onSetMode={props.onSetMode}
         onStop={props.onStop}
         suggestion={props.suggestion}
@@ -129,6 +131,19 @@ describe('ChatComposer — Stop', () => {
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
+  it('puts Send beside Stop once there is a message to queue', () => {
+    const onSubmit = render({ status: 'running', onStop: vi.fn() });
+    const box = container.querySelector('textarea')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'next: run the tests');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(stopButton()).not.toBeNull();
+    act(() => sendButton()!.click());
+    expect(onSubmit).toHaveBeenCalledWith('next: run the tests', expect.any(Array));
+    expect(sendButton()).toBeNull();
+  });
+
   it('shows Send when idle or waiting, and without a stop handler', () => {
     render({ status: 'idle', onStop: vi.fn() });
     expect(stopButton()).toBeNull();
@@ -159,9 +174,32 @@ describe('ChatComposer — preview of the sent message', () => {
 });
 
 describe('ChatComposer — attachments', () => {
-  it('offers "+" only in Electron', () => {
+  it('offers "+" only in Electron or where picked files can be uploaded', () => {
     render();
     expect(container.querySelector('[data-testid="chat-file-input"]')).toBeNull();
+    render({ onUploadFile: vi.fn() });
+    expect(container.querySelector('[data-testid="chat-file-input"]')).not.toBeNull();
+  });
+
+  it('in a browser, uploads picked documents and photos and sends their saved paths', async () => {
+    const onUploadFile = vi.fn((f: File) => Promise.resolve(`/tmp/argus-chat-images/u/${f.name}`));
+    const onUploadImage = vi.fn((f: File) => Promise.resolve(`/tmp/argus-chat-images/${f.name}`));
+    const onSubmit = render({ onUploadFile, onUploadImage });
+    const pdf = new File(['%PDF-'], 'contract.pdf', { type: 'application/pdf' });
+    const heic = new File(['x'], 'IMG_1.HEIC', { type: 'image/heic' });
+    const png = new File(['x'], 'shot.png', { type: 'image/png' });
+    const input = container.querySelector('[data-testid="chat-file-input"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { configurable: true, value: [pdf, heic, png] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(onUploadFile).toHaveBeenCalledWith(pdf);
+    expect(onUploadFile).toHaveBeenCalledWith(heic);
+    expect(onUploadImage).toHaveBeenCalledWith(png);
+    expect(container.querySelector('.argus-chat-attachment-file')?.textContent).toBe('contract.pdf');
+    act(() => (container.querySelector('button[aria-label="Send"]') as HTMLButtonElement).click());
+    expect(onSubmit).toHaveBeenCalledWith(
+      '/tmp/argus-chat-images/u/contract.pdf /tmp/argus-chat-images/u/IMG_1.HEIC /tmp/argus-chat-images/shot.png',
+      expect.any(Array),
+    );
   });
 
   it('previews picked files and sends their paths ahead of the text', () => {

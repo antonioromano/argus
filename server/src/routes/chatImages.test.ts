@@ -56,3 +56,65 @@ test('old images are swept on the next upload', async () => {
     assert.equal(existsSync(old), false);
   });
 });
+
+const postFile = (base: string, id: string, name: string, body: Buffer, type = 'application/octet-stream') =>
+  fetch(`${base}/${id}/chat-file?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': type }, body });
+
+test('chat-file saves a picked document under its own name, privately', async () => {
+  await withServer(async (base, dir) => {
+    const pdf = Buffer.from('%PDF-1.7\nrest');
+    const res = await postFile(base, 'c1', 'Contratto affitto.pdf', pdf, 'application/pdf');
+    assert.equal(res.status, 200);
+    const { path: file } = (await res.json()) as { path: string };
+    assert.equal(path.basename(file), 'Contratto affitto.pdf');
+    assert.equal(path.dirname(path.dirname(file)), dir);
+    assert.deepEqual(readFileSync(file), pdf);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(path.dirname(file)).mode & 0o777, 0o700);
+  });
+});
+
+test('chat-file takes photos, text and Office files, and refuses the rest', async () => {
+  await withServer(async (base) => {
+    assert.equal((await postFile(base, 'c1', 'IMG_0001.png', PNG, 'image/png')).status, 200);
+    assert.equal((await postFile(base, 'c1', 'notes.md', Buffer.from('# hi'))).status, 200);
+    assert.equal((await postFile(base, 'c1', 'sheet.xlsx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 1]))).status, 200);
+    assert.equal((await postFile(base, 'nope', 'notes.md', Buffer.from('# hi'))).status, 404);
+    // Declared a PDF, is not one; text with a NUL; unknown type; no name.
+    assert.equal((await postFile(base, 'c1', 'x.pdf', Buffer.from('#!/bin/sh'))).status, 400);
+    assert.equal((await postFile(base, 'c1', 'x.txt', Buffer.from([0x61, 0x00, 0x62]))).status, 400);
+    assert.equal((await postFile(base, 'c1', 'run.exe', Buffer.from('MZ'))).status, 400);
+    assert.equal((await postFile(base, 'c1', '', Buffer.from('# hi'))).status, 400);
+  });
+});
+
+test('chat-file never writes outside its folder', async () => {
+  await withServer(async (base, dir) => {
+    const res = await postFile(base, 'c1', '../../etc/evil.md', Buffer.from('# hi'));
+    const { path: file } = (await res.json()) as { path: string };
+    assert.equal(path.basename(file), 'evil.md');
+    assert.equal(path.dirname(path.dirname(file)), dir);
+  });
+});
+
+test('safeFileName strips folders, control characters and leading dots, and keeps the extension', async () => {
+  const { safeFileName } = await import('./chatImages.js');
+  assert.equal(safeFileName('a/b\\c.txt'), 'c.txt');
+  assert.equal(safeFileName('..hidden.md'), 'hidden.md');
+  assert.equal(safeFileName('bad\u0000name.md'), 'badname.md');
+  assert.equal(safeFileName('...'), null);
+  const long = safeFileName(`${'x'.repeat(150)}.pdf`)!;
+  assert.equal(long.length, 100);
+  assert.ok(long.endsWith('.pdf'));
+});
+
+test('old upload folders are swept too', async () => {
+  await withServer(async (base, dir) => {
+    const res = await postFile(base, 'c1', 'old.md', Buffer.from('# old'));
+    const { path: file } = (await res.json()) as { path: string };
+    const past = new Date(Date.now() - 120_000);
+    utimesSync(path.dirname(file), past, past);
+    await postFile(base, 'c1', 'new.md', Buffer.from('# new'));
+    assert.equal(existsSync(path.dirname(file)), false);
+  });
+});

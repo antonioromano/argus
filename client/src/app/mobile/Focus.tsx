@@ -45,7 +45,7 @@ export function Focus({ session, viewMode, onSetViewMode, onBack, onActions }: F
   const commandTerminal = chatMode && command !== null;
   const viewPending = chatCapable && viewMode === null;
 
-  // Lock the container to a fixed pixel height derived from visualViewport.height.
+  // Lock the container to the visual viewport: its height, in pixels, and its top.
   //
   // Why not `100dvh`: iOS Safari animates dvh as its toolbar shows/hides during
   // scroll. That CSS change triggers the ResizeObserver on the terminal container →
@@ -55,25 +55,36 @@ export function Focus({ session, viewMode, onSetViewMode, onBack, onActions }: F
   // the toolbar animation (which fires many events over ~300ms) only causes ONE
   // refit after it settles, never mid-gesture. The chat rides the same height so
   // its composer stays above the software keyboard.
+  //
+  // The top matters as much as the height: when the keyboard opens, iOS Safari
+  // ignores `interactive-widget` and scrolls the layout viewport up by the
+  // keyboard's height (vv.offsetTop) to reveal the focused field. A container
+  // pinned to the page's top then sat that far above the visible area, leaving a
+  // keyboard-tall gap under the composer. Fixed to vv.offsetTop, it stays put.
+  // While a text field has focus (the keyboard is the cause) both follow at once:
+  // a debounce there shows the composer jump after the keyboard settles.
   const vv0 = window.visualViewport;
-  const [vvHeight, setVvHeight] = useState<number>(
-    vv0 ? Math.round(vv0.height) : window.innerHeight,
-  );
-  const vvHeightRef = useRef<number>(vvHeight);
+  const [vvBox, setVvBox] = useState<{ height: number; top: number }>(() => ({
+    height: vv0 ? Math.round(vv0.height) : window.innerHeight,
+    top: vv0 ? Math.round(vv0.offsetTop) : 0,
+  }));
+  const vvBoxRef = useRef(vvBox);
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const commit = () => {
+      const next = { height: Math.round(vv.height), top: Math.max(0, Math.round(vv.offsetTop)) };
+      const cur = vvBoxRef.current;
+      if (next.height === cur.height && next.top === cur.top) return;
+      vvBoxRef.current = next;
+      setVvBox(next);
+      if (next.height !== cur.height) window.dispatchEvent(new Event('terminal:refit'));
+    };
     const onChange = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => {
-        const next = Math.round(vv.height);
-        if (next !== vvHeightRef.current) {
-          vvHeightRef.current = next;
-          setVvHeight(next);
-          window.dispatchEvent(new Event('terminal:refit'));
-        }
-      }, 150);
+      if (isEditableFocused()) commit();
+      else timer = setTimeout(commit, 150);
     };
     vv.addEventListener('resize', onChange);
     vv.addEventListener('scroll', onChange);
@@ -89,7 +100,11 @@ export function Focus({ session, viewMode, onSetViewMode, onBack, onActions }: F
       style={{
         display: 'flex',
         flexDirection: 'column',
-        height: `${vvHeight}px`,
+        position: 'fixed',
+        top: `${vvBox.top}px`,
+        left: 0,
+        right: 0,
+        height: `${vvBox.height}px`,
         background: 'var(--bg-inset)',
         overflow: 'hidden',
       }}
@@ -164,6 +179,16 @@ export function Focus({ session, viewMode, onSetViewMode, onBack, onActions }: F
       )}
     </div>
   );
+}
+
+/** True while a text field has focus, i.e. the software keyboard is (or is about to be) up. */
+function isEditableFocused(): boolean {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  if (el instanceof HTMLTextAreaElement) return !el.readOnly;
+  if (el instanceof HTMLInputElement) return !el.readOnly && !['button', 'checkbox', 'radio', 'file', 'submit', 'reset', 'range', 'color'].includes(el.type);
+  return false;
 }
 
 /**

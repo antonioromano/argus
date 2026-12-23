@@ -186,3 +186,57 @@ describe('mobile Focus agent sheet', () => {
     expect(q('[data-testid="agent-sheet"]')).toBeNull();
   });
 });
+
+describe('mobile Focus visual viewport', () => {
+  // A stand-in for window.visualViewport: jsdom has none.
+  class FakeViewport extends EventTarget {
+    height = 800;
+    offsetTop = 0;
+    set(height: number, offsetTop: number) {
+      this.height = height;
+      this.offsetTop = offsetTop;
+      this.dispatchEvent(new Event('resize'));
+      this.dispatchEvent(new Event('scroll'));
+    }
+  }
+  let vv: FakeViewport;
+
+  beforeEach(() => {
+    vv = new FakeViewport();
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: vv });
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: undefined });
+  });
+
+  const shell = () => container.firstElementChild as HTMLElement;
+
+  it('pins the shell to the visible area', () => {
+    render(session(), 'chat');
+    expect(shell().style.position).toBe('fixed');
+    expect(shell().style.top).toBe('0px');
+    expect(shell().style.height).toBe('800px');
+  });
+
+  it('follows the keyboard at once while a text field has focus: height and top both', () => {
+    render(session(), 'chat');
+    const field = document.createElement('textarea');
+    container.appendChild(field);
+    field.focus();
+    // iOS: the keyboard shrinks the visual viewport and scrolls the page up by its height.
+    act(() => vv.set(460, 340));
+    expect(shell().style.height).toBe('460px');
+    expect(shell().style.top).toBe('340px');
+    field.remove();
+  });
+
+  it('debounces toolbar changes with no text field focused', () => {
+    render(session(), 'chat');
+    act(() => vv.set(760, 0));
+    expect(shell().style.height).toBe('800px');
+    act(() => { vi.advanceTimersByTime(150); });
+    expect(shell().style.height).toBe('760px');
+  });
+});

@@ -18,6 +18,7 @@ import { chatRows } from './toolSteps.js';
 import { showTypingRow } from './typingRow.js';
 import { AgentOpenContext, type AgentOpener } from './agentOpen.js';
 import { launchPending, newPending, openPending, userCountOf, type Pending } from './pendingEchoes.js';
+import { prepareUpload } from '../../../utils/uploadPrep.js';
 
 type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -527,6 +528,7 @@ export function ChatView({ session, socket, onShowTerminal, aboveComposer, autoF
         commands={chat.commands}
         suggestion={chat.suggestion}
         onUploadImage={(file) => api.uploadChatImage(session.id, file)}
+        onUploadFile={(file) => prepareUpload(file).then((f) => api.uploadChatFile(session.id, f))}
         onShowTerminal={onShowTerminal}
         // Back from the sheet, the composer takes the keyboard again.
         autoFocus={autoFocus && !sheetOpen}

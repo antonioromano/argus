@@ -165,6 +165,7 @@ export function CreateSheet({ sessions, onCreate, onClose }: CreateSheetProps) {
               placeholder="~/dev/projects/…"
               autoCapitalize="off"
               autoCorrect="off"
+              autoComplete="off"
               spellCheck={false}
               style={{ ...inputStyle, flex: 1, minWidth: 0 }}
             />
@@ -213,6 +214,7 @@ export function CreateSheet({ sessions, onCreate, onClose }: CreateSheetProps) {
             placeholder={folderTrimmed ? folderTrimmed.split('/').filter(Boolean).pop() : 'auto from folder'}
             autoCapitalize="off"
             autoCorrect="off"
+            autoComplete="off"
             spellCheck={false}
             style={inputStyle}
           />
