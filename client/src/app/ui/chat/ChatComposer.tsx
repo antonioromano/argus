@@ -40,6 +40,12 @@ interface ChatComposerProps {
   modelSet?: string;
   /** Save an image with no file behind it (pasted from the clipboard) and resolve its path. */
   onUploadImage?: (file: File) => Promise<string>;
+  /**
+   * Save a picked file the browser holds only as bytes (the phone over the
+   * tunnel: a photo or a document) and resolve its path. Given, "+" is offered
+   * outside Electron too.
+   */
+  onUploadFile?: (file: File) => Promise<string>;
   /** Show the terminal (the full /model picker lives there). */
   onShowTerminal?: () => void;
   /** Skills and custom commands for the `/` autocomplete (built-ins are always offered). */
@@ -60,21 +66,23 @@ const isImageFile = (f: File) => /^image\/(png|jpeg|gif|webp)$/.test(f.type);
 /**
  * Split picked or dropped files into those with a path on disk (only Electron's
  * preload can see it: it records paths on drop and file-input change) and
- * images without one (a screenshot dragged from its preview), which get uploaded.
+ * files without one, which get uploaded: images (a screenshot dragged from its
+ * preview), and any file when `anyFile` (a browser, which never sees paths).
  */
-function sortFiles(files: FileList | File[] | null): { withPath: Attachment[]; toUpload: File[] } {
+function sortFiles(files: FileList | File[] | null, anyFile: boolean): { withPath: Attachment[]; toUpload: File[] } {
   const bridge = (window as Window & { electronFiles?: ElectronFiles }).electronFiles;
   const withPath: Attachment[] = [];
   const toUpload: File[] = [];
   for (const f of Array.from(files ?? [])) {
     const path = bridge?.getPath(f.name);
     if (path) withPath.push({ key: newKey(), path, name: f.name, preview: isImagePath(path) ? previewOf(f) : undefined });
-    else if (isImageFile(f)) toUpload.push(f);
+    else if (anyFile || isImageFile(f)) toUpload.push(f);
   }
   return { withPath, toUpload };
 }
 
-const canPickFiles = () => typeof window !== 'undefined' && 'electronFiles' in window;
+const inElectron = () => typeof window !== 'undefined' && 'electronFiles' in window;
+const looksLikeImage = (f: File) => f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|heic|heif)$/i.test(f.name);
 
 type Menu = { kind: 'mode' | 'model'; x: number; y: number };
 
@@ -117,7 +125,7 @@ function applyEdit(box: HTMLTextAreaElement, edit: Edit): void {
  * ahead of the text, which Claude Code reads (images become attachments) — the
  * same as dropping them on the terminal.
  */
-export function ChatComposer({ sessionId, status, onSubmit, onStop, stopping, permissionMode, onSetMode, model, modelSet, onUploadImage, onShowTerminal, commands, suggestion, autoFocus }: ChatComposerProps) {
+export function ChatComposer({ sessionId, status, onSubmit, onStop, stopping, permissionMode, onSetMode, model, modelSet, onUploadImage, onUploadFile, onShowTerminal, commands, suggestion, autoFocus }: ChatComposerProps) {
   // The draft lives in a store keyed by session, so unmounting (Terminal view,
   // another session, focus ↔ mosaic) keeps it; only sending clears it.
   const [draft, updateDraft] = useChatDraft(sessionId);
@@ -215,20 +223,22 @@ export function ChatComposer({ sessionId, status, onSubmit, onStop, stopping, pe
   const update = (key: string, patch: Partial<Attachment>) =>
     setAttachments((cur) => cur.map((a) => (a.key === key ? { ...a, ...patch } : a)));
 
-  /** Show images right away and upload them; each gets its path when saved. */
+  /** Show files right away and upload them; each gets its path when saved. */
   const upload = (files: File[], name?: string) => {
-    if (!onUploadImage || files.length === 0) return;
-    const list = files.map((f) => ({ key: newKey(), name: name ?? f.name, preview: previewOf(f) }));
+    if (files.length === 0 || (!onUploadImage && !onUploadFile)) return;
+    const list = files.map((f) => ({ key: newKey(), name: name ?? f.name, preview: looksLikeImage(f) ? previewOf(f) : undefined }));
+    // Plain images keep their own route; anything else (documents, HEIC photos) goes as a file.
+    const save = (f: File) => (isImageFile(f) && onUploadImage ? onUploadImage(f) : onUploadFile ? onUploadFile(f) : Promise.reject(new Error('unsupported')));
     attach(list);
     files.forEach((f, i) => {
-      onUploadImage(f)
+      save(f)
         .then((path) => update(list[i].key, { path }))
         .catch(() => update(list[i].key, { failed: true }));
     });
   };
 
   const addFiles = (files: FileList | File[] | null) => {
-    const { withPath, toUpload } = sortFiles(files);
+    const { withPath, toUpload } = sortFiles(files, !!onUploadFile);
     attach(withPath);
     upload(toUpload);
   };
@@ -436,7 +446,7 @@ export function ChatComposer({ sessionId, status, onSubmit, onStop, stopping, pe
         />
         </div>
         <div className="argus-chat-composer-actions">
-          {canPickFiles() && (
+          {(inElectron() || onUploadFile) && (
             <>
               <IconButton icon={Plus} label="Add files" size="sm" onClick={() => fileRef.current?.click()} disabled={exited} />
               <input

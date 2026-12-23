@@ -264,6 +264,16 @@ export const api = {
     return data.path;
   },
 
+  /** Chat view: save a picked file the browser holds only as bytes (photo or document); resolves its path. */
+  uploadChatFile: async (sessionId: string, file: File): Promise<string> => {
+    const res = await authFetch(
+      `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/chat-file?name=${encodeURIComponent(file.name)}`,
+      { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file },
+    );
+    const data: { path: string } = await (await requireOk(res)).json();
+    return data.path;
+  },
+
   openPath: async (sessionId: string, filePath: string, reveal = false): Promise<void> => {
     const res = await authFetch(`${API_BASE}/fs/open`, {
       method: 'POST',
